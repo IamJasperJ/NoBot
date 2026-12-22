@@ -21,24 +21,13 @@ import {
   EXPRESSIONS,
   type GenerationType,
   type GroupDTO,
-  lorebookEntryDataSchema,
   type MessageRole,
   type PresetData,
   type PromptPreview,
 } from '@nobot/shared'
-import { asc, eq, inArray } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 import { db, getSetting } from '../../db/client'
-import {
-  type ApiPresetRow,
-  type CharacterRow,
-  type ChatRow,
-  characterLorebooks,
-  characters,
-  chatLorebooks,
-  lorebookEntries,
-  lorebooks,
-  personas,
-} from '../../db/schema'
+import { type ApiPresetRow, type CharacterRow, type ChatRow, characters } from '../../db/schema'
 import { HttpError, notFound, promptBudgetMessage } from '../../errors'
 import { audioSettings as audioSettingsSchema } from '../../extensions/builtin/audio/tts/settings'
 import { collectMacros, runAfterPrompt, runBeforePrompt } from '../../extensions/registry'
@@ -47,7 +36,7 @@ import { enabledToolNames } from '../../tools'
 import { listAudioTracks } from '../audio/audio-library'
 import { backgroundsForChat } from '../backgrounds/backgrounds'
 import { replaceImageAttachments } from '../caption'
-import { computeVars, getChatRow, loadGroupDTO, loadPath } from '../chats'
+import { computeVars, getChatRow, loadGroupDTO, loadPath } from '../chat-reader'
 import { matchLoreVectors } from '../lore-vectors'
 import { resolveProfile } from '../profiles'
 import { multiplayerPrompt } from '../rooms/prompt'
@@ -55,10 +44,14 @@ import { getWorldInfoSettings, SETTING_KEYS } from '../settings'
 import { listSprites } from '../sprites/sprites'
 import { chatRules, describeParty } from '../trpg/trpg'
 import { readSheet } from '../trpg/trpg-sheet'
-import { computeStage, initialVars, resolvePlayPreset, resolveStateSchema } from './stage'
+import { stageMembers } from './cast'
+import { loadLore, resolvePersona } from './sources'
+import { buildInitialVars, knownStageNames, resolvePlayPreset, resolveStateSchema } from './stage'
+
+export { loadLore, resolvePersona } from './sources'
 
 /**
- * 生成上下文：组装 Prompt 需要的一切，一次性从数据库读出来。
+ * 生成上下文：准备模型连接、参与者和世界书，消息路径在每轮组装时读取。
  * 生成、代写、Prompt 预览都走这里，保证三者看到的东西完全一样。
  * 这一步之后的组装（buildPrompt）是纯函数。
  */
@@ -106,76 +99,6 @@ export function toPromptCharacter(row: CharacterRow, muted = false): PromptChara
   }
 }
 
-export function resolvePersona(chat: ChatRow) {
-  const id = chat.personaId ?? getSetting<string>(SETTING_KEYS.defaultPersonaId)
-  const row = id ? db.select().from(personas).where(eq(personas.id, id)).get() : undefined
-  return row
-    ? { id: row.id, name: row.name, description: row.description, lorebookId: row.lorebookId, sheet: row.sheet }
-    : { id: null, name: t('旅人'), description: '', lorebookId: null, sheet: null }
-}
-
-/**
- * 收集挂载的世界书条目。同一本书挂在多处时按优先级只算一次：会话 > 人设 > 角色 > 全局。
- */
-export function loadLore(chatId: string, characterIds: string[], personaLorebookId: string | null): ScanEntry[] {
-  const sources = new Map<string, ScanEntry['source']>()
-  const add = (ids: string[], source: ScanEntry['source']) => {
-    for (const id of ids) if (!sources.has(id)) sources.set(id, source)
-  }
-  add(
-    db
-      .select({ id: chatLorebooks.lorebookId })
-      .from(chatLorebooks)
-      .where(eq(chatLorebooks.chatId, chatId))
-      .all()
-      .map((r) => r.id),
-    'chat',
-  )
-  if (personaLorebookId) add([personaLorebookId], 'persona')
-  if (characterIds.length > 0) {
-    add(
-      db
-        .select({ id: characterLorebooks.lorebookId })
-        .from(characterLorebooks)
-        .where(inArray(characterLorebooks.characterId, characterIds))
-        .orderBy(asc(characterLorebooks.position))
-        .all()
-        .map((r) => r.id),
-      'character',
-    )
-  }
-  add(
-    db
-      .select({ id: lorebooks.id })
-      .from(lorebooks)
-      .where(eq(lorebooks.isGlobal, true))
-      .all()
-      .map((r) => r.id),
-    'global',
-  )
-  if (sources.size === 0) return []
-
-  const books = db
-    .select()
-    .from(lorebooks)
-    .where(inArray(lorebooks.id, [...sources.keys()]))
-    .all()
-  const names = new Map(books.map((b) => [b.id, b.name]))
-  return db
-    .select()
-    .from(lorebookEntries)
-    .where(inArray(lorebookEntries.lorebookId, [...sources.keys()]))
-    .orderBy(asc(lorebookEntries.lorebookId), asc(lorebookEntries.sort))
-    .all()
-    .map((e) => ({
-      ...lorebookEntryDataSchema.parse(e.data),
-      id: e.id,
-      lorebookId: e.lorebookId,
-      lorebookName: names.get(e.lorebookId) ?? '',
-      source: sources.get(e.lorebookId) ?? 'global',
-    }))
-}
-
 export function loadGenerationContext(chatId: string, opts: { requireConnection: boolean }): GenerationContext {
   const chat = getChatRow(chatId)
   const persona = resolvePersona(chat)
@@ -193,9 +116,10 @@ export function loadGenerationContext(chatId: string, opts: { requireConnection:
         ),
       )
       .all()
+    const byId = new Map(rows.map((row) => [row.id, row]))
     members = group.members
       .map((m) => {
-        const row = rows.find((r) => r.id === m.characterId)
+        const row = byId.get(m.characterId)
         return row ? toPromptCharacter(row, m.muted) : null
       })
       .filter((x): x is PromptCharacter => x !== null)
@@ -230,15 +154,24 @@ export function toHistory(
   plainHistory = false,
   includeContext = true,
 ): HistoryMessage[] {
-  const names = new Map(ctx.members.map((m) => [m.id, m.name]))
-  const preset = resolvePlayPreset(ctx.chat.id).data
+  return formatHistory(ctx, loadHistory(ctx, leafId), plainHistory, includeContext)
+}
+
+/** 一次组装共享同一条路径和舞台快照，避免历史文本与指令分别读取整段对话。 */
+function loadHistory(ctx: GenerationContext, leafId: string | null) {
   const path = loadPath(leafId)
-  const knownNames = [
-    ...new Set([
-      ...ctx.members.map((m) => m.name),
-      ...(computeStage(ctx.chat.id, path)?.cast.map((actor) => actor.name) ?? []),
-    ]),
-  ]
+  const preset = resolvePlayPreset(ctx.chat.id).data
+  const knownNames = knownStageNames(ctx.members, preset.directives.enabled ? path : [])
+  return { path, preset, knownNames }
+}
+
+function formatHistory(
+  ctx: GenerationContext,
+  { path, preset, knownNames }: ReturnType<typeof loadHistory>,
+  plainHistory = false,
+  includeContext = true,
+): HistoryMessage[] {
+  const names = new Map(ctx.members.map((m) => [m.id, m.name]))
   const assistants = path.filter((m) => m.role === 'assistant' && m.status !== 'error')
   const keep = new Set(
     preset.directives.keepInHistory
@@ -338,7 +271,8 @@ export function assemble(ctx: GenerationContext, opts: AssembleOptions): PromptP
   const speaker = ctx.members.find((m) => m.id === opts.speakerId) ?? ctx.members[0]
   if (!speaker) throw new HttpError(400, 'NO_SPEAKER', t('找不到发言的角色'))
   const multiplayer = multiplayerPrompt(ctx.chat.id, opts.leafId)
-  const history = replaceImageAttachments(toHistory(ctx, opts.leafId, opts.plainHistory), ctx.connection)
+  const snapshot = loadHistory(ctx, opts.leafId)
+  const history = replaceImageAttachments(formatHistory(ctx, snapshot, opts.plainHistory), ctx.connection)
   // pending 仅用于尚未入库的预览正文，不接收 meta；扩展追加的消息统一走上面的历史路径。
   if (opts.pending) {
     history.push({
@@ -396,11 +330,11 @@ export function assemble(ctx: GenerationContext, opts: AssembleOptions): PromptP
     now: new Date(),
     macros: { ...collectMacros(ctx.chat.id), ...(multiplayer ? { players: () => multiplayer.players } : {}) },
   }
-  const play = resolvePlayPreset(ctx.chat.id).data
-  const path = loadPath(opts.leafId)
-  const init = initialVars(ctx.chat.id)
+  const { preset: play, path } = snapshot
+  const members = stageMembers(ctx.chat.id)
+  const schema = resolveStateSchema(ctx.chat.id, play, members)
+  const init = buildInitialVars(ctx.chat.id, play, members, schema)
   const vars = computeVars(path, init.vars)
-  const schema = resolveStateSchema(ctx.chat.id, play)
   input.stages = Object.fromEntries(
     Object.entries(schema).map(([key, field]) => [key, stateStageName(field.stages, vars[key])]),
   )
@@ -411,7 +345,6 @@ export function assemble(ctx: GenerationContext, opts: AssembleOptions): PromptP
       .join('\n')
   }
   if (play.directives.enabled && opts.type !== 'impersonate' && !opts.quiet) {
-    const stage = computeStage(ctx.chat.id, path)
     const audioEnabled = getSetting<Record<string, boolean>>(SETTING_KEYS.extensionsEnabled)?.audio === true
     const audioSettings = getSetting<Record<string, unknown>>(SETTING_KEYS.extensionSettings('audio'))
     const tracks = audioEnabled && audioSettings?.listInPrompt !== false ? listAudioTracks() : []
@@ -427,9 +360,7 @@ export function assemble(ctx: GenerationContext, opts: AssembleOptions): PromptP
       kinds: play.directives.kinds.filter((kind) => kind !== 'audio' || audioEnabled),
       bgm: tracks.filter((track) => track.kind === 'bgm').map((track) => track.name),
       sfx: tracks.filter((track) => track.kind === 'sfx').map((track) => track.name),
-      cast: [
-        ...new Set([...ctx.members.map((member) => member.name), ...(stage?.cast.map((actor) => actor.name) ?? [])]),
-      ],
+      cast: snapshot.knownNames,
       expressions: [...EXPRESSIONS, ...play.sprites.customExpressions],
       outfits: Object.fromEntries(
         ctx.members.map((member) => [

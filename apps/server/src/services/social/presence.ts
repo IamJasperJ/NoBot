@@ -3,8 +3,8 @@ import { eq } from 'drizzle-orm'
 import { systemDatabase } from '../../db/system-client'
 import { userPresencePrefs, users } from '../../db/system-schema'
 import { liveHub } from '../live/hub'
-import { visibleRoomFor } from '../rooms'
-import { friendIds } from './index'
+import { visibleRoomFor } from '../rooms/visibility'
+import { friendIds } from './relationships'
 
 interface State {
   connections: Map<string, number>
@@ -82,13 +82,10 @@ export class PresenceService {
     for (const id of this.states.keys()) {
       const status = this.status(id)
       const recipients = this.friends(id)
-      const values = recipients.map((viewer) => ({
-        viewer,
-        presence: {
-          status,
-          ...(status !== 'offline' && visibleRoomFor(viewer, id) ? { currentRoom: visibleRoomFor(viewer, id) } : {}),
-        },
-      }))
+      const values = recipients.map((viewer) => {
+        const currentRoom = status === 'offline' ? undefined : visibleRoomFor(viewer, id)
+        return { viewer, presence: { status, ...(currentRoom ? { currentRoom } : {}) } }
+      })
       const signature = JSON.stringify(values)
       if (this.published.get(id) !== signature) {
         this.published.set(id, signature)

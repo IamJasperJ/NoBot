@@ -1,5 +1,4 @@
 import {
-  castKey,
   foldStage,
   getRuleSystem,
   matchByName,
@@ -19,46 +18,19 @@ import {
   type PlayPresetData,
   type StateSchema,
 } from '@nobot/shared'
-import { and, asc, eq, isNull } from 'drizzle-orm'
+import { eq } from 'drizzle-orm'
 import { db } from '../../db/client'
-import { characters, groupMembers, messages } from '../../db/schema'
+import { messages } from '../../db/schema'
 import { backgroundsForChat } from '../backgrounds/backgrounds'
-import { computeVars, getChatRow, loadPath } from '../chats'
+import { computeVars, getChatRow, loadPath } from '../chat-reader'
 import { getDefault, listPlayPresets } from '../playPresets'
 import { readTemporaryActors } from '../sprites/temporary-actors'
-import { resolveWho } from '../trpg/trpg'
 import { readSheet } from '../trpg/trpg-sheet'
+import { createActorResolver, findMember, stageMembers } from './cast'
 import { reconcileCg } from './cg'
-import { loadLore, resolvePersona } from './context'
+import { loadLore, resolvePersona } from './sources'
 
-export function stageMembers(chatId: string) {
-  const chat = getChatRow(chatId)
-  if (chat.characterId) {
-    const row = db.select().from(characters).where(eq(characters.id, chat.characterId)).get()
-    return row ? [row] : []
-  }
-  if (!chat.groupId) return []
-  return (
-    db
-      .select({ character: characters })
-      .from(groupMembers)
-      .innerJoin(characters, eq(characters.id, groupMembers.characterId))
-      // 回收站里的角色不参与群聊的演员映射（恢复后自动回来）
-      .where(and(eq(groupMembers.groupId, chat.groupId), isNull(characters.deletedAt)))
-      .orderBy(asc(groupMembers.position))
-      .all()
-      .map((row) => row.character)
-  )
-}
-/** 完整名字优先，再匹配名字的第一个词，与演员映射保持一致。 */
-export function matchStageMember(chatId: string, who: string) {
-  const key = castKey(who)
-  const members = stageMembers(chatId)
-  return (
-    members.find((member) => castKey(member.name) === key) ??
-    members.find((member) => castKey(member.name.trim().split(/\s+/)[0]!) === key)
-  )
-}
+export { matchStageMember, stageMembers } from './cast'
 
 const cardConfig = (extensions: Record<string, unknown>) => cardVnSchema.safeParse(extensions.nobot_vn).data
 
@@ -74,11 +46,15 @@ export function resolvePlayPreset(chatId: string) {
   return { id: preset.id, data: preset.data }
 }
 
-export function resolveStateSchema(chatId: string, preset: PlayPresetData): StateSchema {
+export function resolveStateSchema(
+  chatId: string,
+  preset: PlayPresetData,
+  members = stageMembers(chatId),
+): StateSchema {
   const base = parseStateSchema(preset.state.schema).schema
   let card: StateSchema = {}
   let hasCard = false
-  for (const member of stageMembers(chatId)) {
+  for (const member of members) {
     const text = cardConfig(member.extensions)?.schema
     if (!text?.trim()) continue
     hasCard = true
@@ -96,13 +72,24 @@ export function resolveStateSchema(chatId: string, preset: PlayPresetData): Stat
 export function initialVars(chatId: string) {
   const { data } = resolvePlayPreset(chatId)
   if (!data.directives.enabled) return { vars: {}, rules: {} }
-  const vars = schemaInitVars(resolveStateSchema(chatId, data))
+  const members = stageMembers(chatId)
+  return buildInitialVars(chatId, data, members, resolveStateSchema(chatId, data, members))
+}
+
+export function buildInitialVars(
+  chatId: string,
+  data: PlayPresetData,
+  members: ReturnType<typeof stageMembers>,
+  schema: StateSchema,
+) {
+  if (!data.directives.enabled) return { vars: {}, rules: {} }
+  const vars = schemaInitVars(schema)
   const rules = getRuleSystem(data.trpg.ruleSystem)
   const persona = resolvePersona(getChatRow(chatId))
   // 优先级：schema 默认值 < sheet < InitVar < 路径上的 varsPatch / 手动值。
   if (rules) {
     if (persona.sheet) Object.assign(vars, rules.initVars('player', persona.sheet))
-    for (const member of stageMembers(chatId)) {
+    for (const member of members) {
       const sheet = readSheet(member.extensions)
       if (sheet) Object.assign(vars, rules.initVars(member.name, sheet))
     }
@@ -111,11 +98,21 @@ export function initialVars(chatId: string) {
   const init = parseInitVars(
     loadLore(
       chatId,
-      stageMembers(chatId).map((member) => member.id),
+      members.map((member) => member.id),
       persona.lorebookId,
     ),
   )
   return { vars: { ...vars, ...init.vars }, rules: init.rules }
+}
+
+/** 解析台词只需要演员名，避免为提示词和正文解析读取背景库与临时立绘。 */
+export function knownStageNames(members: readonly { name: string }[], path: readonly { meta: MessageMeta }[]) {
+  const names = new Set(members.map((member) => member.name))
+  if (path.length) {
+    const stage = foldStage(path.map((message) => message.meta.stage?.ops ?? []))
+    for (const actor of stage.cast) names.add(actor.name)
+  }
+  return [...names]
 }
 
 export function computeStage(chatId: string, path: { meta: MessageMeta }[]) {
@@ -124,8 +121,9 @@ export function computeStage(chatId: string, path: { meta: MessageMeta }[]) {
   const match = matchByName(stage.scene.bg ?? '', backgroundsForChat(chatId))
   stage.scene.backgroundId = match?.id ?? null
   const temporary = readTemporaryActors(chatId)
+  const members = stage.cast.length ? stageMembers(chatId) : []
   for (const actor of stage.cast) {
-    actor.characterId = matchStageMember(chatId, actor.key)?.id ?? null
+    actor.characterId = findMember(members, actor.key)?.id ?? null
     const record = temporary[actor.key]
     // 生成中或失败时沿用旧图；被用户删掉的显示剪影
     actor.spriteUrl = record && record.status !== 'removed' ? record.image?.url : undefined
@@ -148,23 +146,21 @@ export function applyStageParse(
   const { data } = resolvePlayPreset(chatId)
   if (!data.directives.enabled || message.status === 'error' || !content.trim()) return meta
   const path = loadPath(message.parentId)
-  const stage = computeStage(chatId, path)
+  const members = stageMembers(chatId)
+  const schema = resolveStateSchema(chatId, data, members)
+  const before = computeVars(path, buildInitialVars(chatId, data, members, schema).vars)
+  const actorFor = createActorResolver(chatId, members)
   const result = parseStageMessage(content, {
-    knownNames: [
-      ...new Set([
-        ...stageMembers(chatId).map((member) => member.name),
-        ...(stage?.cast.map((actor) => actor.name) ?? []),
-      ]),
-    ],
+    knownNames: knownStageNames(members, path),
     narratorNames: [data.trpg.gmName],
-    vars: computeVars(path, initialVars(chatId).vars),
+    vars: before,
     inline: data.state.inline,
     mvu: data.state.mvu,
     expressions: [...EXPRESSIONS, ...data.sprites.customExpressions],
     narrationSplit: data.dialog.narrationSplit,
   })
   const rules = getRuleSystem(data.trpg.ruleSystem)
-  const vars = { ...computeVars(path, initialVars(chatId).vars), ...result.varsPatch }
+  const vars = { ...before, ...result.varsPatch }
   const previousStarts = message.meta.stage?.ops.filter((op) => op.op === 'combat' && op.action === 'start') ?? []
   let startIndex = 0
   const resolve = (op: (typeof result.stage.ops)[number]) => {
@@ -180,13 +176,13 @@ export function applyStageParse(
     )
       return { ...op, order: previous.order }
     const resolved = resolveCombatStart(op, (who) => {
-      const actor = resolveWho(chatId, who)
+      const actor = actorFor(who)
       return rules?.initiative({ name: actor.prefix, sheet: actor.sheet, vars }, random) ?? 0
     })
     if (resolved.op === 'combat' && resolved.action === 'start' && resolved.order) {
       resolved.order = resolved.order.map((entry) => ({
         ...entry,
-        characterId: resolveWho(chatId, entry.name).characterId,
+        characterId: actorFor(entry.name).characterId,
       }))
     }
     return resolved

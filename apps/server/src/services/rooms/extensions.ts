@@ -8,10 +8,11 @@ import { roomMembers, roomNotificationDeliveries, roomSessionRsvps, roomSessions
 import { HttpError } from '../../errors'
 import { t } from '../../i18n'
 import { currentUser } from '../../user-context'
-import { getChatRow, loadPath } from '../chats'
+import { getChatRow, loadPath } from '../chat-reader'
 import { notify } from '../social'
-import { canReadMessage, roomMessage } from './dto'
-import { asHost, changed, findRoom, members, membership, type Room, requireRole, unavailable } from './index'
+import { asHost, findRoom, members, membership, type Room, requireRole, unavailable } from './access'
+import { projectRoomHistory } from './dto'
+import { changed } from './events'
 
 /** 去重记录与通知同事务写入，进程重启和定时器重复执行不会重发。 */
 export function notifyRoom(room: Room, userId: string, type: string, key: string, actor: string | null = null) {
@@ -38,19 +39,7 @@ export function notifyMentions(room: Room, message: MessageDTO) {
 }
 export function visibleHistory(id: string, userId = currentUser().id) {
   const { room, member } = membership(id, userId)
-  return asHost(room, () => {
-    const path = loadPath(getChatRow(room.chatId).activeLeafId)
-      .filter((m) => member.role !== 'spectator' || canReadMessage(m, member.userId, room.hostUserId))
-      .map((m) => roomMessage(m, member.userId, room.hostUserId))
-    if (member.role === 'spectator') {
-      const ids = new Set(path.map((m) => m.id))
-      for (const [i, m] of path.entries()) {
-        m.parentId = path[i - 1]?.id ?? null
-        if (m.meta.replyTo && !ids.has(m.meta.replyTo)) delete m.meta.replyTo
-      }
-    }
-    return path
-  })
+  return asHost(room, () => projectRoomHistory(loadPath(getChatRow(room.chatId).activeLeafId), room, member))
 }
 export function unreadDetails(id: string) {
   const { room, member } = membership(id)

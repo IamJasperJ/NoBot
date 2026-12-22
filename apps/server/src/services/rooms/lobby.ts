@@ -1,7 +1,8 @@
 import { thumbFile } from '../../lib/files'
 import { assetRoutes } from '../../routes/assets'
+import { asHost, charactersForRoom, unavailable } from './access'
 import { roomCover } from './dto'
-import { asHost, charactersForRoom, unavailable, validInvite } from './index'
+import { validInvite } from './invites'
 
 /** 邀请只允许读取大厅明确展示的封面和角色头像，不能借令牌浏览素材库。 */
 export async function lobbyAsset(invite: string, kind: string, file: string, request: Request) {

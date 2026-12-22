@@ -1,4 +1,4 @@
-import { buildPrompt, PromptBudgetError, type PromptCharacter, selectSpeakers } from '@nobot/core'
+import type { PromptCharacter } from '@nobot/core'
 import type {
   GenerateEvent,
   GenerateInput,
@@ -11,20 +11,21 @@ import type {
 import { eq } from 'drizzle-orm'
 import { db, newId } from '../../db/client'
 import { chats, messages } from '../../db/schema'
-import { HttpError, notFound, promptBudgetMessage } from '../../errors'
+import { HttpError } from '../../errors'
 import { prepareUserTranslation } from '../../extensions/builtin/translate'
 import { emitServerEvent, notifyChatChanged, runTransform } from '../../extensions/registry'
 import { t } from '../../i18n'
 import { buildRequestBody, chatCompletion, toLlmConnection } from '../../llm/openai'
 import { enabledToolNames, runTool, toOpenAITools } from '../../tools'
-import { getAttachment, redactImages, resolveImages } from '../attachments'
+import { redactImages, resolveImages } from '../attachments'
 import { applyAutomaticBackground, loreBackgroundId } from '../backgrounds/auto-background'
-import { replaceImageAttachments } from '../caption'
-import { computeVars, loadMessage, loadPath } from '../chats'
+import { computeVars, loadMessage, loadPath } from '../chat-reader'
 import { insertLog, logError } from '../logs'
 import { multiplayerPrompt } from '../rooms/prompt'
 import { classifyMessage } from './classify'
-import { assemble, assembleWithVectors, type GenerationContext, loadGenerationContext } from './context'
+import { assembleWithVectors, type GenerationContext, loadGenerationContext } from './context'
+import { type GenerationHooks, isGenerating, type Job, registerJob, releaseJob } from './jobs'
+import { type GenerationPlan, pickSpeakers, prepareGeneration } from './plan'
 import { applyStageParse, backfillStage, initialVars } from './stage'
 
 /**
@@ -39,36 +40,7 @@ import { applyStageParse, backfillStage, initialVars } from './stage'
 
 const FLUSH_INTERVAL_MS = 1000
 
-interface GenerationHooks {
-  beforeMessage?: () => void
-  /** 在消息提交事务内写房间事件与账本，返回提交后才执行的广播。 */
-  saved?: (message: MessageDTO) => () => void
-}
-interface Job {
-  hooks?: GenerationHooks
-  chatId: string
-  controller: AbortController
-  deleted: boolean
-  /** 正在生成的那条消息；两条消息之间为 null */
-  current: { startEvent: GenerateEvent; base: string; content: string; reasoning: string } | null
-  /** 任务结束后才有：结束时推送过的事件，结束后订阅的人会收到 */
-  finished: GenerateEvent[] | null
-  listeners: Set<(e: GenerateEvent) => void>
-}
-
-const jobs = new Map<string, Job>()
-
-export const isGenerating = (chatId: string) => jobs.has(chatId)
-export const getJob = (chatId: string) => jobs.get(chatId)
-export const abortGeneration = (chatId: string) => jobs.get(chatId)?.controller.abort()
-
-/** 删除会话时放弃未保存的结果；普通停止仍保留输入和已生成的内容。 */
-export function abortGenerationForChatDeletion(chatId: string) {
-  const job = jobs.get(chatId)
-  if (!job) return
-  job.deleted = true
-  job.controller.abort()
-}
+export { abortGeneration, abortGenerationForChatDeletion, getJob, isGenerating } from './jobs'
 
 /**
  * 订阅任务事件。会先「回放」当前这条消息到目前为止的状态（开始事件 + 已生成的内容），
@@ -114,166 +86,15 @@ const setLeaf = (chatId: string, leafId: string) =>
 // 发起
 // ---------------------------------------------------------------------------
 
-interface Plan {
-  instruction?: string | undefined
-  type: GenerationType
-  /** 第一位发言者的回复挂在这条消息下面 */
-  parentId: string | null
-  speakers: string[]
-  /** 续写时被续写的消息 */
-  continueTarget: MessageDTO | null
-  userMessage?: MessageDTO
-  pendingUser?: { text: string; meta: MessageMeta }
-}
-
-/** 群聊里自上一条用户消息以来已经说过话的角色（pooled 发言顺序用） */
-function spokenSinceUser(leafId: string | null): string[] {
-  const path = loadPath(leafId)
-  const spoken: string[] = []
-  for (let i = path.length - 1; i >= 0; i--) {
-    const m = path[i] as MessageDTO
-    if (m.role === 'user') break
-    if (m.role === 'assistant' && m.speakerId) spoken.push(m.speakerId)
-  }
-  return spoken
-}
-
-function pickSpeakers(
-  ctx: GenerationContext,
-  leafId: string | null,
-  userTriggered: boolean,
-  forced?: string,
-): string[] {
-  if (!ctx.group) return [ctx.members[0]?.id as string]
-  const last = leafId ? loadMessage(leafId) : null
-  return selectSpeakers({
-    members: ctx.group.members.map((m) => ({
-      id: m.characterId,
-      name: m.name,
-      muted: m.muted,
-      talkativeness: m.talkativeness,
-    })),
-    activation: ctx.group.activation,
-    allowSelfResponses: ctx.group.allowSelfResponses,
-    lastMessage: last ? { role: last.role, speakerId: last.speakerId, content: last.content } : null,
-    spokenSinceUser: spokenSinceUser(leafId),
-    userTriggered,
-    ...(forced ? { forcedSpeakerId: forced } : {}),
-    random: Math.random,
-  })
-}
-
 /**
- * 发起生成。同步完成：校验、组装一遍 Prompt（失败就直接报错，什么都不写入）、插入用户消息、登记任务；
+ * 发起生成。同步完成：校验、组装一遍 Prompt（失败就直接报错，什么都不写入）、登记任务；
  * 真正调用模型在后台异步进行。
  */
 export function startGeneration(chatId: string, input: GenerateInput, hooks?: GenerationHooks): Job {
-  if (jobs.has(chatId)) throw new HttpError(409, 'BUSY', t('这个会话正在生成中，请先等它结束或点停止'))
+  if (isGenerating(chatId)) throw new HttpError(409, 'BUSY', t('这个会话正在生成中，请先等它结束或点停止'))
   backfillStage(chatId)
   const ctx = loadGenerationContext(chatId, { requireConnection: true })
-  const leafId = ctx.chat.activeLeafId
-  const enabledTools = enabledToolNames(chatId, ctx.preset.samplers)
-  const firstMember = ctx.members[0]?.id as string
-
-  let plan: Plan
-  const attachments = input.mode === 'send' ? input.images.map(getAttachment) : []
-  let pendingUserText: string | null = null
-  switch (input.mode) {
-    case 'send': {
-      pendingUserText =
-        input.text.trim() || attachments.length ? input.text : ctx.preset.utility.sendIfEmpty || input.text
-      plan = { type: 'normal', parentId: leafId, speakers: ctx.group ? [] : [firstMember], continueTarget: null }
-      break
-    }
-    case 'regenerate': {
-      const target = db.select().from(messages).where(eq(messages.id, input.targetId)).get()
-      if (!target || target.chatId !== chatId) throw notFound(t('消息'))
-      if (target.role !== 'assistant' || !target.parentId) {
-        throw new HttpError(400, 'BAD_REQUEST', t('只能重新生成角色的回复'))
-      }
-      plan = {
-        type: 'regenerate',
-        parentId: target.parentId,
-        speakers: [target.speakerId ?? firstMember],
-        continueTarget: null,
-      }
-      break
-    }
-    case 'continue': {
-      const target = loadMessage(input.targetId)
-      if (target.chatId !== chatId) throw notFound(t('消息'))
-      if (target.role !== 'assistant' || target.id !== leafId) {
-        throw new HttpError(400, 'BAD_REQUEST', t('只能续写当前最后一条角色回复'))
-      }
-      plan = {
-        type: 'continue',
-        parentId: target.parentId,
-        speakers: [target.speakerId ?? firstMember],
-        continueTarget: target,
-      }
-      break
-    }
-    case 'trigger': {
-      plan = {
-        type: 'normal',
-        parentId: leafId,
-        speakers: pickSpeakers(ctx, leafId, false, input.speakerId),
-        continueTarget: null,
-      }
-      if (plan.speakers.length === 0)
-        throw new HttpError(400, 'NO_SPEAKER', t('没有可以发言的角色（成员都被静音了？）'))
-      break
-    }
-  }
-
-  plan.instruction = input.mode === 'trigger' ? input.instruction : undefined
-  const multiplayer = multiplayerPrompt(chatId, leafId)
-  if (multiplayer) plan.speakers = plan.speakers.slice(0, 3)
-
-  // 先组装一遍第一位发言者的 Prompt：超长、缺连接等问题在这里就报错，不写入任何东西
-  const preflight = assemble(ctx, {
-    instruction: plan.instruction,
-    type: plan.type,
-    speakerId: plan.speakers[0] ?? firstMember,
-    leafId: plan.continueTarget ? plan.continueTarget.id : plan.parentId,
-    enabledTools,
-    ...(pendingUserText !== null
-      ? {
-          pending: {
-            role: 'user' as const,
-            content: pendingUserText,
-            ...(input.mode === 'send' && input.check ? { check: input.check } : {}),
-          },
-        }
-      : {}),
-  })
-
-  if (attachments.length) {
-    const pending = preflight.input.history.find((message) => message.id === 'pending')
-    if (pending) {
-      pending.images = attachments.map((image) => image.id)
-      preflight.input.history = replaceImageAttachments(preflight.input.history, ctx.connection)
-    }
-    try {
-      buildPrompt(preflight.input)
-    } catch (error) {
-      if (error instanceof PromptBudgetError)
-        throw new HttpError(400, 'PROMPT_TOO_LONG', promptBudgetMessage(error.message))
-      throw error
-    }
-  }
-
-  if (pendingUserText !== null) {
-    plan.pendingUser = {
-      text: runTransform('transformInput', pendingUserText, chatId),
-      meta: {
-        name: ctx.persona.name,
-        ...(attachments.length ? { images: attachments } : {}),
-        ...(input.mode === 'send' && input.check ? { check: input.check } : {}),
-      },
-    }
-  }
-
+  const plan = prepareGeneration(ctx, input)
   const job: Job = {
     hooks,
     chatId,
@@ -283,7 +104,7 @@ export function startGeneration(chatId: string, input: GenerateInput, hooks?: Ge
     finished: null,
     listeners: new Set(),
   }
-  jobs.set(chatId, job)
+  registerJob(job)
   // 渠道等后台发起的生成，网页收到通知后才会接上这条流
   notifyChatChanged(chatId)
   void runJob(job, ctx, plan).catch((error) => logError('generation job', error))
@@ -294,7 +115,7 @@ export function startGeneration(chatId: string, input: GenerateInput, hooks?: Ge
 // 执行
 // ---------------------------------------------------------------------------
 
-async function runJob(job: Job, ctx: GenerationContext, plan: Plan) {
+async function runJob(job: Job, ctx: GenerationContext, plan: GenerationPlan) {
   const finished: GenerateEvent[] = []
   const { signal } = job.controller
   let roomMessageCount = 0
@@ -444,7 +265,7 @@ async function runJob(job: Job, ctx: GenerationContext, plan: Plan) {
     job.finished = [...finished, { type: 'complete' }]
     emit(job, { type: 'complete' })
     job.listeners.clear()
-    jobs.delete(job.chatId)
+    releaseJob(job)
   }
 }
 

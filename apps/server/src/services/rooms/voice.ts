@@ -3,19 +3,11 @@ import { eq } from 'drizzle-orm'
 import { db, newId } from '../../db/client'
 import { messages, roomEvents, roomUsage } from '../../db/schema'
 import { forwardExtension } from '../../extensions/registry'
-import { loadMessage } from '../chats'
+import { loadMessage } from '../chat-reader'
+import { asHost, charactersForRoom, checkWritable, findRoom, membership, unavailable } from './access'
 import { canReadMessage } from './dto'
-import {
-  asHost,
-  charactersForRoom,
-  checkWritable,
-  event,
-  findRoom,
-  membership,
-  publish,
-  reserveUsage,
-  unavailable,
-} from './index'
+import { event, publish } from './events'
+import { reserveUsage } from './quota'
 
 const pending = new Map<string, Promise<Response>>()
 function copyResponse(response: Response) {

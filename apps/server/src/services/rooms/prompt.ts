@@ -2,9 +2,9 @@ import { and, eq } from 'drizzle-orm'
 import { systemDatabase } from '../../db/system-client'
 import { rooms } from '../../db/system-schema'
 import { currentUser } from '../../user-context'
-import { loadPath } from '../chats'
-import { members } from './index'
-import { turnState } from './turns'
+import { loadPath } from '../chat-reader'
+import { members } from './access'
+import { turnState } from './turn-state'
 
 export function multiplayerPrompt(chatId: string, leafId: string | null) {
   const room = systemDatabase()

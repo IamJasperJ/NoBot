@@ -153,6 +153,9 @@ test('MP4 真实用户库：提案、旁观、导出、提醒、异步与转让'
     expect(page.messages.map((m) => m.id)).not.toContain(secret.id)
     expect(page.messages.every((m) => !m.meta.hidden)).toBe(true)
     expect(page.messages.some((m) => m.id === publicMessage.id)).toBe(true)
+    // 翻页后可见的父节点可能在上一页，不能指向中间被隐藏的私信或暗骰。
+    const latest = await (await scope(`/chats/${room.chatId}?limit=1`)).json()
+    expect(latest).toMatchObject({ messages: [{ id: lastPublic.id, parentId: publicMessage.id }], hasMore: true })
     const previous = await (await scope(`/chats/${room.chatId}?before=${lastPublic.id}&limit=1`)).json()
     expect(previous).toMatchObject({ messages: [{ id: publicMessage.id }], hasMore: false })
     for (const cursor of [beforeJoin.id, secret.id, 'unknown']) {

@@ -19,28 +19,39 @@ import { chats, messages } from '../../db/schema'
 import { HttpError } from '../../errors'
 import { t } from '../../i18n'
 import { currentUser } from '../../user-context'
-import { getChatRow, loadMessage, loadPath } from '../chats'
-import { isGenerating } from '../generation/generation'
+import { getChatRow, loadMessage, loadPath } from '../chat-reader'
+import { isGenerating } from '../generation/jobs'
 import { logError } from '../logs'
 import { notify } from '../social'
 import { performCheck } from '../trpg/trpg'
-import { roomMessage } from './dto'
-import { notifyRoom } from './extensions'
 import {
   asHost,
   charactersForRoom,
-  checkQuota,
   checkWritable,
-  event,
   findRoom,
   members,
   membership,
-  publish,
   type Room,
   requireRole,
-} from './index'
+} from './access'
+import { roomMessage } from './dto'
+import { event, publish } from './events'
+import { notifyRoom } from './extensions'
 import { cleanMessageText } from './input'
-import { broadcastTurn, persistTurn, rescheduleRoom, sendRoomMessage, triggerTurn, turnState } from './turns'
+import { checkQuota } from './quota'
+import { broadcastTurn, createTurnEngine } from './turn-engine'
+import { persistTurn, turnState } from './turn-state'
+
+// 在玩法入口一次性绑定回合规则，定时器和手动触发共用同一个引擎。
+export const { sendRoomMessage, triggerTurn, rescheduleRoom, typing, swipeRoom, setRoomVars, editRoomMessage } =
+  createTurnEngine({
+    assertInitiative,
+    roomActivity,
+    initiativeSnapshot,
+    advanceInitiative,
+    registerChoices,
+    afterAiTurn,
+  })
 
 function save(room: Room, type: string, value: RoomRoundState | RoomInitiativeState | RoomChoiceState) {
   const data = db.transaction(() => {

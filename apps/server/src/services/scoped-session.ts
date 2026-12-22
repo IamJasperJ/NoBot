@@ -1,28 +1,16 @@
 import { randomBytes } from 'node:crypto'
 import type { Context } from 'hono'
-import { setCookie } from 'hono/cookie'
 import { systemDatabase } from '../db/system-client'
 import { sessions } from '../db/system-schema'
 import { HttpError } from '../errors'
 import { t } from '../i18n'
-import { hashToken } from './auth'
-import { getChatRow, loadMessage } from './chats'
-import { membership } from './rooms'
+import { getChatRow, loadMessage } from './chat-reader'
+import { membership } from './rooms/access'
+import { hashToken, miniAppLifetime, writeMiniAppCookie } from './session-cookie'
 
 export type SessionScope = NonNullable<typeof sessions.$inferSelect.scope>
-export const miniAppCookie = 'nobot_miniapp_session'
-export const miniAppLifetime = 2 * 60 * 60 * 1000
-export function writeMiniAppCookie(c: Context, token: string) {
-  // Telegram Web 的 iframe 需要跨站 cookie；CHIPS 将其限制在当前顶层站点分区。
-  setCookie(c, miniAppCookie, token, {
-    httpOnly: true,
-    secure: true,
-    sameSite: 'None',
-    partitioned: true,
-    path: '/',
-    maxAge: miniAppLifetime / 1000,
-  })
-}
+export { miniAppCookie, miniAppLifetime, writeMiniAppCookie } from './session-cookie'
+
 export function mintScopedSession(c: Context, userId: string, scope: SessionScope) {
   const now = Date.now(),
     token = randomBytes(32).toString('hex')

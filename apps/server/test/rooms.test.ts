@@ -373,6 +373,20 @@ test('MP2 房间：双用户隔离、邀请同意、权限、回合与 live', as
       } finally {
         synthesis.mockRestore()
       }
+      // 旧任务的清理回调可能重复触发，不能释放后来新建的预占记录。
+      owner(() => {
+        const room = r.roomRow(id)
+        const first = r.reserveUsage(room, alice.id)
+        first()
+        const second = r.reserveUsage(room, alice.id)
+        try {
+          first()
+          expect(r.hasRoomReservations(id)).toBe(true)
+        } finally {
+          second()
+        }
+        expect(r.hasRoomReservations(id)).toBe(false)
+      })
       owner(() => r.updateRoom(id, updateRoomInput.parse({ guestQuota: { perHour: 0, perDay: 0 } })))
       expect(() => owner(() => r.asHost(r.roomRow(id), () => r.checkQuota(r.roomRow(id), bob.id)))).toThrow()
       owner(() => r.asHost(r.roomRow(id), () => r.checkQuota(r.roomRow(id), alice.id)))

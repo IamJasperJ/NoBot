@@ -6,6 +6,9 @@ import { HttpError } from '../../errors'
 import { t } from '../../i18n'
 import { liveHub } from '../live/hub'
 import { presence } from './presence'
+import { blocked } from './relationships'
+
+export { blocked, friendIds } from './relationships'
 
 const denied = () => new HttpError(400, 'SOCIAL_REFUSED', t('无法完成此社交操作'))
 export const publicUser = (u: PublicUserDTO): PublicUserDTO => ({ id: u.id, handle: u.handle, name: u.name })
@@ -13,31 +16,6 @@ const pair = (a: string, b: string) => (a < b ? { userA: a, userB: b } : { userA
 const wherePair = (a: string, b: string) => {
   const p = pair(a, b)
   return and(eq(f.userA, p.userA), eq(f.userB, p.userB))
-}
-export function blocked(a: string, c: string) {
-  return !!db()
-    .select()
-    .from(b)
-    .where(or(and(eq(b.blockerId, a), eq(b.blockedId, c)), and(eq(b.blockerId, c), eq(b.blockedId, a))))
-    .get()
-}
-export function friendIds(id: string) {
-  if (db().select().from(users).where(eq(users.id, id)).get()?.kind === 'external') return []
-  return db()
-    .select()
-    .from(f)
-    .where(and(eq(f.status, 'accepted'), or(eq(f.userA, id), eq(f.userB, id))))
-    .all()
-    .map((r) => (r.userA === id ? r.userB : r.userA))
-    .filter(
-      (other) =>
-        !blocked(id, other) &&
-        !!db()
-          .select()
-          .from(users)
-          .where(and(eq(users.id, other), eq(users.disabled, false), eq(users.kind, 'normal')))
-          .get(),
-    )
 }
 export function findUserByHandle(handle: string, viewer: string) {
   const row = db()
@@ -220,6 +198,7 @@ export function removeFriend(id: string, other: string) {
 }
 export function listFriends(id: string): FriendsDTO {
   const result: FriendsDTO = { friends: [], incoming: [], outgoing: [] }
+  const accepted: PublicUserDTO[] = []
   for (const row of db()
     .select()
     .from(f)
@@ -232,13 +211,22 @@ export function listFriends(id: string): FriendsDTO {
       .where(and(eq(users.id, otherId), eq(users.disabled, false), eq(users.kind, 'normal')))
       .get()
     if (!other || blocked(id, otherId)) continue
-    if (row.status === 'accepted')
-      result.friends.push({ ...publicUser(other), presence: presence.getPresence(id, [otherId])[otherId]! })
+    if (row.status === 'accepted') accepted.push(publicUser(other))
     else if (row.respondedAt === null)
       result[row.requestedBy === id ? 'outgoing' : 'incoming'].push({
         user: publicUser(other),
         createdAt: row.createdAt,
       })
+  }
+  if (accepted.length) {
+    const statuses = presence.getPresence(
+      id,
+      accepted.map((user) => user.id),
+    )
+    for (const user of accepted) {
+      const status = statuses[user.id]
+      if (status) result.friends.push({ ...user, presence: status })
+    }
   }
   return result
 }

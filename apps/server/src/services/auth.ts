@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import type { CurrentUserDTO, UserDTO } from '@nobot/shared'
 import { and, eq, gt, lt, ne } from 'drizzle-orm'
 import type { Context } from 'hono'
@@ -10,13 +10,14 @@ import { HttpError } from '../errors'
 import { t } from '../i18n'
 import { cleanName } from '../lib/input-text'
 import { liveHub } from './live/hub'
-import { miniAppCookie, miniAppLifetime, writeMiniAppCookie } from './scoped-session'
+import { hashToken, miniAppCookie, miniAppLifetime, writeMiniAppCookie } from './session-cookie'
 
 type UserRow = typeof users.$inferSelect
 export const sessionCookie = 'nobot_session'
 const day = 24 * 60 * 60 * 1000
 const lifetime = 30 * day
-export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
+
+export { hashToken } from './session-cookie'
 export const currentUserDTO = (user: UserRow): CurrentUserDTO => ({
   id: user.id,
   handle: user.handle,

@@ -2,7 +2,9 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { db, newId } from '../../db/client'
 import { roomUsage } from '../../db/schema'
 import { currentUser } from '../../user-context'
-import { checkWritable, event, findHostedRoom, findRoom, publish, reserveUsage } from './index'
+import { checkWritable, findHostedRoom, findRoom } from './access'
+import { event, publish } from './events'
+import { reserveUsage } from './quota'
 
 const actors = new AsyncLocalStorage<string>()
 /** 生成派生的异步生图沿用真正触发者，不能把 runAsUser 后的房主误认为付费触发人。 */

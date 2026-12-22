@@ -20,13 +20,14 @@ import { chatRoutes } from '../../routes/chats'
 import { currentUser } from '../../user-context'
 import { characterCgs, saveAttachment } from '../attachments'
 import { getCharacter } from '../characters'
-import { getChatPage, getChatRow, loadMessage, loadPath, pageHistory } from '../chats'
-import { isGenerating } from '../generation/generation'
+import { getChatRow, loadMessage, loadPath } from '../chat-reader'
+import { getChatPage } from '../chats'
+import { isGenerating } from '../generation/jobs'
 import { computeStage } from '../generation/stage'
 import { readTemporaryActors } from '../sprites/temporary-actors'
-import { asRoomViewer, canReadMessage, roomCover, roomMessage } from './dto'
-import { visibleHistory } from './extensions'
-import { asHost, charactersForRoom, checkWritable, event, members, membership, publish, unavailable } from './index'
+import { asHost, charactersForRoom, checkWritable, members, membership, unavailable } from './access'
+import { asRoomViewer, canReadMessage, projectRoomHistory, roomCover } from './dto'
+import { event, publish } from './events'
 import { validateEdit } from './input'
 import { checkRoom, rollRoom } from './trpg'
 import { abortTurn, editRoomMessage, setRoomVars, swipeRoom, triggerTurn } from './turns'
@@ -165,8 +166,14 @@ async function dispatchRoomScope(roomId: string, request: Request, path: string)
       const limit = Number(url.searchParams.get('limit') ?? 100)
       if (!Number.isInteger(limit)) throw unavailable()
       const opts = { before, limit }
-      const page = getChatPage(room.chatId, opts, isGenerating(room.chatId))
-      page.roomView = roomView(room)
+      const spectator = member.role === 'spectator'
+      const page = getChatPage(
+        room.chatId,
+        opts,
+        isGenerating(room.chatId),
+        spectator ? (path) => projectRoomHistory(path, room, member) : undefined,
+      )
+      page.roomView = roomView(room, page)
       // 聊天界面只需要公开叙事数据，连接、提示词、人设与世界书引用不属于房间权限。
       page.chat = {
         ...page.chat,
@@ -179,12 +186,7 @@ async function dispatchRoomScope(roomId: string, request: Request, path: string)
         quickReplySetIds: [],
       }
       if (page.group) page.group = { ...page.group, scenarioOverride: '' }
-      if (member.role === 'spectator') {
-        Object.assign(page, pageHistory(visibleHistory(roomId, actor), opts))
-      }
-      page.messages = page.messages
-        .filter((m) => member.role !== 'spectator' || canReadMessage(m, actor, room.hostUserId))
-        .map((message) => roomMessage(message, actor, room.hostUserId))
+      if (!spectator) page.messages = projectRoomHistory(page.messages, room, member)
       return Response.json(page)
     }
     if (method === 'GET' && path === `${chatPath}/stage`) {

@@ -8,7 +8,7 @@ import {
   hasTransparentBackground,
   removeSpriteBackground,
 } from '../../../../../packages/core/src/stage/image'
-import { env } from '../../env'
+import { env } from '../../config'
 import type { Settings } from '../../extensions/builtin/image-gen/settings'
 import { t } from '../../i18n'
 

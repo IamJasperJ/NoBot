@@ -1,5 +1,5 @@
 import type { MiddlewareHandler } from 'hono'
-import { miniAppCookie } from '../services/scoped-session'
+import { miniAppCookie } from '../services/session-cookie'
 
 /** 只限制嵌套来源，不限制脚本，保留扩展注入脚本的能力。 */
 export const securityHeaders: MiddlewareHandler = async (c, next) => {

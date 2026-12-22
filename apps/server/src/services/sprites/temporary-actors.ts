@@ -2,7 +2,7 @@ import type { AttachmentDTO, TemporaryActorDTO } from '@nobot/shared'
 import { eq } from 'drizzle-orm'
 import { db, getSetting, setSetting } from '../../db/client'
 import { settings } from '../../db/schema'
-import { getChatRow } from '../chats'
+import { getChatRow } from '../chat-reader'
 
 export type TemporaryActorRecord = TemporaryActorDTO & { original?: AttachmentDTO }
 const temporaryActorsKey = (chatId: string) => `vn-actors:${chatId}`

@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { drizzle } from 'drizzle-orm/bun-sqlite'
 import { migrate } from 'drizzle-orm/bun-sqlite/migrator'
-import { env } from '../env'
+import { env } from '../config'
 import * as schema from './system-schema'
 
 let connection: { sqlite: Database; db: ReturnType<typeof drizzle<typeof schema>> } | undefined

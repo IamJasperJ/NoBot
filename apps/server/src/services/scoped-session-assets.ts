@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm'
 import { db } from '../db/client'
 import { backgrounds, characters, messages } from '../db/schema'
 import { thumbFile } from '../lib/files'
-import { type getChatRow, loadPath } from './chats'
+import { type getChatRow, loadPath } from './chat-reader'
 import { computeStage } from './generation/stage'
 import { readTemporaryActors } from './sprites/temporary-actors'
 

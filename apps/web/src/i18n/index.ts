@@ -1,6 +1,5 @@
 import type { Language } from '@nobot/shared'
 import { create } from 'zustand'
-import { apiFetch } from '../api/fetch'
 import { queryClient } from '../api/queryClient'
 import { en } from './en'
 
@@ -51,17 +50,4 @@ export function applyLanguage(language: Language) {
   // 服务端也会翻译接口数据，必须在界面重新挂载前让所有缓存失效。
   if (changed) void queryClient.invalidateQueries()
   useLanguage.setState({ language })
-}
-
-/** 启动时：先用本机缓存，再以服务器上的设置为准（另一台设备可能改过） */
-export async function initLanguage() {
-  applyLanguage(current)
-  try {
-    const res = await apiFetch('/api/app-settings')
-    if (!res.ok) return
-    const data = (await res.json()) as { language?: Language }
-    if (data.language && data.language !== current) applyLanguage(data.language)
-  } catch {
-    // 后端还没起来时先用缓存
-  }
 }

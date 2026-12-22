@@ -1,6 +1,6 @@
 import { websocket } from 'hono/bun'
 import { bootstrap } from './bootstrap'
-import { env } from './env'
+import { env } from './config'
 import { createServer } from './server'
 
 await bootstrap()

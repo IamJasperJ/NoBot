@@ -13,6 +13,7 @@ import {
 import { and, eq, isNull, lt } from 'drizzle-orm'
 import { db, getSetting, newId, setSetting } from '../../../db/client'
 import {
+  channelAccounts,
   channelActions,
   channelActors,
   channelBindingChats,
@@ -77,7 +78,15 @@ import { activeTakeover, addChannelMember, asChannelActor } from './rooms'
 import { ChannelRuntime } from './runtime'
 import { locationKey, matchChannelBinding, resolveChannelSettings } from './settings'
 import { learnQqSticker, learnTelegramSticker, telegramStickerSchema } from './stickers'
-import { accountRow, bindingRow, listBindings, markReceived, primaryBindingId, recordActorSeen } from './store'
+import {
+  accountRow,
+  activeJobBindings,
+  bindingRow,
+  listBindings,
+  markReceived,
+  primaryBindingId,
+  recordActorSeen,
+} from './store'
 import { canDeliverMessage, cleanProtocolText, isImageMessage } from './visible-text'
 import { replyVoiceStyle, updateVoicePreference } from './voice-decision'
 
@@ -1909,22 +1918,26 @@ export class ChannelService {
   }
   private watchJobs() {
     if (!this.runtime.accounts.size) return
-    for (const [id, entry] of this.runtime.accounts)
-      if (
-        entry.client instanceof OneBotClient &&
-        resolveChannelSettings(accountRow(id).config, undefined, this.globalSettings()).values.onlineStatus === 'follow'
-      ) {
-        const bindings = listBindings(id).filter((binding) => binding.state === 'active')
-        const busy = bindings.some((binding) => this.host.isGenerating(binding.chatId))
-        const paused = bindings.some((binding) => binding.roomId && findRoom(binding.roomId)?.status === 'paused')
-        entry.client.onlineStatus(busy ? 50 : paused ? 30 : 10)
-      }
-    for (const binding of listBindings().filter(
-      (b) => b.state === 'active' && this.runtime.accounts.has(b.accountId),
-    )) {
-      const key = binding.id
-      const job = getJob(binding.chatId)
-      if (!job || this.generationSubscriptions.has(key)) continue
+    const active = activeJobBindings()
+    for (const [id, entry] of this.runtime.accounts) {
+      if (!(entry.client instanceof OneBotClient)) continue
+      const account = db
+        .select({ settings: channelAccounts.settings })
+        .from(channelAccounts)
+        .where(eq(channelAccounts.id, id))
+        .get()
+      if (!account || (account.settings.onlineStatus ?? this.globalSettings().onlineStatus) !== 'follow') continue
+      const bindings = active.filter((binding) => binding.accountId === id)
+      const busy = bindings.some((binding) => this.host.isGenerating(binding.chatId))
+      const paused =
+        !busy && bindings.some((binding) => binding.roomId && findRoom(binding.roomId)?.status === 'paused')
+      entry.client.onlineStatus(busy ? 50 : paused ? 30 : 10)
+    }
+    for (const { id: key, accountId, chatId } of active) {
+      if (!this.runtime.accounts.has(accountId) || this.generationSubscriptions.has(key)) continue
+      const job = getJob(chatId)
+      if (!job) continue
+      const binding = bindingRow(key)
       const streamKey = `${binding.id}:stream`
       const stopPreview = () => {
         this.streams.get(streamKey)?.stream.abort()

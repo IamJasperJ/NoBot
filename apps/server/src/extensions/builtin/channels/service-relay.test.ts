@@ -72,9 +72,33 @@ test('自身禁止转发时在排队前退出，文字和工具附件都不触�
   }
 })
 
+test('空闲和已有订阅的绑定不加载完整详情', () => {
+  const bindings = spyOn(store, 'activeJobBindings').mockReturnValue([
+    { id: 'idle', accountId: 'account', chatId: 'idle', roomId: null },
+    { id: 'busy', accountId: 'account', chatId: 'busy', roomId: null },
+  ])
+  const details = spyOn(store, 'bindingRow').mockImplementation(() => {
+    throw new Error('unexpected binding lookup')
+  })
+  const job = spyOn(generation, 'getJob').mockImplementation((id) => (id === 'busy' ? ({} as never) : undefined))
+  const service = Object.assign(Object.create(ChannelService.prototype), {
+    runtime: { accounts: new Map([['account', { client: {} }]]) },
+    generationSubscriptions: new Map([['busy', () => {}]]),
+  }) as { watchJobs(): void }
+  try {
+    service.watchJobs()
+    expect(details).not.toHaveBeenCalled()
+    expect(job).toHaveBeenCalledWith('idle')
+  } finally {
+    bindings.mockRestore()
+    details.mockRestore()
+    job.mockRestore()
+  }
+})
+
 test('生成事件从开始就不开流式，结束不投递、不进合并队列，完成仍释放订阅', () => {
   const binding = { id: 'binding', accountId: 'account', chatId: 'home', state: 'active' } as ChannelBindingDTO
-  const bindings = spyOn(store, 'listBindings').mockReturnValue([binding])
+  const bindings = spyOn(store, 'activeJobBindings').mockReturnValue([binding])
   const bindingRow = spyOn(store, 'bindingRow').mockReturnValue(binding as never)
   const job = spyOn(generation, 'getJob').mockReturnValue({} as never)
   const parent = spyOn(chats, 'loadMessage').mockReturnValue(row('user', 'user', null, true) as MessageDTO)
@@ -123,7 +147,7 @@ test('生成事件从开始就不开流式，结束不投递、不进合并队�
 
 test('生成中止不投递，错误立即停止预览但等到任务结束才释放订阅', () => {
   const binding = { id: 'binding', accountId: 'account', chatId: 'home', state: 'active' } as ChannelBindingDTO
-  const bindings = spyOn(store, 'listBindings').mockReturnValue([binding])
+  const bindings = spyOn(store, 'activeJobBindings').mockReturnValue([binding])
   const bindingRow = spyOn(store, 'bindingRow').mockReturnValue(binding as never)
   const account = spyOn(store, 'accountRow').mockReturnValue({ provider: 'test.plugin' } as never)
   const provider = spyOn(providers, 'getProvider').mockReturnValue({ definition: {} } as never)

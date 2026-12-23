@@ -93,6 +93,16 @@ export function bindingRow(id: string): ChannelBindingDTO {
   if (!row) throw new HttpError(404, 'NOT_FOUND', t('渠道绑定不存在'))
   return bindingDTO(row)
 }
+/** 生成轮询只需要定位任务和房间，避免每 100ms 为每条绑定统计成员和关联账号。 */
+export function activeJobBindings() {
+  const { id, accountId, chatId, roomId } = channelBindings
+  return db
+    .select({ id, accountId, chatId, roomId })
+    .from(channelBindings)
+    .where(eq(channelBindings.state, 'active'))
+    .all()
+}
+
 export function listBindings(accountId?: string): ChannelBindingDTO[] {
   return db
     .select()

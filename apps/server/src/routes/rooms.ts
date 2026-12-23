@@ -29,7 +29,21 @@ import { dispatchScope } from '../services/rooms/scope'
 import * as transfer from '../services/rooms/transfer'
 import * as trpg from '../services/rooms/trpg'
 import * as turns from '../services/rooms/turns'
-import { currentUser } from '../user-context'
+import { currentContext, currentUser } from '../user-context'
+
+// 同一用户数据库在短时间内收到的列表请求共用一次读取。读取前才查成员权限，响应后不缓存。
+const pendingLists = new WeakMap<ReturnType<typeof currentContext>['db'], Promise<ReturnType<typeof rooms.listRooms>>>()
+function readRoomList() {
+  const { db } = currentContext()
+  const pending = pendingLists.get(db)
+  if (pending) return pending
+  const result = Bun.sleep(12).then(() => {
+    pendingLists.delete(db)
+    return rooms.listRooms()
+  })
+  pendingLists.set(db, result)
+  return result
+}
 
 const ok = { ok: true }
 export const roomRoutes = new Hono()
@@ -37,7 +51,7 @@ export const roomRoutes = new Hono()
     c.header('Cache-Control', 'private, no-store')
     await next()
   })
-  .get('/', (c) => c.json(rooms.listRooms()))
+  .get('/', async (c) => c.json(await readRoomList()))
   .post('/', validate('json', createRoomInput), (c) => c.json(rooms.createRoom(c.req.valid('json'))))
   .get('/lobby/assets/:kind/:file', (c) =>
     lobbyAsset(c.req.query('invite') ?? '', c.req.param('kind'), c.req.param('file'), c.req.raw),

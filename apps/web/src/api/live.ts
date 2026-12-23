@@ -3,7 +3,7 @@ import { create } from 'zustand'
 import { channelKeys } from './channels'
 import { apiFetch } from './fetch'
 import { queryClient } from './queryClient'
-import { applyRoomLive, clearRoomSession, roomKeys, roomLiveConnected } from './rooms'
+import { applyRoomLive, clearRoomSession, queueRoomRefresh, roomLiveConnected } from './rooms'
 import { socialKeys } from './social'
 
 export const useLiveStore = create<{
@@ -141,8 +141,8 @@ export function startLive() {
         )
         break
       case 'notification':
-        if (event.data.type.startsWith('room.')) void queryClient.invalidateQueries({ queryKey: roomKeys.all })
         if (cursor && Number(event.id) <= Number(cursor)) break
+        if (event.data.type.startsWith('room.')) queueRoomRefresh()
         cursor = event.id
         if (event.data.dismissedAt === null && event.data.readAt === null) {
           // hello 已包含补发通知的未读数，只累加快照之后新产生的通知。

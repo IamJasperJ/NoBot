@@ -1,7 +1,7 @@
 import type { MessageDTO, RoomSessionDTO, roomSessionInput } from '@nobot/shared'
-import { and, eq, gt, sql } from 'drizzle-orm'
+import { and, eq, gt, isNull, sql } from 'drizzle-orm'
 import type { z } from 'zod'
-import { db, getSetting, newId } from '../../db/client'
+import { db, getSetting, newId, sqlite } from '../../db/client'
 import { roomEvents, roomMessageIndex } from '../../db/schema'
 import { systemDatabase as system } from '../../db/system-client'
 import { roomMembers, roomNotificationDeliveries, roomSessionRsvps, roomSessions } from '../../db/system-schema'
@@ -11,7 +11,7 @@ import { currentUser } from '../../user-context'
 import { getChatRow, loadPath } from '../chat-reader'
 import { notify } from '../social'
 import { asHost, findRoom, members, membership, type Room, requireRole, unavailable } from './access'
-import { projectRoomHistory } from './dto'
+import { projectRoomHistory, visibleTo } from './dto'
 import { changed } from './events'
 
 /** 去重记录与通知同事务写入，进程重启和定时器重复执行不会重发。 */
@@ -41,30 +41,75 @@ export function visibleHistory(id: string, userId = currentUser().id) {
   const { room, member } = membership(id, userId)
   return asHost(room, () => projectRoomHistory(loadPath(getChatRow(room.chatId).activeLeafId), room, member))
 }
+/** 只读事件主键，避免解析整批重放载荷。必须在房主上下文调用。 */
+function latestEventSeq(id: string) {
+  return db
+    .select({ seq: sql<number>`coalesce(max(${roomEvents.seq}), 0)` })
+    .from(roomEvents)
+    .where(eq(roomEvents.roomId, id))
+    .get()!.seq
+}
+
 export function unreadDetails(id: string) {
   const { room, member } = membership(id)
-  return asHost(room, () => {
-    const events = db.select().from(roomEvents).where(eq(roomEvents.roomId, id)).orderBy(roomEvents.seq).all()
-    const created = new Map(
-      db
-        .select()
-        .from(roomMessageIndex)
-        .where(eq(roomMessageIndex.roomId, id))
-        .all()
-        .map((e) => [e.messageId, e.seq]),
-    )
-    const unread = visibleHistory(id, member.userId).filter(
-      (m) => !m.meta.hidden && m.meta.author?.userId !== member.userId && (created.get(m.id) ?? 0) > member.lastReadSeq,
-    )
-    return { count: unread.length, firstUnreadMessageId: unread[0]?.id ?? null, latestSeq: events.at(-1)?.seq ?? 0 }
-  })
+  return asHost(room, () => unreadForMember(room, member))
 }
+
+/** 复用本次请求已验证的成员；索引保留已裁剪事件和其他分支的消息，不能直接按序号计数。 */
+export function unreadForMember(room: Room, member: typeof roomMembers.$inferSelect) {
+  const { activeLeafId } = getChatRow(room.chatId)
+  const latestSeq = latestEventSeq(room.id)
+  const after =
+    member.role === 'spectator' && room.spectatorHistory === 'since-join'
+      ? Math.max(member.lastReadSeq, member.joinedSeq)
+      : member.lastReadSeq
+  const pending = db
+    .select({ seq: roomMessageIndex.seq })
+    .from(roomMessageIndex)
+    .where(and(eq(roomMessageIndex.roomId, room.id), gt(roomMessageIndex.seq, after)))
+    .limit(1)
+    .get()
+  if (!activeLeafId || !pending) return { count: 0, firstUnreadMessageId: null, latestSeq }
+
+  // 路径只携带节点和深度；命中未读索引才读取元数据，省去正文、兄弟计数和完整消息对象。
+  const rows = sqlite
+    .query<{ id: string; seq: number; meta: string }, { leaf: string; chat: string; room: string; after: number }>(`
+    WITH RECURSIVE path(id, parent_id, depth) AS (
+      SELECT id, parent_id, 0 FROM messages WHERE id = $leaf AND chat_id = $chat
+      UNION ALL
+      SELECT m.id, m.parent_id, p.depth + 1 FROM path p JOIN messages m ON m.id = p.parent_id
+      WHERE m.chat_id = $chat
+    )
+    SELECT p.id, i.seq, m.meta FROM path p
+    JOIN room_message_index i ON i.room_id = $room AND i.message_id = p.id AND i.seq > $after
+    JOIN messages m ON m.id = p.id
+    ORDER BY p.depth DESC
+  `)
+    .iterate({ leaf: activeLeafId, chat: room.chatId, room: room.id, after })
+  let count = 0
+  let firstUnreadMessageId: string | null = null
+  for (const row of rows) {
+    const meta: MessageDTO['meta'] = JSON.parse(row.meta)
+    if (
+      meta.hidden ||
+      meta.author?.userId === member.userId ||
+      !visibleTo({ meta }, member.userId, member, room, row.seq)
+    )
+      continue
+    firstUnreadMessageId ??= row.id
+    count++
+  }
+  return { count, firstUnreadMessageId, latestSeq }
+}
+
 export function markRead(id: string, seq: number) {
-  const { member } = membership(id)
-  const latest = unreadDetails(id).latestSeq
+  const { room, member } = membership(id)
+  const latest = asHost(room, () => latestEventSeq(id))
+  const target = Math.min(seq, latest)
+  if (target <= member.lastReadSeq) return
   system()
     .update(roomMembers)
-    .set({ lastReadSeq: Math.max(member.lastReadSeq, Math.min(seq, latest)) })
+    .set({ lastReadSeq: sql`max(${roomMembers.lastReadSeq}, ${target})` })
     .where(and(eq(roomMembers.roomId, id), eq(roomMembers.userId, member.userId)))
     .run()
 }
@@ -150,8 +195,28 @@ export function listSessions(id: string, userId = currentUser().id): RoomSession
           .get()?.response ?? null,
     }))
 }
-export function nextSession(id: string, userId: string) {
-  return listSessions(id, userId).find((s) => !s.cancelledAt && s.startsAt > Date.now()) ?? null
+/** 房间列表只需要下一场排期及当前成员的回执。 */
+export function nextSession(member: typeof roomMembers.$inferSelect): RoomSessionDTO | null {
+  const row = system()
+    .select({ session: roomSessions, myRsvp: roomSessionRsvps.response })
+    .from(roomSessions)
+    .leftJoin(
+      roomSessionRsvps,
+      and(eq(roomSessionRsvps.sessionId, roomSessions.id), eq(roomSessionRsvps.userId, member.userId)),
+    )
+    .where(
+      and(
+        eq(roomSessions.roomId, member.roomId),
+        isNull(roomSessions.cancelledAt),
+        gt(roomSessions.startsAt, Date.now()),
+      ),
+    )
+    .orderBy(roomSessions.startsAt)
+    .limit(1)
+    .get()
+  if (!row) return null
+  const { remindedAt: _, ...session } = row.session
+  return { ...session, myRsvp: row.myRsvp }
 }
 export function saveSession(id: string, input: z.infer<typeof roomSessionInput>, sessionId?: string) {
   const { room } = requireRole(id, ['owner', 'gm'])

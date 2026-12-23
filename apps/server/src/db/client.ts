@@ -1,4 +1,3 @@
-import { eq } from 'drizzle-orm'
 import { monotonicFactory } from 'ulid'
 import { currentContext, type UserContext } from '../user-context'
 import * as schema from './schema'
@@ -22,8 +21,10 @@ export function initDatabase() {
 }
 
 export function getSetting<T>(key: string): T | undefined {
-  const row = db.select().from(schema.settings).where(eq(schema.settings.key, key)).get()
-  return row?.value as T | undefined
+  // 每次请求会反复检查设置。复用当前用户连接上的预编译查询，值仍逐次读取，保留事务内可见性。
+  const row = db.$client.query<{ value: string | null }, [string]>('SELECT value FROM settings WHERE key = ?').get(key)
+  if (!row) return undefined
+  return (row.value === null ? null : JSON.parse(row.value)) as T
 }
 
 export function setSetting(key: string, value: unknown) {

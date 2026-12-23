@@ -129,13 +129,13 @@ export function resumeRoom(room: Room) {
   notifyInitiative(room, initiativeSnapshot(room))
   startAiEntry(room)
 }
-function activePlayers(room: Room, now: number) {
+function activePlayers(room: Room, now: number, roster = members(room.id)) {
   const times = getSetting<Record<string, number>>(`room-activity:${room.id}`) ?? {}
-  return members(room.id).filter(
+  return roster.filter(
     (m) => m.role === 'player' && (room.asyncMode || now - (times[m.userId] ?? m.joinedAt) <= 120000),
   )
 }
-export function roundSnapshot(room: Room, now = Date.now()): RoomRoundState {
+export function roundSnapshot(room: Room, now = Date.now(), roster = members(room.id)): RoomRoundState {
   const stored = getSetting<RoomRoundState>(`room.round:${room.id}`)
   const saved: RoomRoundState = stored ?? {
     round: 1,
@@ -144,7 +144,7 @@ export function roundSnapshot(room: Room, now = Date.now()): RoomRoundState {
   if (!room.asyncMode || !room.roundDeadlineHours) delete saved.deadline
   else if (room.status === 'active' && !saved.deadline) saved.deadline = now + room.roundDeadlineHours * 3600000
   if (room.status === 'active' && saved.deadline && saved.deadline <= now)
-    for (const m of members(room.id))
+    for (const m of roster)
       if (
         m.role === 'player' &&
         ['pending', 'away'].includes(
@@ -153,12 +153,12 @@ export function roundSnapshot(room: Room, now = Date.now()): RoomRoundState {
       )
         saved.members[m.userId] = 'passed'
   if (!stored && room.status === 'active') setSetting(`room.round:${room.id}`, saved)
-  const active = new Set(activePlayers(room, now).map((m) => m.userId))
+  const active = new Set(activePlayers(room, now, roster).map((m) => m.userId))
   return {
     round: saved.round,
     deadline: saved.deadline,
     members: Object.fromEntries(
-      members(room.id)
+      roster
         .filter((m) => m.role !== 'spectator')
         .map((m) => [
           m.userId,

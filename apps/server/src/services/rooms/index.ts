@@ -36,7 +36,7 @@ import {
 } from './access'
 import { roomCover } from './dto'
 import { directoryChange, event, publish } from './events'
-import { nextSession, resumeExtensions, unreadDetails } from './extensions'
+import { nextSession, resumeExtensions, unreadForMember } from './extensions'
 import { validInvite } from './invites'
 import { lobbyAssetUrl } from './lobby'
 import {
@@ -70,11 +70,21 @@ export { createInvite, inviteStatus, validInvite } from './invites'
 export { checkQuota, hasRoomReservations, reserveUsage, usage } from './quota'
 
 export function roomDetail(id: string): RoomDTO {
-  const { room, member } = membership(id)
-  asHost(room, () => restoreChoices(room))
+  return describeRoom(membership(id))
+}
+
+function describeRoom({ room, member }: ReturnType<typeof membership>): RoomDTO {
+  const id = room.id
   const roster = members(id)
   const online = new Set(liveHub.topicUsers(`room:${id}`))
-  const initiative = asHost(room, () => initiativeSnapshot(room))
+  const { initiative, round, unreadCount } = asHost(room, () => {
+    restoreChoices(room)
+    return {
+      initiative: initiativeSnapshot(room),
+      round: roundSnapshot(room, Date.now(), roster),
+      unreadCount: unreadForMember(room, member).count,
+    }
+  })
   const active = initiative.order[initiative.current]
   const writable =
     member.role !== 'spectator' && room.status === 'active' && member.acceptedRulesVersion === room.rulesVersion
@@ -83,7 +93,7 @@ export function roomDetail(id: string): RoomDTO {
     coverAsset: room.coverAsset?.startsWith('/api/assets/')
       ? `/api/rooms/${room.id}/scope${roomCover(room.coverAsset)!.slice(4)}`
       : room.coverAsset,
-    nextSession: nextSession(id, member.userId),
+    nextSession: nextSession(member),
     spectators: roster.filter((m) => m.role === 'spectator'),
     members: roster.filter((m) => m.role !== 'spectator').map((m) => ({ ...m, inRoom: online.has(m.userId) })),
     myUserId: member.userId,
@@ -103,21 +113,21 @@ export function roomDetail(id: string): RoomDTO {
         writable &&
         (room.choiceMode === 'vote' ? member.role === 'player' : room.choiceMode !== 'gm' || member.role !== 'player'),
     },
-    unreadCount: unreadDetails(id).count,
-    round: asHost(room, () => roundSnapshot(room)),
+    unreadCount,
+    round,
     initiative,
   }
 }
 export function listRooms() {
   return system()
-    .select({ id: rooms.id })
+    .select({ room: rooms, member: roomMembers })
     .from(rooms)
     .innerJoin(roomMembers, eq(roomMembers.roomId, rooms.id))
     .where(and(eq(roomMembers.userId, currentUser().id), eq(roomMembers.state, 'active')))
     .all()
-    .flatMap(({ id }) => {
+    .flatMap((scope) => {
       try {
-        return [roomDetail(id)]
+        return [describeRoom(scope)]
       } catch {
         return []
       }

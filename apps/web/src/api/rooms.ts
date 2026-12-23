@@ -219,7 +219,8 @@ export const roomsApi = {
     request<RoomChoiceState>(`/${enc(id)}/choices/${enc(messageId)}/close`, 'POST', { winner }),
 }
 export function useRooms() {
-  const query = useQuery({ queryKey: roomKeys.list, queryFn: roomsApi.list, enabled: !isMiniApp() })
+  // 聊天、书签和人设都会订阅列表。短时间挂载多个组件时复用结果，实时事件仍可主动刷新。
+  const query = useQuery({ queryKey: roomKeys.list, queryFn: roomsApi.list, enabled: !isMiniApp(), staleTime: 30_000 })
   for (const room of query.data ?? []) setRoomScope(room)
   return query
 }
@@ -399,6 +400,37 @@ export function joinInviteFromPath(path = globalThis.location?.pathname ?? '') {
   return match ? decodeURIComponent(match[1]!) : null
 }
 export const useJoinLobby = () => useRoomLobby(joinInviteFromPath())
+// 重连会连续回放多条事件。每个窗口只提交看过的最大序号，写入完成后统一刷新列表。
+const pendingReads = new Map<string, number>()
+let refreshTimer: ReturnType<typeof setTimeout> | undefined
+let roomSession = 0
+
+let refreshAllRooms = false
+export function queueRoomRefresh() {
+  refreshAllRooms = true
+  scheduleRoomRefresh()
+}
+
+function scheduleRoomRefresh() {
+  if (refreshTimer !== undefined) return
+  const session = roomSession
+  refreshTimer = setTimeout(async () => {
+    refreshTimer = undefined
+    const batch = [...pendingReads]
+    pendingReads.clear()
+    const all = refreshAllRooms
+    refreshAllRooms = false
+    await Promise.allSettled(batch.map(([id, seq]) => (seq ? roomsApi.read({ id, seq }) : undefined)))
+    if (session !== roomSession) return
+    if (all) {
+      void queryClient.invalidateQueries({ queryKey: roomKeys.all })
+      return
+    }
+    for (const [id] of batch) void queryClient.invalidateQueries({ queryKey: roomKeys.unread(id) })
+    if (batch.length) void queryClient.invalidateQueries({ queryKey: roomKeys.list })
+  }, 250)
+}
+
 export function applyRoomLive(type: string, raw: unknown) {
   if (!raw || typeof raw !== 'object' || !('roomId' in raw) || typeof raw.roomId !== 'string') return
   const id = raw.roomId
@@ -442,12 +474,14 @@ export function applyRoomLive(type: string, raw: unknown) {
     useRoomLive.getState().clearRoom(id)
     viewing.delete(id)
     cursors.delete(id)
+    pendingReads.delete(id)
     queryClient.removeQueries({ queryKey: roomKeys.detail(id) })
     void queryClient.invalidateQueries({ queryKey: roomKeys.list })
     return
   }
   const event = raw as RoomEvent
   if (type === 'room.resync') {
+    pendingReads.delete(id)
     cursors.set(id, event.seq ?? 0)
     if (room) {
       clearRoomStream(room.chatId)
@@ -543,19 +577,23 @@ export function applyRoomLive(type: string, raw: unknown) {
       }
     }
     if (room && type !== 'room.transferred') void queryClient.invalidateQueries({ queryKey: keys.chat(room.chatId) })
-    void queryClient.invalidateQueries({ queryKey: roomKeys.all })
+    queueRoomRefresh()
   }
   if (type === 'room.member' || type === 'room.settings')
     void queryClient.invalidateQueries({ queryKey: roomKeys.detail(id) })
   // 设置变化可能改变能看到的历史（比如旁观者改成看全部公开历史），重新拉会话
   if (type === 'room.settings' && room) void queryClient.invalidateQueries({ queryKey: keys.chat(room.chatId) })
   if (event.seq) {
-    if (viewing.has(id)) void roomsApi.read({ id, seq: event.seq }).catch(() => {})
-    void queryClient.invalidateQueries({ queryKey: roomKeys.list })
-    void queryClient.invalidateQueries({ queryKey: roomKeys.unread(id) })
+    pendingReads.set(id, viewing.has(id) ? event.seq : (pendingReads.get(id) ?? 0))
+    scheduleRoomRefresh()
   }
 }
 export function clearRoomSession() {
+  roomSession++
+  refreshAllRooms = false
+  clearTimeout(refreshTimer)
+  refreshTimer = undefined
+  pendingReads.clear()
   connectionId = undefined
   viewing.clear()
   cursors.clear()

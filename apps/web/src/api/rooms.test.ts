@@ -11,9 +11,11 @@ import {
   clearRoomSession,
   joinInviteFromPath,
   mergeMessage,
+  queueRoomRefresh,
   roomInviteDestination,
   roomKeys,
   roomLiveConnected,
+  roomsApi,
   scopeForChat,
   viewRoom,
 } from './rooms'
@@ -493,4 +495,28 @@ test('QA：HTTP 错误保留冷却秒数和额度重置时间', async () => {
     ),
   )
   expect(error).toMatchObject({ code: 'SOCIAL_COOLDOWN', status: 429, retryAfter: 42, resetAt: 123 })
+})
+
+test('重连回放合并列表刷新，只有正在查看的房间提交最高已读序号', async () => {
+  const leave = viewRoom({ id: 'open', chatId: 'chat' } as RoomDTO)
+  const read = spyOn(roomsApi, 'read').mockResolvedValue({ ok: true })
+  const refresh = spyOn(queryClient, 'invalidateQueries')
+  try {
+    for (let seq = 1; seq <= 24; seq++) {
+      applyRoomLive('room.message', { roomId: 'open', seq, payload: {} })
+      applyRoomLive('room.message', { roomId: 'other', seq, payload: {} })
+      queueRoomRefresh()
+    }
+    await Bun.sleep(320)
+    expect(read.mock.calls).toEqual([[{ id: 'open', seq: 24 }]])
+    expect(refresh.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([roomKeys.all])
+    applyRoomLive('room.message', { roomId: 'open', seq: 25, payload: {} })
+    clearRoomSession()
+    await Bun.sleep(300)
+    expect(read).toHaveBeenCalledTimes(1)
+  } finally {
+    read.mockRestore()
+    refresh.mockRestore()
+    leave()
+  }
 })

@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -100,6 +100,29 @@ test('MP4 真实用户库：提案、旁观、导出、提醒、异步与转让'
     observer(() => joinRoom('spectator', c.personaId))
     expect(observer(() => r.roomDetail(id)).members).toHaveLength(2)
     expect(observer(() => r.roomDetail(id)).spectators).toHaveLength(1)
+    // 同一批重连中的列表请求按用户合并，房主和旁观者不能复用彼此的权限快照。
+    const { roomRoutes } = await import('../src/routes/rooms')
+    const lists = spyOn(r, 'listRooms')
+    try {
+      const fetchList = async () => {
+        const response = await roomRoutes.request('/')
+        expect(response.status).toBe(200)
+        return response.json()
+      }
+      const [ownerList, repeated, spectatorList] = await Promise.all([
+        owner(fetchList),
+        owner(fetchList),
+        observer(fetchList),
+      ])
+      expect(ownerList).toMatchObject([{ myRole: 'owner', myUserId: 'alice' }])
+      expect(repeated).toEqual(ownerList)
+      expect(spectatorList).toMatchObject([{ myRole: 'spectator', myUserId: 'carol' }])
+      expect(lists).toHaveBeenCalledTimes(2)
+      await owner(fetchList)
+      expect(lists).toHaveBeenCalledTimes(3)
+    } finally {
+      lists.mockRestore()
+    }
     const permissions = observer(() => r.roomDetail(id)).permissions
     expect(permissions.isSpectator).toBe(true)
     for (const flag of [
@@ -192,12 +215,23 @@ test('MP4 真实用户库：提案、旁观、导出、提醒、异步与转让'
     expect(() => observer(() => ext.exportRoom(id, 'json'))).not.toThrow()
     expect(() => observer(() => ext.exportRoom(id, 'markdown'))).toThrow()
     const unread = observer(() => ext.unreadDetails(id))
-    expect(unread.count).toBeGreaterThan(0)
+    expect(unread.count).toBe(2)
+    expect(observer(() => r.listRooms()[0]?.unreadCount)).toBe(unread.count)
+    // 索引也包含非当前分支；切回前一条公开消息时不能把后续消息计入。
+    owner(() =>
+      db.update(schema.chats).set({ activeLeafId: publicMessage.id }).where(eq(schema.chats.id, room.chatId)).run(),
+    )
+    expect(observer(() => ext.unreadDetails(id))).toEqual({ ...unread, count: 1 })
+    owner(() =>
+      db.update(schema.chats).set({ activeLeafId: lastPublic.id }).where(eq(schema.chats.id, room.chatId)).run(),
+    )
     expect(
       unread.firstUnreadMessageId,
       JSON.stringify({ unread, publicMessage, history: observer(() => ext.visibleHistory(id)) }),
     ).toBe(publicMessage.id)
-    observer(() => ext.markRead(id, unread.latestSeq))
+    observer(() => ext.markRead(id, unread.latestSeq + 100))
+    observer(() => ext.markRead(id, 1))
+    expect(observer(() => r.membership(id).member.lastReadSeq)).toBe(unread.latestSeq)
     expect(observer(() => ext.unreadDetails(id)).count).toBe(0)
     owner(() => r.updateRoom(id, shared.updateRoomInput.parse({ spectatorHistory: 'all' })))
     expect(observer(() => ext.visibleHistory(id)).some((m) => m.id === beforeJoin.id)).toBe(true)
@@ -277,7 +311,6 @@ test('MP4 真实用户库：提案、旁观、导出、提醒、异步与转让'
     expect(proposal.preview.lorebooks).toEqual([{ name: 'World', entryCount: 1 }])
     expect(JSON.stringify(proposal)).not.toContain(bytes.toString('base64'))
     expect(JSON.stringify(proposal)).not.toContain('shared world')
-    const { roomRoutes } = await import('../src/routes/rooms')
     for (const suffix of ['', `/${proposal.id}`]) {
       const response = await owner(() => roomRoutes.request(`/${id}/characters/proposals${suffix}`))
       expect(response.status).toBe(200)

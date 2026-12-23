@@ -18,7 +18,7 @@ type RoomMember = typeof roomMembers.$inferSelect
 type Room = typeof rooms.$inferSelect
 
 /** 单条事件和整页历史共用同一份可见性规则。旧消息没有序号时按加入时间判断。 */
-function visibleTo(message: AudienceMessage, viewerId: string, member?: RoomMember, room?: Room, seq?: number) {
+export function visibleTo(message: AudienceMessage, viewerId: string, member?: RoomMember, room?: Room, seq?: number) {
   if (member?.role === 'spectator') {
     if (message.meta.channel === 'whisper' || (message.meta.visibility && message.meta.visibility.level !== 'public'))
       return false

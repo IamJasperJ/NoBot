@@ -81,7 +81,7 @@ function chatLorebookIds(chatId: string): string[] {
     .map((r) => r.id)
 }
 
-function toDTO(row: ChatRow): ChatDTO {
+export function toChatDTO(row: ChatRow): ChatDTO {
   return {
     ...toSummary(row),
     quickReplySetIds: quickReplyScope('chat', row.id),
@@ -225,7 +225,7 @@ export function createChat(input: CreateChatInput): ChatDTO {
   }
 
   emitServerEvent({ type: 'chat:created', chatId })
-  return toDTO(getChatRow(chatId))
+  return toChatDTO(getChatRow(chatId))
 }
 
 /**
@@ -256,7 +256,7 @@ export function getChatPage(
   const page = pageHistory(visiblePath ? visiblePath(path) : path, opts)
   const play = resolvePlayPreset(chatId)
   return {
-    chat: toDTO(chat),
+    chat: toChatDTO(chat),
     group: chat.groupId ? loadGroupDTO(chat.groupId) : null,
     ...page,
     generating,
@@ -285,7 +285,7 @@ export function updateChat(chatId: string, input: UpdateChatInput): ChatDTO {
       for (const lorebookId of new Set(lorebookIds)) tx.insert(chatLorebooks).values({ chatId, lorebookId }).run()
     }
   })
-  return toDTO(getChatRow(chatId))
+  return toChatDTO(getChatRow(chatId))
 }
 
 export async function deleteChat(chatId: string) {
@@ -398,7 +398,7 @@ export function branchChat(chatId: string, messageId: string): ChatDTO {
       )
     }
   })
-  return toDTO(getChatRow(newChatId))
+  return toChatDTO(getChatRow(newChatId))
 }
 
 export function editMessage(messageId: string, content: string, reasoning?: string): MessageDTO {

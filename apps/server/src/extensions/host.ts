@@ -17,17 +17,18 @@ import {
   createChat,
   deleteMessage,
   editMessage,
-  getChatPage,
   getChatRow,
   listChats,
   loadMessage,
   loadPath,
   swipe,
+  toChatDTO,
   updateChat,
 } from '../services/chats'
 import { loadGenerationContext } from '../services/generation/context'
 import { abortGeneration, getJob, isGenerating, startGeneration, subscribe } from '../services/generation/generation'
 import { complete, quietPrompt } from '../services/generation/quiet-prompt'
+import { backfillStage } from '../services/generation/stage'
 import { insertLog } from '../services/logs'
 import { triggerTurn } from '../services/rooms/turns'
 import { performCheck } from '../services/trpg/trpg'
@@ -171,11 +172,13 @@ export function createExtensionHost(
     },
     getChatInfo(chatId, limit = 20) {
       const ctx = loadGenerationContext(chatId, { requireConnection: false })
+      // 返回消息时保留旧舞台指令补解析；查会话元数据时无需读取整条消息路径。
+      if (limit > 0 && !isGenerating(chatId)) backfillStage(chatId)
       const persona = ctx.persona.id
         ? db.select().from(personas).where(eq(personas.id, ctx.persona.id)).get()
         : undefined
       return {
-        chat: getChatPage(chatId, { limit: 1 }, isGenerating(chatId)).chat,
+        chat: toChatDTO(ctx.chat),
         characters: ctx.members.map((member) => {
           const character = getCharacter(member.id)
           return {

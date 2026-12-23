@@ -171,6 +171,7 @@ export interface ExtensionHost {
   ): MessageDTO
   /** 浅合并元数据，数组整体替换，并发出 message:updated。 */
   updateMessageMeta(messageId: string, patch: Partial<MessageMeta>): MessageDTO
+  /** limit 为 0 时只返回会话、角色和人设信息，不读取消息路径。 */
   getChatInfo(
     chatId: string,
     limit?: number,

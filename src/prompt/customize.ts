@@ -1,0 +1,154 @@
+import { contentText, type Message } from '@earendil-works/pi-ai'
+import type { PromptContext, SpeakerContext } from '../hooks/bus.ts'
+import type { HookFlow } from '../hooks/flow.ts'
+import { blockPatch, bounded, contribution, invalid, type Line, priority, sync } from '../hooks/stages.ts'
+import { DomainError } from '../i18n/index.ts'
+import type { Candidate } from '../lore/activation.ts'
+import type { Block } from './blocks.ts'
+import { isDialogue } from './history.ts'
+
+export interface Customization {
+  flow: HookFlow
+  context: SpeakerContext
+  preview: boolean
+}
+
+function lines(messages: Message[]): readonly Line[] {
+  return Object.freeze(
+    messages.flatMap((m) =>
+      m.role === 'user' || m.role === 'assistant'
+        ? [Object.freeze({ role: m.role, text: contentText(m.content) })]
+        : [],
+    ),
+  )
+}
+
+// A filter may narrow the visible set, never recover excluded messages or duplicate an entry.
+function subset<T, Id>(items: T[], selection: readonly Id[], id: (value: T, i: number) => Id) {
+  if (!Array.isArray(selection)) invalid()
+  const keep = new Set(selection)
+  const result = items.filter((value, i) => keep.has(id(value, i)))
+  if (keep.size !== selection.length || result.length !== selection.length) invalid()
+  return result
+}
+
+export function selectHistory(hooks: Customization, previous: Message[]) {
+  const { flow, context, preview } = hooks
+  for (const { callback } of flow.matching('history', context)) {
+    const visible = previous.filter(isDialogue)
+    const messages = lines(visible)
+    const result = sync('history', () => callback(Object.freeze({ ...context, preview, messages })))
+    if (result !== undefined) previous = subset(visible, result, (_, i) => i)
+  }
+  return previous
+}
+
+export function selectLore(hooks: Customization, books: Candidate[]) {
+  const { flow, context, preview } = hooks
+  for (const { callback } of flow.matching('lore', context)) {
+    const entries = Object.freeze(
+      books.map(({ key, source, entry }) =>
+        Object.freeze({ key, source, title: entry.title, position: entry.position, content: entry.content }),
+      ),
+    )
+    const result = sync('lore', () => callback(Object.freeze({ ...context, preview, entries })))
+    if (result !== undefined) books = subset(books, result, (e) => e.key)
+  }
+  return books
+}
+
+function patchBlocks(hooks: Customization, blocks: Block[], excluded: { id: string; reason: string }[]) {
+  const { flow, context, preview } = hooks
+  for (const { callback } of flow.matching('blocks', context)) {
+    const visible = Object.freeze(
+      blocks.map(({ id, role, text, placement, order, required, locked }, index) =>
+        Object.freeze({ id, index, role, text, placement, order, required, locked: !!locked }),
+      ),
+    )
+    const changes = sync('blocks', () => callback(Object.freeze({ ...context, preview, blocks: visible })))
+    if (changes === undefined) continue
+    if (!Array.isArray(changes) || changes.length > blocks.length) invalid()
+    const seen = new Set<number>()
+    const omitted = new Set<number>()
+    for (const patch of changes) {
+      const parsed = blockPatch.safeParse(patch)
+      if (!parsed.success) invalid()
+      const { index, omit, ...fields } = parsed.data
+      const block = blocks[index]
+      if (!block || seen.has(index) || block.locked) invalid()
+      seen.add(index)
+      if (omit) {
+        if (block.required) invalid()
+        omitted.add(index)
+        excluded.push({ id: block.id, reason: 'hook' })
+      } else {
+        for (const [key, value] of Object.entries(fields))
+          if (value !== undefined) Object.assign(block, { [key]: value })
+      }
+    }
+    if (omitted.size) {
+      const retained = blocks.filter((_, index) => !omitted.has(index))
+      blocks.length = 0
+      for (const item of retained) blocks.push(item)
+    }
+  }
+}
+
+type Compilation = { blocks: Block[]; excluded: { id: string; reason: string }[] }
+
+// Return a preparation step only for asynchronous providers. Render may run many times on tool rounds.
+export function customize(hooks: Customization, history: Message[], result: Compilation) {
+  const { flow, context, preview } = hooks
+  const { blocks, excluded } = result
+  const immediate = flow.matching('prompt', context)
+  const deferred = flow.matching('asyncPrompt', context)
+  const contributions: Block[] = []
+  function append(name: string, value: unknown) {
+    if (value === undefined) return
+    const parsed = contribution.safeParse(value)
+    if (!parsed.success) invalid()
+    const id = `hook/${name}`
+    contributions.push({ ...parsed.data, id, source: id, priority: 70, required: false })
+  }
+  function finish() {
+    if (contributions.length) {
+      const anchor = blocks.findIndex((b) =>
+        ['newChat', 'newGroupChat', 'follow', 'groupNudge', 'continueNudge', 'jailbreak'].includes(b.id),
+      )
+      blocks.splice(anchor < 0 ? blocks.length : anchor, 0, ...contributions)
+    }
+    patchBlocks(hooks, blocks, excluded)
+  }
+  if (!immediate.length && !deferred.length) {
+    finish()
+    return
+  }
+  const info: PromptContext = Object.freeze({ ...context, preview, messages: lines(history) })
+  if (!deferred.length) {
+    for (const provider of immediate)
+      append(
+        provider.id!,
+        sync('prompt', () => provider.callback(info)),
+      )
+    finish()
+    return
+  }
+  const providers = [
+    ...immediate.map((p) => ({ ...p, async: false as const })),
+    ...deferred.map((p) => ({ ...p, async: true as const })),
+  ].sort(priority)
+  return async (signal: AbortSignal) => {
+    for (const p of providers) {
+      signal.throwIfAborted()
+      const value = p.async
+        ? await bounded('asyncPrompt', signal, p.scope.timeoutMs, (s) => p.callback(info, s))
+        : sync('prompt', () => p.callback(info))
+      append(p.id!, value)
+    }
+    finish()
+  }
+}
+
+export function requirePrepared(pending: unknown) {
+  if (pending) throw new DomainError('ASYNC_PREVIEW_REQUIRED')
+}

@@ -1,0 +1,28 @@
+{
+  "name": "nobot",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env --watch scripts/server.ts --dev",
+    "start": "node --env-file-if-exists=.env scripts/server.ts",
+    "test": "node --import ./test/setup.ts --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "check": "biome check src shared scripts test package.json tsconfig.json biome.json",
+    "verify": "npm run check && npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.12",
+    "@types/node": "26.6.12",
+    "typescript": "7.0.2"
+  },
+  "dependencies": {
+    "@earendil-works/pi-agent-core": "1.11.0",
+    "@earendil-works/pi-ai": "1.11.0",
+    "@hono/node-server": "2.1.13",
+    "hono": "4.13.13",
+    "zod": "4.6.7"
+  }
+}

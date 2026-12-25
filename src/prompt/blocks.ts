@@ -1,0 +1,188 @@
+import { contentText, type Message } from '@earendil-works/pi-ai'
+import type { ChatParticipant } from '../chats/participant.ts'
+import type { Activated } from '../lore/activation.ts'
+import type { Round } from './context.ts'
+import type { Definition, PromptRole, Trigger } from './preset.ts'
+import { dialogueExamples } from './templates.ts'
+import type { WorldInfo } from './world-info.ts'
+
+export interface Block {
+  id: string
+  source: string
+  reason?: string
+  role: PromptRole
+  text: string
+  placement: 'before' | 'after' | number
+  order: number
+  priority: number
+  lorePriority?: number
+  required: boolean
+  locked?: boolean
+  lore?: Activated[]
+  outlets?: Activated[]
+}
+export function buildBlocks(round: Round, index: number, history: Message[], operation: Trigger, info: WorldInfo) {
+  const { preset } = round.selected
+  const person = round.participants[index]!
+  const { speakers } = person
+  const { user, assistant } = speakers
+  const char = assistant?.data
+  const grouped = round.actors.length > 1
+  const available = new Map(preset.prompts.map((p) => [p.identifier, p]))
+  const blocks: Block[] = []
+  const excluded: { id: string; reason: string }[] = []
+  const enabled = new Map<string, Definition>()
+  for (const slot of preset.order) {
+    const p = available.get(slot.identifier)!
+    if (!slot.enabled) excluded.push({ id: p.identifier, reason: 'disabled' })
+    else if (p.triggers.length && !p.triggers.includes(operation))
+      excluded.push({ id: p.identifier, reason: 'trigger' })
+    else enabled.set(p.identifier, p)
+  }
+
+  const { persona, expand, format, example, unsupported, references, depth, note } = info
+  excluded.push(...info.excluded)
+  const join = preset.groupMode === 'join'
+  // In custom worlds, Join exposes only public profiles of other characters, even with imported presets.
+  const cast = round.actors.filter((actor) => preset.includeMuted || !actor.muted || actor.id === assistant?.id)
+  const profiles: ChatParticipant[] = join && !round.shared && grouped ? [...cast] : []
+  if (assistant && !profiles.some((p) => p.id === assistant.id)) profiles.push(assistant)
+  const biography = (p: ChatParticipant) => [p.data.name, p.data.publicDescription].filter(Boolean).join(' · ')
+  let after = false
+  for (const [id, p] of enabled) {
+    references.clear()
+    function add(text: string, options: Partial<Block> = {}) {
+      if (!text.trim()) return
+      blocks.push({
+        id,
+        source: id,
+        role: p.role,
+        text: text.trim(),
+        placement: p.depth ?? (after ? 'after' : 'before'),
+        order: p.order,
+        priority: 70,
+        required: false,
+        ...(references.size ? { outlets: [...references] } : {}),
+        ...options,
+        locked: p.forbidOverrides,
+      })
+      references.clear()
+    }
+    switch (id) {
+      case 'main':
+      case 'jailbreak': {
+        const main = id === 'main'
+        if (main && round.selected.builtin && !assistant) break
+        const prefer = main ? preset.preferCardPrompt : preset.preferCardInstructions
+        const card = main ? char?.systemPrompt : char?.postHistoryInstructions
+        const template = expand(p.content)
+        const override = card?.trim() && prefer && !p.forbidOverrides
+        const value = override ? expand(card!, template) : template
+        if (value) add(value, { source: override ? `card.${id}` : id, required: true })
+        break
+      }
+      case 'worldDefinition':
+        if (round.world) add(`[World] ${round.world.name}\n${expand(round.world.description)}`, { required: true })
+        break
+      case 'worldInfoBefore':
+        info.emitLore('before', p, add)
+        break
+      case 'worldInfoAfter':
+        info.emitLore('after', p, add)
+        break
+      case 'personaDescription':
+        if (user && persona) add(expand(persona), { required: true })
+        break
+      case 'groupMembers':
+        if (grouped && join)
+          add(
+            cast
+              .filter((a) => a.data.publicDescription)
+              .map(biography)
+              .join('\n'),
+            { required: true },
+          )
+        break
+      case 'charDescription':
+      case 'charPersonality':
+        for (const actor of profiles) {
+          const personality = id === 'charPersonality'
+          const value = personality ? actor.data.personality : actor.data.description
+          if (!value) continue
+          const text = expand(value, '', actor)
+          const body = personality ? format('personality', text, actor) : text
+          if (body) add(profiles.length > 1 ? `${actor.data.name}: ${body}` : body, { required: actor === assistant })
+        }
+        break
+      case 'scenario':
+        if (round.scene) add(format('scenario', expand(round.scene)), { required: true })
+        else
+          for (const actor of profiles)
+            if (actor.data.scenario)
+              add(format('scenario', expand(actor.data.scenario, '', actor), actor), { required: actor === assistant })
+        break
+      case 'location':
+        if (round.location)
+          add(`[Location] ${round.location.name}\n${expand(round.location.description)}`, { required: true })
+        break
+      case 'storyTime':
+        if (round.storyTime) add(`[Story time] ${round.storyTime}`, { required: true })
+        break
+      case 'dialogueExamples':
+        info.emitLore('exampleBefore', p, add)
+        for (const actor of profiles)
+          for (const part of dialogueExamples(actor.data.exampleDialogue, (t) => expand(t, '', actor)))
+            add(example(part), { priority: preset.pinExamples ? 100 : 25 })
+        info.emitLore('exampleAfter', p, add)
+        break
+      case 'authorsNote': {
+        info.emitLore('noteBefore', p, add)
+        if (note)
+          add(expand(note.text), {
+            placement: note.depth,
+            order: note.order,
+            role: note.role,
+            priority: 90,
+          })
+        info.emitLore('noteAfter', p, add)
+        break
+      }
+      case 'charDepth': {
+        if (depth.success && depth.data.prompt.trim())
+          add(expand(depth.data.prompt), { placement: depth.data.depth, role: depth.data.role, priority: 90 })
+        break
+      }
+      case 'summary':
+        if (round.summary)
+          add(`[Story so far]\n${round.summary.text}`, { priority: 90, source: String(round.summary.messageId) })
+        break
+      case 'chatHistory':
+        if (assistant)
+          add(expand(grouped ? preset.formats.newGroupChat : preset.formats.newChat), {
+            id: grouped ? 'newGroupChat' : 'newChat',
+            required: true,
+          })
+        info.emitLore('depth', p, add)
+        after = true
+        break
+      case 'groupNudge':
+        if (grouped && assistant) add(expand(p.content), { required: true })
+        break
+      case 'continueNudge':
+        if (operation === 'continue')
+          add(
+            expand(p.content, '', assistant, {
+              lastchatmessage: history.length ? contentText(history.at(-1)!.content) : '',
+            }),
+            { required: true },
+          )
+        break
+      case 'follow':
+        if (operation === 'follow' && history.at(-1)?.role === 'assistant') add(expand(p.content), { required: true })
+        break
+      default:
+        add(expand(p.content))
+    }
+  }
+  return { blocks, excluded, unsupported: [...unsupported] }
+}

@@ -1,0 +1,251 @@
+import type { DatabaseSync } from 'node:sqlite'
+import { setImmediate as yieldToServer } from 'node:timers/promises'
+import type { HookBus } from '../hooks/bus.ts'
+import { Conflict, DomainError } from '../i18n/index.ts'
+import type { MessageKind } from '../play/schema.ts'
+import { ancestors, segments } from './branch-path.ts'
+import type { ReplyInfo } from './message.ts'
+import { memberFace } from './participant-store.ts'
+import { type ChatSearch, messageSearch, searchWorld } from './search.ts'
+import type { ChatCursor } from './store.ts'
+
+export function playerTurns(db: DatabaseSync, chat: ChatCursor) {
+  if (chat.leaf === null) return 0
+  const row = db
+    .prepare(`SELECT t.turn FROM message_turns t JOIN messages m ON m.id=t.message_id
+    JOIN chats c ON c.id=m.chat_id WHERE t.message_id=? AND c.id=? AND c.world_id=?`)
+    .get(chat.leaf, chat.id, chat.worldId)
+  return Number(row?.turn ?? 0)
+}
+
+export interface Face {
+  id: string
+  name: string
+  avatar: string | null
+}
+export interface ChatListQuery {
+  limit?: number
+  after?: number
+  character?: string
+  q?: string
+}
+export interface ChatSummary {
+  id: number
+  title: string
+  leaf: number | null
+  preview: string | null
+  speakerName: string | null
+  updatedAt: number
+  pinned: boolean
+  actors: Face[]
+}
+
+export interface VisibleMessage {
+  id: number
+  parentId: number | null
+  kind: MessageKind
+  excluded: boolean
+  role: 'user' | 'assistant'
+  speakerId: string | null
+  speakerName: string | null
+  content: string
+  createdAt: number
+  editedAt: number | null
+  starred: boolean
+  info: ReplyInfo | null
+}
+
+function stringOrNull(value: unknown) {
+  return typeof value === 'string' ? value : null
+}
+
+// Fetch alternatives in the same indexed query as the selected message. Never export a hidden sibling,
+// a different group member's reply, or the continuation under an unselected alternative.
+const sibling = `s.chat_id=m.chat_id AND s.parent_id IS m.parent_id AND s.speaker_id IS m.speaker_id
+  AND (m.speaker_id IS NOT NULL OR s.speaker_name IS m.speaker_name)
+  AND s.role='assistant' AND s.kind IN ('dialogue','character') AND s.excluded=0`
+const swipeColumn = `CASE WHEN m.role='assistant' AND m.kind IN ('dialogue','character')
+  AND EXISTS (SELECT 1 FROM messages s WHERE ${sibling} AND s.id<>m.id)
+  THEN (SELECT json_group_array(json_object('id',s.id,'text',s.content,'time',s.created_at) ORDER BY s.id)
+        FROM messages s WHERE ${sibling}) END`
+
+function swipeData(raw: unknown, selected: number) {
+  if (typeof raw !== 'string') return
+  const rows = JSON.parse(raw) as { id: number; text: string; time: number }[]
+  return {
+    swipe_id: rows.findIndex((row) => row.id === selected),
+    swipes: rows.map((row) => row.text),
+    swipe_info: rows.map((row) => ({ send_date: new Date(row.time).toISOString() })),
+  }
+}
+
+// List chats from leaf and participant summaries. Walk ancestors only when loading a page of messages.
+export class Timeline {
+  private db: DatabaseSync
+  private readonly hooks?: HookBus
+
+  constructor(db: DatabaseSync, hooks?: HookBus) {
+    this.db = db
+    this.hooks = hooks
+  }
+
+  list(worldId: number, query: ChatListQuery = {}): ChatSummary[] {
+    const conditions = ['c.world_id=$world']
+    const args: Record<string, number | string> = { world: worldId, size: query.limit ?? -1 }
+    if (query.after !== undefined) {
+      const anchor = this.db
+        .prepare('SELECT pinned,updated_at FROM chats WHERE world_id=? AND id=?')
+        .get(worldId, query.after)
+      if (!anchor) throw new DomainError('STALE_LIST')
+      conditions.push('(c.pinned,c.updated_at,c.id)<($pinned,$time,$after)')
+      Object.assign(args, { pinned: anchor.pinned, time: anchor.updated_at, after: query.after })
+    }
+    if (query.character) {
+      conditions.push(
+        `c.id IN (SELECT chat_id FROM chat_participants WHERE character_id=$character AND controller='ai')`,
+      )
+      args.character = query.character
+    }
+    if (query.q) {
+      conditions.push('instr(lower(c.title),lower($query))>0')
+      args.query = query.q
+    }
+    const rows = this.db
+      .prepare(`
+      SELECT c.id, c.title, c.active_leaf_id AS leaf, c.pinned, c.updated_at,
+        substr(m.content,1,100) AS preview, m.speaker_name
+      FROM chats c LEFT JOIN messages m ON m.id=c.active_leaf_id
+      WHERE ${conditions.join(' AND ')} ORDER BY c.pinned DESC,c.updated_at DESC,c.id DESC LIMIT $size
+    `)
+      .all(args)
+    if (!rows.length) return []
+    // Select a page by pin status and time, then fetch members for those chats in one batch.
+    const members = this.db
+      .prepare(`
+      SELECT p.chat_id,p.character_id,${memberFace}
+      FROM json_each(?) page CROSS JOIN chat_participants p ON p.chat_id=page.value AND p.controller='ai'
+      CROSS JOIN characters a ON a.id=p.character_id
+      LEFT JOIN world_characters w ON w.world_id=? AND w.character_id=p.character_id
+      ORDER BY p.chat_id,p.position,p.rowid
+    `)
+      .all(JSON.stringify(rows.map((row) => row.id)), worldId)
+    const byChat = new Map<number, Face[]>()
+    for (const row of members) {
+      const id = Number(row.chat_id)
+      const actors = byChat.get(id) ?? []
+      actors.push({ id: String(row.character_id), name: String(row.name), avatar: stringOrNull(row.avatar) })
+      byChat.set(id, actors)
+    }
+    return rows.map((row) => ({
+      id: Number(row.id),
+      title: String(row.title),
+      leaf: row.leaf === null ? null : Number(row.leaf),
+      preview: stringOrNull(row.preview),
+      speakerName: stringOrNull(row.speaker_name),
+      updatedAt: Number(row.updated_at),
+      pinned: Boolean(row.pinned),
+      actors: byChat.get(Number(row.id)) ?? [],
+    }))
+  }
+
+  page(chat: ChatCursor, before?: number, limit = 60) {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new DomainError('INVALID_PAGE_SIZE')
+    let leaf = chat.leaf
+    if (before !== undefined) {
+      const row = this.db
+        .prepare(`${segments} SELECT parent_id FROM messages WHERE chat_id=$chat AND id=$before
+         AND EXISTS(SELECT 1 FROM selected WHERE $before BETWEEN first_id AND last_id)`)
+        .get({ chat: chat.id, world: chat.worldId, leaf: chat.leaf, before })
+      if (!row) throw new DomainError('MESSAGE_NOT_FOUND')
+      leaf = row.parent_id === null ? null : Number(row.parent_id)
+    }
+    const rows = this.db
+      .prepare(`${ancestors(limit)}
+      SELECT m.*,s.info FROM path CROSS JOIN messages m ON m.id=path.id
+        LEFT JOIN reply_steps s ON s.message_id=m.id
+      WHERE m.chat_id=$chat ORDER BY m.id
+    `)
+      .all({ chat: chat.id, world: chat.worldId, leaf })
+    return rows.map(
+      (row): VisibleMessage => ({
+        id: Number(row.id),
+        parentId: row.parent_id === null ? null : Number(row.parent_id),
+        kind: row.kind as MessageKind,
+        excluded: Boolean(row.excluded),
+        role: row.role === 'user' ? 'user' : 'assistant',
+        speakerId: stringOrNull(row.speaker_id),
+        speakerName: stringOrNull(row.speaker_name),
+        content: String(row.content),
+        createdAt: Number(row.created_at),
+        editedAt: row.edited_at === null ? null : Number(row.edited_at),
+        starred: Boolean(row.starred),
+        info: row.info ? JSON.parse(String(row.info)) : null,
+      }),
+    )
+  }
+
+  private ranges(chat: ChatCursor) {
+    return this.db
+      .prepare(`${segments} SELECT first_id,last_id FROM selected ORDER BY last_id`)
+      .all({ chat: chat.id, world: chat.worldId, leaf: chat.leaf })
+      .map((row) => ({ first: Number(row.first_id), last: Number(row.last_id) }))
+  }
+
+  *visible(chat: ChatCursor, includeSwipes = false) {
+    // Stream each segment in primary key order so the first page never waits for a full path sort.
+    const statement = this.db.prepare(`SELECT m.id,m.content,m.role,m.speaker_name,m.created_at,
+      ${includeSwipes ? swipeColumn : 'NULL'} AS swipes FROM messages m
+      WHERE m.chat_id=? AND m.id BETWEEN ? AND ? AND m.excluded=0 ORDER BY m.id`)
+    for (const { first, last } of this.ranges(chat)) {
+      for (const row of statement.iterate(chat.id, first, last))
+        yield {
+          user: row.role === 'user',
+          name: stringOrNull(row.speaker_name),
+          text: String(row.content),
+          timestamp: Number(row.created_at),
+          swipes: swipeData(row.swipes, Number(row.id)),
+        }
+    }
+  }
+
+  searchWorld(worldId: number, query: ChatSearch, signal?: AbortSignal) {
+    return searchWorld(this.db, worldId, query, signal)
+  }
+
+  search(chat: ChatCursor, text: string, starred: boolean) {
+    return Array.from(messageSearch(this.db, starred)(chat, text)).flat()
+  }
+
+  async searchAsync(chat: ChatCursor, text: string, starred: boolean, signal: AbortSignal) {
+    signal.throwIfAborted()
+    const found = []
+    let start = performance.now()
+    for (const rows of messageSearch(this.db, starred)(chat, text)) {
+      found.push(...rows)
+      if (performance.now() - start < 4) continue
+      await yieldToServer()
+      signal.throwIfAborted()
+      const live = this.db.prepare('SELECT revision FROM chats WHERE id=? AND world_id=?').get(chat.id, chat.worldId)
+      if (live?.revision !== chat.revision) throw new Conflict('CHAT_REVISION_CONFLICT')
+      start = performance.now()
+    }
+    return found
+  }
+
+  setStar(chat: ChatCursor, id: number, starred: boolean) {
+    const result = this.db
+      .prepare(`UPDATE messages SET starred=$starred WHERE chat_id=$chat AND id=$id AND starred<>$starred
+      AND EXISTS(SELECT 1 FROM chats WHERE id=$chat AND world_id=$world)`)
+      .run({ starred: Number(starred), chat: chat.id, id, world: chat.worldId })
+    if (!result.changes) {
+      // A repeated request is a no-op; missing or cross-world messages still fail.
+      const exists = this.db
+        .prepare(`SELECT 1 FROM messages m JOIN chats c ON c.id=m.chat_id
+        WHERE c.world_id=? AND c.id=? AND m.id=?`)
+        .get(chat.worldId, chat.id, id)
+      if (!exists) throw new DomainError('MESSAGE_NOT_FOUND')
+      return
+    }
+    this.hooks?.emit('message.starred', { worldId: chat.worldId, chatId: chat.id, messageId: id, starred })
+  }
+}

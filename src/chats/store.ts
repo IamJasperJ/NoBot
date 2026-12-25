@@ -1,0 +1,564 @@
+import { join } from 'node:path'
+import type { DatabaseSync } from 'node:sqlite'
+import { contentText, type Message } from '@earendil-works/pi-ai'
+import { ImageStore } from '../characters/cards.ts'
+import { type NewRoster, PersonaStore } from '../characters/persona.ts'
+import { CharacterStore } from '../characters/store.ts'
+import { type ChatChange, HookBus } from '../hooks/bus.ts'
+import { Conflict, DomainError } from '../i18n/index.ts'
+import { LoreStore } from '../lore/store.ts'
+import { type ImportedMessage, importMessages } from '../play/exchange.ts'
+import { ChatFiles } from '../play/files.ts'
+import { quickReplies } from '../play/schema.ts'
+import { PlayStore } from '../play/store.ts'
+import { noteSchema } from '../prompt/preset.ts'
+import { PromptStore } from '../prompt/store.ts'
+import { dataDirectory, openLocalDatabase, transaction } from '../storage/database.ts'
+import { PreferenceStore } from '../storage/preferences.ts'
+import { initializeChatDatabase } from '../storage/schema.ts'
+import { saveSnapshot } from '../storage/snapshot.ts'
+import { AtlasStore } from '../worlds/atlas.ts'
+import { WorldCharacterStore } from '../worlds/cast.ts'
+import { WorldStore } from '../worlds/store.ts'
+import { worldRules } from '../worlds/world.ts'
+import { ancestors, segments } from './branch-path.ts'
+import { type GreetingChoice, greetingsFor } from './greetings.ts'
+import type { ChatOptions, Roster } from './group.ts'
+import { localReply, type Reply, readSteps } from './message.ts'
+import { MessageWriter } from './message-writer.ts'
+import { type ChatParticipant, type ParticipantChange, withSpeaker } from './participant.ts'
+import { ParticipantStore } from './participant-store.ts'
+import { selectChat, selectWorld } from './selection.ts'
+import { Timeline } from './timeline.ts'
+
+export interface ChatCursor {
+  id: number
+  worldId: number
+  syncWorldTime: boolean
+  leaf: number | null
+  revision: number
+}
+
+export class ChatStore {
+  private db: DatabaseSync
+  readonly hooks: HookBus
+  readonly files: ChatFiles
+  private readonly writer: MessageWriter
+  readonly characters: CharacterStore
+  readonly worlds: WorldStore
+  readonly cast: WorldCharacterStore
+  readonly participants: ParticipantStore
+  readonly lore: LoreStore
+  readonly timeline: Timeline
+  readonly images: ImageStore
+  readonly atlas: AtlasStore
+  readonly preferences: PreferenceStore
+  readonly personas: PersonaStore
+  readonly prompts: PromptStore
+  readonly play: PlayStore
+
+  constructor(db = openLocalDatabase(join(dataDirectory, 'nobot.sqlite'))) {
+    this.db = db
+    // Long branch copies run on a second connection. WAL lets readers keep their previous snapshot.
+    if (db.location()) db.exec('PRAGMA journal_mode=WAL')
+    initializeChatDatabase(db)
+    this.hooks = new HookBus(db)
+    this.files = new ChatFiles(this, db)
+    this.characters = new CharacterStore(db, this.hooks)
+    this.worlds = new WorldStore(db, this.hooks)
+    this.cast = new WorldCharacterStore(db, this.characters, this.hooks)
+    this.participants = new ParticipantStore(db, this.cast)
+    this.lore = new LoreStore(db, this.hooks)
+    this.timeline = new Timeline(db, this.hooks)
+    this.images = new ImageStore(db)
+    this.atlas = new AtlasStore(db, this.hooks)
+    this.preferences = new PreferenceStore(db, this.hooks)
+    this.personas = new PersonaStore(db, this.hooks)
+    this.prompts = new PromptStore(db, this.hooks)
+    this.writer = new MessageWriter(db, this.hooks, this.prompts)
+    this.play = new PlayStore(db, this.participants, this.writer, this.advance.bind(this), this.hooks)
+  }
+
+  saveSnapshot(destination: string) {
+    return saveSnapshot(this.db, destination)
+  }
+
+  close() {
+    this.hooks.clear()
+    if (this.db.isOpen) this.db.close()
+  }
+
+  resume(worldId = this.worlds.selectedId(), limit = -1) {
+    const id = this.selectedChatId(worldId)
+    if (id === null) return
+    const cursor = this.cursor(id, worldId)
+    return { cursor, messages: this.transcript(cursor, cursor.leaf, limit) }
+  }
+
+  selectWorld(worldId: number) {
+    this.activate(worldId)
+  }
+
+  selectedChatId(worldId: number) {
+    const row = this.db.prepare('SELECT id FROM chats WHERE world_id = ? AND selected = 1').get(worldId)
+    return row ? Number(row.id) : null
+  }
+
+  // Omit the chat ID to restore the world's selection. Pass null to clear it.
+  activate(worldId: number, id?: number | null) {
+    this.transaction(() => {
+      this.worlds.get(worldId)
+      if (id != null) this.cursor(id, worldId)
+      const changed = selectWorld(this.db, worldId)
+      if (id !== undefined) this.select(worldId, id, changed)
+      else if (changed && this.hooks.has('chat.selected'))
+        this.hooks.emit('chat.selected', { worldId, chatId: this.selectedChatId(worldId) })
+    })
+  }
+
+  private select(worldId: number, id: number | null, worldChanged = false) {
+    const changed = selectChat(this.db, worldId, id)
+    if ((changed || worldChanged) && this.hooks.has('chat.selected'))
+      this.hooks.emit('chat.selected', { worldId, chatId: id })
+  }
+
+  newChat(worldId = this.worlds.selectedId()) {
+    this.transaction(() => this.select(worldId, null))
+  }
+
+  private createChat(worldId: number, title: string): ChatCursor {
+    const { syncWorldTime } = worldRules(worldId)
+    const row = this.db
+      .prepare('INSERT INTO chats(title,updated_at,world_id,sync_world_time) VALUES(?,?,?,?)')
+      .run(title, Date.now(), worldId, Number(syncWorldTime))
+    const id = Number(row.lastInsertRowid)
+    this.select(worldId, id)
+    return { id, worldId, syncWorldTime, revision: 0, leaf: null }
+  }
+
+  start(
+    worldId: number,
+    roster: NewRoster,
+    options: Partial<ChatOptions> = {},
+    greeting?: GreetingChoice,
+    history?: ImportedMessage[],
+  ) {
+    return this.transaction(() => {
+      const chat = this.createChat(worldId, '新会话')
+      const player =
+        roster.player === undefined
+          ? this.personas.resolve(worldId, roster.actors, this.preferences.read().defaultPersona)
+          : roster.player
+      this.participants.setRoster(chat, { ...roster, player })
+      const members = this.participants.list(chat, true)
+      const { actors, opening } = greetingsFor(members, !worldRules(worldId).isDefault, options.scene ?? '', {
+        flow: this.hooks.snapshot(),
+        worldId,
+      })
+      const names = actors.map((actor) => actor.data.name)
+      const title = options.title?.trim() || names.join('、').slice(0, 80) || '新会话'
+      this.writeOptions(chat, { ...options, title })
+      let leaf = null
+      if (history) {
+        leaf = importMessages(this.writer, chat, members, history)
+      } else {
+        for (const { speaker, text } of opening(greeting))
+          leaf = this.writer.save(chat, leaf, { role: 'assistant', speaker, steps: [localReply(text)] })
+      }
+      if (!options.title?.trim() && !actors.length)
+        this.db.prepare('UPDATE chats SET custom_title=0 WHERE id=?').run(chat.id)
+      return this.advance(
+        { ...chat, syncWorldTime: options.syncWorldTime ?? chat.syncWorldTime },
+        leaf,
+        history ? 'imported' : 'created',
+      )
+    })
+  }
+
+  // Reuse each speaker's greeting root so switching greetings preserves the story under each one.
+  private opening(chat: ChatCursor, target?: string) {
+    this.requireBranches(chat)
+    const members = this.participants.list(chat, true)
+    const { actors, lines, render } = greetingsFor(
+      members,
+      !worldRules(chat.worldId).isDefault,
+      this.options(chat).scene,
+      {
+        flow: this.hooks.snapshot(),
+        worldId: chat.worldId,
+      },
+    )
+    const assistant = target ? actors.find((p) => p.id === target) : actors[0]
+    if (!assistant) throw new DomainError('INVALID_ACTOR')
+    return { assistant, lines: lines(assistant), render }
+  }
+
+  greetings(chat: ChatCursor, target?: string) {
+    const { assistant, lines, render } = this.opening(chat, target)
+    return {
+      speakerId: assistant.id,
+      lines: lines.map((text, index) => ({ index, text: render(assistant, text, true) })),
+    }
+  }
+
+  chooseGreeting(chat: ChatCursor, index: number, target?: string) {
+    return this.transaction(() => {
+      const { assistant, lines, render } = this.opening(chat, target)
+      const choice = lines[index]
+      if (!choice) throw new DomainError('INVALID_GREETING')
+      const text = render(assistant, choice, false)
+      const existing = this.db
+        .prepare(`SELECT id FROM messages WHERE chat_id=? AND parent_id IS NULL
+        AND role='assistant' AND speaker_id=? AND content=? AND kind='dialogue' AND excluded=0 LIMIT 1`)
+        .get(chat.id, assistant.id, text)
+      const leaf = existing
+        ? Number(existing.id)
+        : this.writer.save(chat, null, { role: 'assistant', speaker: assistant, steps: [localReply(text)] })
+      return this.advance(chat, leaf, 'greeting')
+    })
+  }
+
+  options(chat: ChatCursor): ChatOptions {
+    const row = this.db
+      .prepare(
+        'SELECT title, pinned, model, mode, scene, prompt_preset,author_note,sync_world_time,self_replies,quick_replies FROM chats WHERE id = ? AND world_id = ?',
+      )
+      .get(chat.id, chat.worldId)
+    if (!row) throw new DomainError('CHAT_NOT_FOUND')
+    return {
+      title: String(row.title),
+      pinned: Boolean(row.pinned),
+      model: row.model ? String(row.model) : null,
+      mode:
+        row.mode === 'all' || row.mode === 'manual' || row.mode === 'natural' || row.mode === 'pooled'
+          ? row.mode
+          : 'round',
+      allowSelfReplies: Boolean(row.self_replies),
+      quickReplies: quickReplies.parse(JSON.parse(String(row.quick_replies))),
+      scene: String(row.scene),
+      promptPreset: row.prompt_preset === null ? null : String(row.prompt_preset),
+      authorNote: row.author_note === null ? null : noteSchema.parse(JSON.parse(String(row.author_note))),
+      syncWorldTime: Boolean(row.sync_world_time),
+    }
+  }
+
+  private writeOptions(chat: ChatCursor, patch: Partial<ChatOptions>) {
+    const next = { ...this.options(chat), ...patch }
+    if (next.promptPreset !== null) this.prompts.get(next.promptPreset)
+    if (!next.title.trim() || next.title.length > 120) throw new DomainError('INVALID_CHAT_TITLE')
+    if (next.syncWorldTime && worldRules(chat.worldId).isDefault) throw new DomainError('DEFAULT_WORLD_TIME_FORBIDDEN')
+    this.db
+      .prepare(`UPDATE chats SET title=?, model=?, pinned=?, mode=?, scene=?, prompt_preset=?, author_note=?,sync_world_time=?, self_replies=?,quick_replies=?,
+      custom_title=max(custom_title,?) WHERE id=? AND world_id=?`)
+      .run(
+        next.title.trim(),
+        next.model,
+        Number(next.pinned),
+        next.mode,
+        next.scene,
+        next.promptPreset,
+        next.authorNote ? JSON.stringify(noteSchema.parse(next.authorNote)) : null,
+        Number(next.syncWorldTime),
+        Number(next.allowSelfReplies),
+        JSON.stringify(quickReplies.parse(next.quickReplies)),
+        Number(patch.title !== undefined),
+        chat.id,
+        chat.worldId,
+      )
+    if (patch.promptPreset !== undefined)
+      this.hooks.emit('preset.bound', { worldId: chat.worldId, chatId: chat.id, presetId: next.promptPreset })
+  }
+
+  configure(chat: ChatCursor, options: Partial<ChatOptions>, roster?: Roster) {
+    return this.transaction(() => {
+      this.writeOptions(chat, options)
+      if (roster) this.participants.setRoster(chat, roster)
+      return this.advance(
+        { ...chat, syncWorldTime: options.syncWorldTime ?? chat.syncWorldTime },
+        chat.leaf,
+        roster ? 'participants' : 'configured',
+      )
+    })
+  }
+
+  changeParticipant(chat: ChatCursor | undefined, worldId: number, change: ParticipantChange) {
+    if (chat && chat.worldId !== worldId) throw new DomainError('CHAT_EDIT_WORLD_MISMATCH')
+    if (!chat && (change.type !== 'select' || !change.characterId)) throw new DomainError('CHAT_NO_PARTICIPANTS')
+    return this.transaction(() => {
+      const cursor = chat ?? this.createChat(worldId, '新会话')
+      this.participants.change(cursor, change)
+      return this.advance(cursor, cursor.leaf, chat ? 'participants' : 'created')
+    })
+  }
+
+  open(id: number, worldId = this.worlds.selectedId(), limit = -1) {
+    return this.transaction(() => {
+      const cursor = this.cursor(id, worldId)
+      const messages = this.transcript(cursor, cursor.leaf, limit)
+      this.select(worldId, id)
+      return { cursor, messages }
+    })
+  }
+
+  // Keep transactions short and release database locks before waiting for models or tools.
+  transaction<T>(operation: () => T) {
+    return transaction(this.db, operation)
+  }
+
+  cursor(id: number, worldId = this.worlds.selectedId()): ChatCursor {
+    const row = this.db
+      .prepare('SELECT active_leaf_id AS leaf, revision, sync_world_time FROM chats WHERE id = ? AND world_id = ?')
+      .get(id, worldId)
+    if (!row) throw new DomainError('CHAT_NOT_FOUND')
+    return {
+      id,
+      worldId,
+      syncWorldTime: Boolean(row.sync_world_time),
+      leaf: row.leaf === null ? null : Number(row.leaf),
+      revision: Number(row.revision),
+    }
+  }
+
+  history(chat: ChatCursor) {
+    return this.db
+      .prepare(`${ancestors()}
+      SELECT m.id, m.role, m.kind,m.excluded,m.content, m.speaker_id AS speakerId, m.speaker_name AS speakerName
+      FROM path CROSS JOIN messages m ON m.id = path.id
+      WHERE m.chat_id = $chat ORDER BY m.id
+    `)
+      .all({ chat: chat.id, world: chat.worldId, leaf: chat.leaf })
+  }
+
+  branches(chat: ChatCursor) {
+    this.requireBranches(chat)
+    // Only segment ends can be leaves. Also show the current selection when paused at an earlier reply.
+    return this.db
+      .prepare(`
+      WITH boundaries AS (
+        SELECT first_id,lead(first_id,1,9223372036854775807) OVER (ORDER BY first_id) AS next_id
+        FROM story_segments WHERE chat_id=$chat
+      ), candidates(id) AS (
+        SELECT (SELECT max(id) FROM messages WHERE chat_id=$chat AND id>=first_id AND id<next_id)
+        FROM boundaries UNION SELECT $leaf
+      )
+      SELECT m.id,m.parent_id AS parent,substr(m.content,1,60) AS preview
+      FROM candidates CROSS JOIN messages m ON m.id=candidates.id JOIN chats c ON c.id=m.chat_id
+      WHERE c.world_id=$world AND m.chat_id=$chat AND
+       (m.id=$leaf OR NOT EXISTS(SELECT 1 FROM messages child WHERE child.chat_id=m.chat_id AND child.parent_id=m.id))
+      ORDER BY m.id
+    `)
+      .all({ world: chat.worldId, chat: chat.id, leaf: chat.leaf })
+  }
+
+  // Alternatives share a parent and speaker. Let switchTo check the revision when selecting one.
+  alternatives(chat: ChatCursor, id: number) {
+    this.requireBranches(chat)
+    const row = this.db
+      .prepare(`SELECT m.parent_id,m.speaker_id FROM chats c JOIN messages m ON m.chat_id=c.id
+      WHERE c.world_id=? AND c.id=? AND m.id=? AND m.role='assistant' AND m.kind IN ('dialogue','character')`)
+      .get(chat.worldId, chat.id, id)
+    if (!row) throw new DomainError('INVALID_CHAT_REPLY')
+    return this.db
+      .prepare(`SELECT m.id,substr(m.content,1,120) AS preview,m.created_at AS createdAt,
+      EXISTS(SELECT 1 FROM messages child WHERE child.chat_id=m.chat_id AND child.parent_id=m.id) AS more
+      FROM messages m WHERE m.chat_id=? AND m.parent_id IS ? AND m.role='assistant' AND m.kind IN ('dialogue','character') AND m.speaker_id IS ?
+      ORDER BY m.id`)
+      .all(chat.id, row.parent_id ?? null, row.speaker_id ?? null)
+      .map((r) => ({
+        id: Number(r.id),
+        preview: String(r.preview),
+        createdAt: Number(r.createdAt),
+        hasContinuation: Boolean(r.more),
+      }))
+  }
+
+  // Restore only the selected path. The agent supplies current instructions and tools.
+  // Read previous tool results from storage without repeating the calls.
+  transcript(chat: ChatCursor, leaf = chat.leaf, limit = -1, mode: 'full' | 'visible' = 'full'): Message[] {
+    const rows = this.db
+      .prepare(`${ancestors()}, included(id) AS MATERIALIZED (
+        SELECT p.id FROM path p CROSS JOIN messages m ON p.id=m.id
+        WHERE m.chat_id=$chat AND m.excluded=0 LIMIT $limit
+      )
+      SELECT m.role, m.content, m.created_at, m.speaker_name ${mode === 'full' ? ',s.transcript' : ''}
+      FROM included CROSS JOIN messages m ON m.id = included.id
+      ${mode === 'full' ? 'LEFT JOIN reply_steps s ON s.message_id = m.id' : ''}
+      WHERE m.chat_id = $chat ORDER BY m.id
+    `)
+      .all({ chat: chat.id, world: chat.worldId, leaf, limit })
+    const result: Message[] = []
+    for (const row of rows) {
+      const name = typeof row.speaker_name === 'string' ? row.speaker_name : undefined
+      if (row.role === 'user') {
+        result.push(
+          withSpeaker({ role: 'user', content: String(row.content), timestamp: Number(row.created_at) }, name),
+        )
+      } else if (mode === 'visible') {
+        result.push(withSpeaker(localReply(String(row.content), Number(row.created_at)), name))
+      } else {
+        const steps = readSteps(row.transcript)
+        result.push(...steps.map((step) => withSpeaker(step, name)))
+      }
+    }
+    return result
+  }
+
+  // Reject stale requests so one client cannot overwrite another client's branch selection.
+  private advance(chat: ChatCursor, leaf: number | null, change: ChatChange, messageId?: number): ChatCursor {
+    const update = this.db
+      .prepare(`
+      UPDATE chats SET active_leaf_id = ?, updated_at = ?, revision = revision + 1
+      WHERE id = ? AND world_id = ? AND revision = ? AND active_leaf_id IS ?
+    `)
+      .run(leaf, Date.now(), chat.id, chat.worldId, chat.revision, chat.leaf)
+    if (!update.changes) throw new Conflict('STALE_CHAT')
+    const revision = chat.revision + 1
+    if (this.hooks.has('chat.changed'))
+      this.hooks.emit('chat.changed', { worldId: chat.worldId, chatId: chat.id, revision, leaf, change, messageId })
+    return { ...chat, leaf, revision }
+  }
+
+  private requireBranches(chat: ChatCursor) {
+    if (!worldRules(chat.worldId).allowBranches) throw new DomainError('BRANCHING_DISABLED')
+  }
+
+  // Regeneration adds a sibling reply under the original question.
+  questionFor(chat: ChatCursor, replyId: number) {
+    this.requireBranches(chat)
+    const row = this.db
+      .prepare(`
+      SELECT q.id FROM messages a JOIN messages q ON q.id = a.parent_id JOIN chats c ON c.id = a.chat_id
+      WHERE c.world_id = ? AND a.chat_id = ? AND a.id = ? AND a.role = 'assistant' AND a.kind IN ('dialogue','character') AND a.excluded=0 AND q.chat_id = a.chat_id
+    `)
+      .get(chat.worldId, chat.id, replyId)
+    if (!row) throw new DomainError('INVALID_CHAT_REPLY')
+    return Number(row.id)
+  }
+
+  // Commit the player's message, all replies, and tool records together once every speaker succeeds.
+  saveRound(
+    chat: ChatCursor | undefined,
+    question: Extract<Message, { role: 'user' }> | undefined,
+    replies: Reply[],
+    worldId: number,
+    user?: ChatParticipant,
+    retryParent?: number,
+  ) {
+    if (!replies.length) throw new DomainError('CHARACTER_REPLY_REQUIRED')
+    if (chat && chat.worldId !== worldId) throw new DomainError('CHAT_SAVE_WORLD_MISMATCH')
+    if (retryParent !== undefined) {
+      if (!chat || question) throw new DomainError('INVALID_RETRY')
+      this.requireBranches(chat)
+    }
+    return this.transaction(() => {
+      const creating = !chat
+      let parent = retryParent ?? chat?.leaf
+      if (question) {
+        const text = contentText(question.content)
+        if (!chat) chat = this.createChat(worldId, text.slice(0, 40))
+        else if (chat.leaf === null)
+          this.db.prepare('UPDATE chats SET title = ? WHERE id = ? AND custom_title=0').run(text.slice(0, 40), chat.id)
+        parent = this.writer.save(chat, chat.leaf, { role: 'user', text, time: question.timestamp, speaker: user })
+      }
+      if (!chat || !parent) throw new DomainError('USER_MESSAGE_REQUIRED')
+      for (const reply of replies) parent = this.writer.save(chat, parent, { role: 'assistant', ...reply })
+      return this.advance(chat, parent, creating ? 'created' : 'turn')
+    })
+  }
+
+  remove(chat: ChatCursor) {
+    this.transaction(() => {
+      this.advance(chat, null, 'deleted')
+      this.db.prepare('DELETE FROM messages WHERE chat_id=?').run(chat.id)
+      const deleted = this.db
+        .prepare('DELETE FROM chats WHERE id=? AND world_id=? RETURNING selected')
+        .get(chat.id, chat.worldId)
+      if (deleted?.selected) this.hooks.emit('chat.selected', { worldId: chat.worldId, chatId: null })
+    })
+  }
+
+  // Remove the selected subtree. Preserve sibling branches and drop the question if it loses its last reply.
+  truncate(chat: ChatCursor, id: number) {
+    return this.transaction(() => {
+      const row = this.db
+        .prepare(`${segments} SELECT m.id,m.parent_id,m.role,
+        p.role AS before_role,p.parent_id AS before_parent,p.kind AS before_kind
+        FROM messages m LEFT JOIN messages p ON p.id=m.parent_id
+        WHERE m.chat_id=$chat AND m.id=$id AND EXISTS (SELECT 1 FROM selected WHERE m.id BETWEEN first_id AND last_id)`)
+        .get({ chat: chat.id, leaf: chat.leaf, world: chat.worldId, id })
+      if (!row) throw new DomainError('MESSAGE_OFF_PATH')
+      let root = id
+      let leaf = row.parent_id === null ? null : Number(row.parent_id)
+      if (leaf && row.before_role === 'user' && row.before_kind === 'dialogue') {
+        const sibling = this.db
+          .prepare('SELECT id FROM messages WHERE chat_id=? AND parent_id=? AND id<>? ORDER BY id DESC LIMIT 1')
+          .get(chat.id, leaf, id)
+        if (sibling) leaf = Number(sibling.id)
+        else {
+          root = leaf
+          leaf = row.before_parent === null ? null : Number(row.before_parent)
+        }
+      }
+      const next = this.advance(chat, leaf, 'truncated', root)
+      this.db
+        .prepare(`WITH RECURSIVE removed(id) AS (
+        SELECT ? UNION ALL SELECT m.id FROM messages m JOIN removed r ON r.id=m.parent_id WHERE m.chat_id=?
+      ) DELETE FROM messages WHERE chat_id=? AND id IN (SELECT id FROM removed)`)
+        .run(root, chat.id, chat.id)
+      return next
+    })
+  }
+
+  switchTo(chat: ChatCursor, id: number, load = true, limit = -1) {
+    return this.transaction(() => {
+      this.requireBranches(chat)
+      if (!this.db.prepare('SELECT 1 FROM messages WHERE chat_id=? AND id=?').get(chat.id, id))
+        throw new DomainError('INVALID_CHAT_REPLY')
+      const messages = load ? this.transcript(chat, id, limit) : []
+      return { cursor: this.advance(chat, id, 'branch'), messages }
+    })
+  }
+
+  edit(chat: ChatCursor, id: number, value: string, load = true, limit = -1) {
+    if (!value.trim() || !chat.leaf) throw new DomainError('MISSING_MESSAGE_TEXT')
+    const leaf = chat.leaf
+    return this.transaction(() => {
+      const row = this.db
+        .prepare(`
+        SELECT m.role, m.parent_id, m.excluded, s.transcript, p.character_id FROM messages m
+        JOIN chats c ON c.id=m.chat_id
+        LEFT JOIN chat_participants p ON p.chat_id=m.chat_id AND p.id=m.speaker_id
+        LEFT JOIN reply_steps s ON s.message_id = m.id
+        WHERE m.chat_id = ? AND m.id = ? AND c.world_id=?
+      `)
+        .get(chat.id, id, chat.worldId)
+      if (!row) throw new DomainError('MESSAGE_NOT_FOUND')
+      const text = row.excluded
+        ? value
+        : this.hooks.snapshot().message({
+            worldId: chat.worldId,
+            chatId: chat.id,
+            characterId: row.character_id ? String(row.character_id) : null,
+            kind: 'edit',
+            text: value,
+            preview: false,
+          })
+      this.db.prepare('UPDATE messages SET content = ?, edited_at = ? WHERE id = ?').run(text, Date.now(), id)
+      if (row.parent_id === null)
+        this.db.prepare('UPDATE chats SET title = ? WHERE id = ? AND custom_title=0').run(text.slice(0, 40), chat.id)
+      if (row.role === 'assistant') {
+        const steps = readSteps(row.transcript)
+        const last = steps.at(-1)
+        if (last?.role !== 'assistant') throw new DomainError('CHARACTER_REPLY_REQUIRED')
+        // Editing invalidates the text signature. Keep earlier tool calls paired with their results.
+        last.content = [{ type: 'text', text }]
+        delete last.responseId
+        this.db.prepare('UPDATE reply_steps SET transcript = ? WHERE message_id = ?').run(JSON.stringify(steps), id)
+      }
+      return {
+        cursor: this.advance(chat, leaf, 'edited', id),
+        messages: load ? this.transcript(chat, chat.leaf, limit) : [],
+      }
+    })
+  }
+}

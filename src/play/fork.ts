@@ -1,0 +1,114 @@
+import { randomUUID } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
+import { segments } from '../chats/branch-path.ts'
+import { selectChat, selectWorld } from '../chats/selection.ts'
+import type { ChatCursor } from '../chats/store.ts'
+import { Conflict, DomainError } from '../i18n/index.ts'
+import type { LoreEvent } from '../prompt/store.ts'
+import { transaction } from '../storage/database.ts'
+import { worldRules } from '../worlds/world.ts'
+
+export interface ForkRequest {
+  chat: ChatCursor
+  messageId: number
+  title: string
+}
+
+// Participant IDs are local to a chat. Preserve inactive speakers as well as the active roster.
+function copyRoster(db: DatabaseSync, from: number, to: number) {
+  const insert = db.prepare(`INSERT INTO chat_participants(id,chat_id,character_id,controller,overrides,position,muted)
+    SELECT ?,?,character_id,controller,overrides,position,muted FROM chat_participants WHERE chat_id=? AND id=?`)
+  for (const { id } of db.prepare('SELECT id FROM chat_participants WHERE chat_id=? ORDER BY rowid').all(from))
+    insert.run(randomUUID(), to, from, String(id))
+}
+
+// A copied lore entry receives a new ID. Rebind its activation history without touching embedded card keys.
+function copyLore(db: DatabaseSync, chat: ChatCursor, to: number, base: number) {
+  const entries = db.prepare('SELECT id,definition,updated_at FROM lore WHERE world_id=? AND chat_id=? ORDER BY rowid')
+  const insert = db.prepare('INSERT INTO lore(id,world_id,chat_id,definition,updated_at) VALUES(?,?,?,?,?)')
+  const remap = new Map<string, string>()
+  for (const entry of entries.all(chat.worldId, chat.id)) {
+    const id = randomUUID()
+    remap.set(String(entry.id), id)
+    insert.run(id, chat.worldId, to, String(entry.definition), Number(entry.updated_at))
+  }
+  const key = (raw: string) => {
+    if (!raw.startsWith('lore/')) return raw
+    const parts = raw.split('/')
+    const mapped = remap.get(parts[2]!)
+    if (mapped) parts[2] = mapped
+    return parts.join('/')
+  }
+  const read = db.prepare(`SELECT m.ordinal,a.turn,a.entries FROM temp.fork_path m
+    CROSS JOIN lore_activations a ON a.message_id=m.source ORDER BY m.ordinal`)
+  const record = db.prepare('INSERT INTO lore_activations(message_id,turn,entries) VALUES(?,?,?)')
+  for (const row of read.iterate()) {
+    const events = JSON.parse(String(row.entries)) as LoreEvent[]
+    const copied = events.map((e) => (typeof e === 'string' ? key(e) : { ...e, key: key(e.key) }))
+    record.run(base + Number(row.ordinal), Number(row.turn), JSON.stringify(copied))
+  }
+}
+
+function copyStory(db: DatabaseSync, chat: ChatCursor, to: number, target: number) {
+  // Materialize only IDs, never message bodies. Parent IDs are lower than their children, even across swipes.
+  db.exec('CREATE TEMP TABLE fork_path(ordinal INTEGER PRIMARY KEY, source INTEGER NOT NULL UNIQUE)')
+  const path = db.prepare(`${segments} INSERT INTO temp.fork_path(source)
+    SELECT m.id FROM selected s CROSS JOIN messages m
+    WHERE m.chat_id=$chat AND m.id BETWEEN s.first_id AND s.last_id ORDER BY m.id`)
+  const count = Number(path.run({ chat: chat.id, world: chat.worldId, leaf: target }).changes)
+  if (!count) throw new DomainError('MESSAGE_OFF_PATH')
+  // BEGIN IMMEDIATE reserves the writer. The next contiguous ID range is private to this transaction.
+  const base = Number(db.prepare("SELECT seq FROM sqlite_sequence WHERE name='messages'").get()?.seq ?? 0)
+  db.prepare(`INSERT INTO messages(id,chat_id,parent_id,role,kind,speaker_id,speaker_name,content,starred,excluded,created_at,edited_at)
+    SELECT $base+f.ordinal,$dest,CASE WHEN f.ordinal>1 THEN $base+f.ordinal-1 END,
+      m.role,m.kind,p.id,m.speaker_name,m.content,m.starred,m.excluded,m.created_at,m.edited_at
+    FROM temp.fork_path f CROSS JOIN messages m ON m.id=f.source
+    LEFT JOIN chat_participants old ON old.chat_id=m.chat_id AND old.id=m.speaker_id
+    LEFT JOIN chat_participants p ON p.chat_id=$dest AND p.character_id=old.character_id
+    ORDER BY f.ordinal`).run({ base, dest: to })
+  db.prepare(`INSERT INTO reply_steps(message_id,transcript,info)
+    SELECT ?+f.ordinal,s.transcript,s.info FROM temp.fork_path f CROSS JOIN reply_steps s ON s.message_id=f.source`).run(
+    base,
+  )
+  db.prepare(`INSERT INTO story_summaries(chat_id,message_id,text,updated_at)
+    SELECT ?,?+f.ordinal,s.text,s.updated_at FROM story_summaries s JOIN temp.fork_path f ON f.source=s.message_id
+    WHERE s.chat_id=?`).run(to, base, chat.id)
+  const checkpoints = db
+    .prepare(`SELECT f.ordinal,c.name,c.updated_at FROM checkpoints c
+    JOIN temp.fork_path f ON f.source=c.message_id WHERE c.chat_id=?`)
+    .all(chat.id)
+  const copy = db.prepare('INSERT INTO checkpoints(id,chat_id,message_id,name,updated_at) VALUES(?,?,?,?,?)')
+  for (const c of checkpoints)
+    copy.run(randomUUID(), to, base + Number(c.ordinal), String(c.name), Number(c.updated_at))
+  copyLore(db, chat, to, base)
+  db.exec('DROP TABLE temp.fork_path')
+  return base + count
+}
+
+export function forkChat(db: DatabaseSync, { chat, messageId, title }: ForkRequest): ChatCursor {
+  if (!worldRules(chat.worldId).allowBranches) throw new DomainError('BRANCHING_DISABLED')
+  return transaction(db, () => {
+    const current = db
+      .prepare('SELECT revision,active_leaf_id FROM chats WHERE id=? AND world_id=?')
+      .get(chat.id, chat.worldId)
+    if (!current) throw new DomainError('CHAT_NOT_FOUND')
+    if (current.revision !== chat.revision || current.active_leaf_id !== chat.leaf) throw new Conflict('STALE_CHAT')
+    const onPath = db.prepare(`${segments} SELECT 1 FROM messages WHERE chat_id=$chat AND id=$target
+      AND EXISTS(SELECT 1 FROM selected WHERE $target BETWEEN first_id AND last_id)`)
+    if (!onPath.get({ world: chat.worldId, chat: chat.id, leaf: chat.leaf, target: messageId }))
+      throw new DomainError('MESSAGE_OFF_PATH')
+    const row = db
+      .prepare(`INSERT INTO chats
+      (world_id,title,custom_title,scene,sync_world_time,mode,self_replies,model,prompt_preset,author_note,quick_replies,revision,updated_at)
+      SELECT world_id,?,1,scene,sync_world_time,mode,self_replies,model,prompt_preset,author_note,quick_replies,1,?
+      FROM chats WHERE id=? AND world_id=?`)
+      .run(title, Date.now(), chat.id, chat.worldId)
+    const id = Number(row.lastInsertRowid)
+    copyRoster(db, chat.id, id)
+    const leaf = copyStory(db, chat, id, messageId)
+    db.prepare('UPDATE chats SET active_leaf_id=? WHERE id=?').run(leaf, id)
+    selectWorld(db, chat.worldId)
+    selectChat(db, chat.worldId, id)
+    return { id, worldId: chat.worldId, syncWorldTime: false, leaf, revision: 1 }
+  })
+}

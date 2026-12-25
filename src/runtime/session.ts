@@ -1,0 +1,628 @@
+import { randomUUID } from 'node:crypto'
+import { type AssistantMessage, contentText, type Message, type UserMessage } from '@earendil-works/pi-ai'
+import type { Operation } from '../../shared/generation.ts'
+import type { Reply } from '../chats/message.ts'
+import { type ParticipantChange, withSpeaker } from '../chats/participant.ts'
+import type { ChatCursor, ChatStore } from '../chats/store.ts'
+import type { GenerationOutcome, SpeakerContext } from '../hooks/bus.ts'
+import type { HookFlow } from '../hooks/flow.ts'
+import { speakerTools } from '../hooks/tools.ts'
+import { DomainError } from '../i18n/index.ts'
+import { isDraft, planTurn } from '../play/plan.ts'
+import { compilePrompt, type PromptReport } from '../prompt/compile.ts'
+import { prepareRound } from '../prompt/context.ts'
+import { planGeneration } from '../prompt/generation.ts'
+import { retainHistory } from '../prompt/history.ts'
+import { resolveModel } from '../providers/models.ts'
+import { worldRules } from '../worlds/world.ts'
+import { configureAgent, configureGeneration, createChatAgent, readReply } from './agent.ts'
+
+type GenerationStep = Exclude<Operation, { type: 'auto' }> | { type: 'auto'; count: 1 }
+
+interface Generation {
+  model: string
+  speakerName?: string
+  speakerId?: string
+  index?: number
+  count?: number
+  startedAt: number
+  finishedAt?: number
+  outcome?: GenerationOutcome
+  runId: string
+  speaker?: SpeakerContext
+  turns: number
+  toolCalls: number
+  toolRounds: number
+  requests: number
+}
+
+export interface TurnSpeaker {
+  id?: string
+  name?: string
+  index: number
+  count: number
+}
+
+// Each chat owns one agent. A single question may require several model requests and tool calls.
+export class ChatSession {
+  readonly agent = createChatAgent()
+  private generation?: Generation
+  private readonly store: ChatStore
+  private chat?: ChatCursor
+  private worldId: number
+  private readonly historyLimit: number
+  private readonly textListeners = new Set<(text: string) => void>()
+  private buffering = false
+  private runningAbort?: AbortController
+  private activeReport?: PromptReport
+  private readonly promptListeners = new Set<(report: PromptReport) => void>()
+  private readonly speakerListeners = new Set<(event: TurnSpeaker) => void>()
+
+  private readonly historyMode: 'full' | 'visible'
+  // The server restores visible dialogue while Pi handles tools for the current turn.
+  // SDK callers can restore the full execution history.
+  constructor(
+    store: ChatStore,
+    cursor?: ChatCursor,
+    historyLimit = store.preferences.read().historyLimit,
+    historyMode: 'full' | 'visible' = 'full',
+  ) {
+    this.historyMode = historyMode
+    this.store = store
+    this.historyLimit = historyLimit
+    this.worldId = cursor?.worldId ?? store.worlds.selectedId()
+    const saved = cursor
+      ? { cursor, messages: store.transcript(cursor, cursor.leaf, historyLimit, historyMode) }
+      : store.resume(this.worldId, historyLimit)
+    if (saved) this.restore(saved.cursor, saved.messages)
+    let block = ''
+    this.agent.subscribe((event) => {
+      const run = this.generation
+      if (!run || run.finishedAt !== undefined) return
+      if (event.type === 'message_end' && event.message.role === 'assistant' && run.speaker && this.activeReport) {
+        const { input: inputTokens, output: outputTokens, cacheRead, cacheWrite } = event.message.usage
+        const usage = { inputTokens, outputTokens, cacheRead, cacheWrite }
+        this.activeReport.usage = usage
+        this.activeReport = undefined
+        const hooks = this.store.hooks
+        if (hooks.has('request.finished'))
+          hooks.emit('request.finished', {
+            ...run.speaker,
+            runId: run.runId,
+            request: run.requests,
+            stopReason: event.message.stopReason,
+            ...usage,
+          })
+      }
+      if (event.type === 'message_end' || event.type === 'turn_start') block = ''
+      if (
+        event.type === 'message_update' &&
+        !this.buffering &&
+        (this.textListeners.size || this.store.hooks.has('generation.text'))
+      ) {
+        const part = event.assistantMessageEvent
+        if (part.type === 'text_delta') {
+          block += part.delta
+          this.publishText(part.delta)
+        } else if (part.type === 'text_end') {
+          // Some providers send the complete content only when the block ends.
+          if (part.content.startsWith(block) && part.content.length > block.length)
+            this.publishText(part.content.slice(block.length))
+          block = ''
+        }
+      }
+      if (event.type === 'turn_start') run.turns++
+      if (event.type === 'tool_execution_start') {
+        run.toolCalls++
+        if (run.speaker && this.store.hooks.has('tool.started'))
+          this.store.hooks.emit('tool.started', { ...run.speaker, runId: run.runId, name: event.toolName })
+      }
+      if (event.type === 'tool_execution_end' && run.speaker && this.store.hooks.has('tool.finished'))
+        this.store.hooks.emit('tool.finished', {
+          ...run.speaker,
+          runId: run.runId,
+          name: event.toolName,
+          failed: event.isError,
+        })
+    })
+
+    this.agent.finishTurn = ({ toolResults }) => {
+      const run = this.generation
+      if (!run) return
+      if (run.outcome) return { action: 'end' }
+      if (toolResults.length) run.toolRounds++
+      if (run.toolRounds >= 3) {
+        run.outcome = 'limit'
+        return { action: 'end' }
+      }
+    }
+  }
+
+  // Expose only a summary of the current or latest run. Omit chat content and credentials.
+  get status() {
+    const run = this.generation
+    if (!run) return undefined
+    const elapsedMs = Math.round((run.finishedAt ?? performance.now()) - run.startedAt)
+    return { ...run, elapsedMs }
+  }
+
+  get busy() {
+    return this.generation !== undefined && this.generation.finishedAt === undefined
+  }
+
+  stop(reason: 'cancelled' | 'timeout' = 'cancelled') {
+    const run = this.generation
+    if (!run || run.outcome) return
+    run.outcome = reason
+    this.runningAbort?.abort()
+    this.agent.abort()
+  }
+
+  clear() {
+    if (this.busy) throw new DomainError('SESSION_BUSY')
+    this.store.newChat(this.worldId)
+    this.chat = undefined
+    this.agent.reset()
+    this.generation = undefined
+  }
+
+  get currentChat() {
+    return this.chat
+  }
+
+  listChats() {
+    return this.store.timeline.list(this.worldId)
+  }
+
+  history() {
+    return this.chat ? this.store.history(this.chat) : []
+  }
+
+  branches() {
+    return this.chat ? this.store.branches(this.chat) : []
+  }
+
+  get participants() {
+    return this.chat ? this.store.participants.list(this.chat) : []
+  }
+
+  // Stream only visible text so reasoning and tool arguments stay out of the reply.
+  onText(append: (text: string) => void) {
+    this.textListeners.add(append)
+    return () => this.textListeners.delete(append)
+  }
+
+  private publishText(text: string) {
+    const run = this.generation
+    if (run?.speaker && this.store.hooks.has('generation.text'))
+      this.store.hooks.emit('generation.text', { ...run.speaker, runId: run.runId, text, buffered: this.buffering })
+    for (const listener of this.textListeners) listener(text)
+  }
+
+  changeParticipant(change: ParticipantChange) {
+    if (this.busy) throw new DomainError('SESSION_BUSY')
+    this.chat = this.store.changeParticipant(this.chat, this.worldId, change)
+  }
+
+  get currentWorldId() {
+    return this.worldId
+  }
+
+  get syncWorldTime() {
+    return this.chat?.syncWorldTime ?? worldRules(this.worldId).syncWorldTime
+  }
+
+  get worldTime() {
+    return this.syncWorldTime ? this.store.worlds.get(this.worldId).worldTime : null
+  }
+
+  useWorld(id: number) {
+    if (this.busy) throw new DomainError('SESSION_BUSY')
+    const saved = this.store.resume(id, this.historyLimit)
+    this.store.selectWorld(id)
+    this.worldId = id
+    // Clear the previous world's context even if the destination has no chats.
+    this.restore(saved?.cursor, saved?.messages ?? [])
+  }
+
+  setTimeSync(sync: boolean) {
+    if (this.busy) throw new DomainError('SESSION_BUSY')
+    if (!this.chat) throw new DomainError('SAVED_CHAT_REQUIRED')
+    this.chat = this.store.configure(this.chat, { syncWorldTime: sync })
+  }
+
+  private restore(cursor: ChatCursor | undefined, messages: Message[]) {
+    this.agent.reset()
+    this.agent.state.messages = [...this.agent.state.messages, ...messages]
+    this.chat = cursor
+    this.generation = undefined
+  }
+
+  open(id: number) {
+    if (this.busy) throw new DomainError('SESSION_BUSY')
+    const { cursor, messages } = this.store.open(id, this.worldId, this.historyLimit)
+    this.restore(cursor, messages)
+  }
+
+  switchTo(id: number) {
+    if (this.busy) throw new DomainError('SESSION_BUSY')
+    if (!this.chat) throw new DomainError('CHAT_EMPTY')
+    const { cursor, messages } = this.store.switchTo(this.chat, id, true, this.historyLimit)
+    this.restore(cursor, messages)
+  }
+
+  edit(id: number, text: string) {
+    if (this.busy) throw new DomainError('SESSION_BUSY')
+    if (!this.chat) throw new DomainError('CHAT_EMPTY')
+    const { cursor, messages } = this.store.edit(this.chat, id, text, true, this.historyLimit)
+    this.restore(cursor, messages)
+  }
+
+  onSpeaker(listener: (event: TurnSpeaker) => void) {
+    this.speakerListeners.add(listener)
+    return () => this.speakerListeners.delete(listener)
+  }
+
+  ask(model: string, question: string, target?: string) {
+    return this.generate(model, { type: 'ask', text: question, target })
+  }
+
+  retry(model: string, replyId?: number, mode: 'swipe' | 'regenerate' = 'swipe') {
+    return this.generate(model, { type: 'retry', mode, id: replyId ?? this.chat?.leaf ?? 0 })
+  }
+
+  follow(model: string, target?: string) {
+    return this.generate(model, { type: 'follow', target })
+  }
+
+  onPrompt(listener: (report: PromptReport) => void) {
+    this.promptListeners.add(listener)
+    return () => this.promptListeners.delete(listener)
+  }
+
+  extend(model: string) {
+    return this.generate(model, { type: 'continue' })
+  }
+
+  impersonate(model: string, hint?: string) {
+    return this.generate(model, { type: 'impersonate', hint })
+  }
+
+  summarize(model: string) {
+    return this.generate(model, { type: 'summarize' })
+  }
+
+  autoStep(model: string) {
+    return this.generate(model, { type: 'auto', count: 1 })
+  }
+
+  private prepare(request: Operation, model: string, preview = false, flow: HookFlow = this.store.hooks.snapshot()) {
+    const scope = { worldId: this.worldId, chatId: this.chat?.id ?? null }
+    const input =
+      request.type === 'ask' ? { ...request, text: flow.input({ ...scope, preview, text: request.text }) } : request
+    // Regeneration may need former participants. Other requests use only the active roster.
+    // Select speakers and build prompts from the same snapshot.
+    const members = this.chat ? this.store.participants.list(this.chat, input.type !== 'retry') : []
+    const plan = planTurn(this.store, this.chat, input, members, this.historyLimit, this.historyMode, flow, preview)
+    const chat = plan.parent && this.chat ? { ...this.chat, leaf: plan.parent } : this.chat
+    const preferences = this.store.preferences.read()
+    const selected = resolveModel(model)
+    const system = this.agent.state.messages[0]
+    if (system?.role !== 'system') throw new DomainError('SYSTEM_PROMPT_MISSING')
+    const { round, check } = prepareRound(this.store, this.worldId, chat, plan.speakers, input.type === 'ask', members)
+    const counter = this.store.hooks.counters.resolve(selected)
+    const initial = plan.path ? [system, ...plan.path] : this.agent.state.messages
+    // Fetch extra visible lines for deep scans only. Keep the model's history window unchanged.
+    const depth = round.historyDepth
+    const scan =
+      chat && this.historyLimit > 0 && depth > this.historyLimit
+        ? this.store.transcript(chat, chat.leaf, depth, 'visible')
+        : undefined
+    const speakerContext = (index: number): SpeakerContext => {
+      const pair = plan.speakers[index]!
+      const speaker = input.type === 'impersonate' ? pair.user : pair.assistant
+      return {
+        ...scope,
+        index,
+        operation: index > 0 || input.type === 'auto' ? 'follow' : input.type,
+        characterId: speaker?.characterId ?? null,
+        participantId: speaker?.id ?? null,
+      }
+    }
+    const compile = (index: number, previous: Message[], context = speakerContext(index)) => {
+      const settings = flow.settings(context, preview, model, round.selected.preset.generation)
+      const generation = planGeneration(selected, preferences, settings, counter)
+      const extensions = speakerTools(flow, context, system)
+      const prompt = compilePrompt(round, index, {
+        system: extensions?.system ?? system,
+        previous,
+        retryMode: input.type === 'retry' ? input.mode : undefined,
+        scanMessages: scan ? scan.concat(previous.slice(initial.length)) : undefined,
+        model: selected,
+        generation,
+        operation: context.operation,
+        hooks: { flow, context, preview },
+        text: index === 0 && input.type === 'ask' ? input.text : undefined,
+        hint: input.type === 'impersonate' ? input.hint : undefined,
+        player: input.type === 'impersonate' ? plan.speakers[0]?.user : undefined,
+      })
+      return { generation, prompt, extensions }
+    }
+    return { input, plan, chat, initial, compile, speakerContext, check, flow }
+  }
+
+  // Preview only the next request because later speakers depend on replies that do not exist yet.
+  // This path neither reads credentials nor calls the model.
+  private previewPlan(model: string, op: Operation) {
+    if (this.busy) throw new DomainError('SESSION_BUSY')
+    const { plan, initial, compile, check } = this.prepare(op, model, true)
+    const { prompt } = compile(0, initial)
+    return {
+      prompt,
+      check,
+      read: () => ({ model, speakers: plan.speakers.map((s) => s.assistant?.id ?? null), ...prompt.preview() }),
+    }
+  }
+
+  preview(model: string, op: Operation) {
+    return this.previewPlan(model, op).read()
+  }
+
+  async previewAsync(model: string, op: Operation, signal = AbortSignal.timeout(60000)) {
+    signal.throwIfAborted()
+    const { prompt, check, read } = this.previewPlan(model, op)
+    if (prompt.prepare) {
+      await prompt.prepare(signal)
+      signal.throwIfAborted()
+      check()
+    }
+    return read()
+  }
+
+  private checkOutcome(run: Generation) {
+    if (run.outcome === 'timeout') throw new DomainError('GENERATION_TIMEOUT')
+    if (run.outcome === 'limit') throw new DomainError('TOOL_ROUND_LIMIT')
+    if (run.outcome === 'cancelled') throw new DomainError('GENERATION_CANCELLED')
+  }
+
+  // Install the speaker's Pi callbacks only for this invocation, including its tool continuations.
+  private async runSpeaker(
+    run: Generation,
+    turn: ReturnType<ChatSession['prepare']>,
+    index: number,
+    oauth: boolean,
+    signal: AbortSignal,
+  ) {
+    const { input, plan, compile, speakerContext, check, flow } = turn
+    const { runId, model } = run
+    const speakers = plan.speakers[index]!
+    const draft = isDraft(input)
+    const hooks = this.store.hooks
+    const beforeTool = this.agent.beforeToolCall
+    const tools = this.agent.state.tools
+    const system = this.agent.state.messages[0]!
+    const speaker = input.type === 'impersonate' ? speakers.user : speakers.assistant
+    run.speakerId = speaker?.id
+    run.speakerName = speaker?.data.name
+    run.index = index
+    run.count = plan.speakers.length
+    run.toolRounds = 0
+    run.requests = 0
+    const toolStart = run.toolCalls
+    run.speaker = Object.freeze(speakerContext(index))
+    const target = { ...run.speaker, runId }
+    const timer = setTimeout(() => this.stop('timeout'), 60_000)
+    let completed = false
+    try {
+      if (hooks.has('speaker.started')) hooks.emit('speaker.started', { ...run.speaker, runId, count: run.count })
+      for (const listener of this.speakerListeners)
+        listener({ id: run.speakerId, name: run.speakerName, index, count: run.count })
+      this.checkOutcome(run)
+      const start = this.agent.state.messages.length
+      const continuing = plan.parent !== undefined && this.agent.state.messages.at(-1)?.role === 'user'
+      const fresh = index === 0 && input.type === 'ask'
+      const text = fresh ? input.text : ''
+      const filter = draft ? undefined : flow.reply(run.speaker)
+      const gated = !draft && flow.matching('commit', target).length > 0
+      const { prompt, generation, extensions } = compile(index, this.agent.state.messages, run.speaker)
+      // Pi may stream prose before a tool call. Only the final answer belongs in the visible transcript.
+      this.buffering = !draft && (!!filter || gated || !!extensions || tools.length > 0)
+      configureGeneration(this.agent, generation)
+      if (prompt.prepare) {
+        await prompt.prepare(signal)
+        check()
+      }
+      if (hooks.has('lore.activated')) hooks.emit('lore.activated', { ...target, keys: Object.freeze(prompt.loreKeys) })
+      let guardError: unknown
+      const fail = (error: unknown) => {
+        guardError ??= error
+        this.agent.abort()
+      }
+      if (extensions) {
+        this.agent.state.tools = [...tools, ...extensions.bind(runId, signal, fail)]
+        this.agent.state.messages[0] = extensions.system
+      }
+      if (flow.has('tool'))
+        this.agent.beforeToolCall = async (ctx, piSignal) => {
+          try {
+            await flow.allow('tool', { ...target, name: ctx.toolCall.name }, signal)
+            check()
+            return beforeTool?.(ctx, piSignal)
+          } catch (error) {
+            fail(error)
+            return { block: true, terminate: true, reason: 'Tool execution was denied.' }
+          }
+        }
+      this.checkOutcome(run)
+      let loreEffects: Reply['loreEffects']
+      // Append only this speaker's tool steps after the first call.
+      // This avoids repeating prompts or exposing another speaker's tool results.
+      const offset = start + Number(fresh)
+      this.agent.transformContext = async (messages) => {
+        const { messages: wire, effects, report } = prompt.render(messages.slice(offset))
+        const request = { ...target, request: run.requests + 1, model, tokens: report.tokens }
+        if (flow.has('request')) {
+          try {
+            await flow.allow('request', request, signal)
+            check()
+          } catch (error) {
+            guardError = error
+            throw error
+          }
+        }
+        this.checkOutcome(run)
+        run.requests++
+        loreEffects = effects
+        this.activeReport = { ...report, speakerId: run.speakerId }
+        for (const listener of this.promptListeners) listener(this.activeReport)
+        if (hooks.has('request.started')) hooks.emit('request.started', { ...request, tokenSource: report.tokenSource })
+        return wire
+      }
+      if (continuing) await this.agent.continue()
+      // Use the compiled messages for follow-ups, continuations, and drafts without inventing player input.
+      else if (fresh) await this.agent.prompt(text)
+      else await this.agent.prompt([])
+      this.checkOutcome(run)
+      if (guardError) throw guardError
+      let reply = readReply(this.agent, oauth)
+      if (filter) {
+        const original = contentText(reply.content)
+        const final = filter(original)
+        if (final !== original) {
+          // Text signatures and response IDs belong to the original provider output.
+          reply = { ...reply, content: [{ type: 'text', text: final }] }
+          delete reply.responseId
+          this.agent.state.messages[this.agent.state.messages.length - 1] = reply
+        }
+      }
+      this.checkOutcome(run)
+      if (gated) {
+        await flow.allow('commit', { ...target, text: contentText(reply.content) }, signal)
+        this.checkOutcome(run)
+        check()
+      }
+      if (this.buffering) this.publishText(contentText(reply.content))
+      this.checkOutcome(run)
+      let question: UserMessage | undefined
+      const added = this.agent.state.messages.slice(start)
+      if (added[0]?.role === 'user') {
+        const user = added.shift() as UserMessage
+        if (fresh) question = { ...user, content: text }
+      }
+      this.agent.state.messages.splice(
+        start,
+        this.agent.state.messages.length - start,
+        ...(question ? [withSpeaker(question, speakers.user?.data.name)] : []),
+        ...added.map((step) => withSpeaker(step, run.speakerName)),
+      )
+
+      completed = true
+      return { question, reply, record: { speaker, steps: added, loreEffects } }
+    } finally {
+      clearTimeout(timer)
+      this.buffering = false
+      this.activeReport = undefined
+      this.agent.beforeToolCall = beforeTool
+      this.agent.transformContext = undefined
+      if (this.agent.state.tools !== tools) this.agent.state.tools = tools
+      this.agent.state.messages[0] = system
+      if (hooks.has('speaker.finished'))
+        hooks.emit('speaker.finished', {
+          ...target,
+          requests: run.requests,
+          toolCalls: run.toolCalls - toolStart,
+          outcome: completed ? 'completed' : (run.outcome ?? 'failed'),
+        })
+    }
+  }
+
+  async generate(
+    model: string,
+    request: GenerationStep,
+    runId: string = randomUUID(),
+    flow: HookFlow = this.store.hooks.snapshot(),
+  ) {
+    if (this.busy) throw new DomainError('SESSION_BUSY')
+    const run: Generation = {
+      requests: 0,
+      runId,
+      model,
+      startedAt: performance.now(),
+      turns: 0,
+      toolCalls: 0,
+      toolRounds: 0,
+    }
+    this.generation = run
+    this.runningAbort = new AbortController()
+    const signal = this.runningAbort.signal
+    const previous = this.agent.state.messages.slice()
+    const tools = this.agent.state.tools
+    const draft = isDraft(request)
+    const hooks = this.store.hooks
+    const scope = { worldId: this.worldId, chatId: this.chat?.id ?? null, runId, operation: request.type }
+    const replies: Reply[] = []
+    let question: UserMessage | undefined
+    let reply: AssistantMessage | undefined
+    try {
+      hooks.emit('generation.started', scope)
+      this.checkOutcome(run)
+      const turn = this.prepare(request, model, false, flow)
+      const { input, plan, chat, initial, check } = turn
+      const oauth = await configureAgent(this.agent, model)
+      if (draft) this.agent.state.tools = []
+      this.agent.state.messages = draft ? [{ role: 'system', content: '', timestamp: 0 }, ...initial.slice(1)] : initial
+      this.agent.sessionId = chat ? `nobot-${chat.worldId}-${chat.id}` : undefined
+      for (const index of plan.speakers.keys()) {
+        this.checkOutcome(run)
+        const result = await this.runSpeaker(run, turn, index, oauth, signal)
+        this.checkOutcome(run)
+        question ??= result.question
+        reply = result.reply
+        replies.push(result.record)
+      }
+      if (!reply) throw new DomainError('NO_SPEAKER')
+      if (draft) {
+        check()
+        this.agent.state.messages = previous
+      }
+      const store = this.store
+      if (!draft)
+        this.chat = store.transaction(() => {
+          check()
+          if (input.type === 'continue') {
+            const reply = replies[0]!
+            const next = store.play.extend(this.chat!, reply)
+            if (reply.loreEffects) store.prompts.record(next.leaf!, reply.loreEffects)
+            const system = previous[0]!
+            this.agent.state.messages = [
+              system,
+              ...store.transcript(next, next.leaf, this.historyLimit, this.historyMode),
+            ]
+            return next
+          }
+          return store.saveRound(this.chat, question, replies, this.worldId, plan.speakers[0]?.user, plan.parent)
+        })
+      if (!draft) this.agent.state.messages = retainHistory(this.agent.state.messages, this.historyLimit)
+      run.outcome = 'completed'
+      return reply
+    } catch (error) {
+      run.outcome ??= 'failed'
+      this.agent.state.messages = previous
+      this.checkOutcome(run)
+      throw error
+    } finally {
+      this.runningAbort = undefined
+      this.agent.getApiKey = undefined
+      if (draft) this.agent.state.tools = tools
+      run.finishedAt = performance.now()
+      if (hooks.has('generation.finished'))
+        hooks.emit('generation.finished', {
+          ...scope,
+          chatId: this.chat?.id ?? null,
+          outcome: run.outcome ?? 'failed',
+          elapsedMs: Math.round(run.finishedAt - run.startedAt),
+          toolCalls: run.toolCalls,
+        })
+    }
+  }
+}

@@ -1,0 +1,71 @@
+import type { Hono } from 'hono'
+import { z } from 'zod'
+import { exportCard } from '../characters/cards.ts'
+import { Conflict } from '../i18n/index.ts'
+import { card, flag, id, input, key, pageSize, type Services, sendPage, uuid } from './input.ts'
+
+export function characterRoutes(app: Hono, { store }: Services) {
+  const { characters, images } = store
+  const filters = z.object({
+    limit: pageSize,
+    after: key.optional(),
+    q: z.string().trim().max(120).optional(),
+    tag: z.string().trim().max(120).optional(),
+    archived: flag,
+  })
+  app.get('/api/characters', (c) => {
+    const query = filters.parse(c.req.query())
+    return sendPage(c, characters.catalog({ ...query, limit: query.limit + 1 }), query.limit)
+  })
+  app.post('/api/characters', async (c) => c.json(characters.create(await input(c, card)), 201))
+  app.post('/api/characters/import', async (c) => {
+    const raw = Buffer.from(await c.req.arrayBuffer())
+    return c.json(
+      store.transaction(() => characters.create(images.import(raw))),
+      201,
+    )
+  })
+  const duplicate = z.strictObject({ name: card.shape.name.optional(), updatedAt: id.optional() })
+  app.post('/api/characters/:id/duplicate', async (c) => {
+    const options = await input(c, duplicate)
+    return c.json(characters.duplicate(uuid(c), options), 201)
+  })
+  app.get('/api/characters/:id', (c) => c.json(characters.get(uuid(c))))
+  app.patch('/api/characters/:id', async (c) => {
+    const data = await input(
+      c,
+      z.strictObject({ patch: card.partial().optional(), archived: z.boolean().optional(), updatedAt: id }),
+    )
+    const character = uuid(c)
+    return c.json(
+      store.transaction(() => {
+        if (characters.get(character).updatedAt !== data.updatedAt) throw new Conflict('CHARACTER_CONFLICT')
+        if (data.patch) characters.update(character, data.patch)
+        if (data.archived !== undefined) {
+          characters.setArchived(character, data.archived)
+          if (data.archived && store.preferences.read().defaultPersona === character)
+            store.preferences.update({ defaultPersona: null })
+        }
+        return characters.get(character)
+      }),
+    )
+  })
+  app.get('/api/characters/:id/export', (c) => {
+    const character = characters.get(uuid(c))
+    c.header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(character.name)}.json`)
+    return c.json(exportCard(character))
+  })
+  app.post('/api/characters/:id/png', async (c) => {
+    const raw = Buffer.from(await c.req.arrayBuffer())
+    const image = images.exportPng(characters.get(uuid(c)), raw.length ? raw : undefined)
+    return c.body(new Uint8Array(image), 200, {
+      'Content-Type': 'image/png',
+      'Content-Disposition': 'attachment; filename="card.png"',
+    })
+  })
+  app.post('/api/images', async (c) => c.json({ url: images.add(Buffer.from(await c.req.arrayBuffer())) }, 201))
+  app.get('/api/images/:id', (c) => {
+    const { type, body } = images.get(c.req.param('id'))
+    return c.body(new Uint8Array(body), 200, { 'Content-Type': type, 'Cache-Control': 'private, max-age=86400' })
+  })
+}

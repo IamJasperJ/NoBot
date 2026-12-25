@@ -1,0 +1,57 @@
+import { z } from 'zod'
+
+const id = z.number().int().positive()
+const key = z.string().uuid()
+const ask = z.strictObject({ type: z.literal('ask'), target: key.optional() })
+const impersonate = z.strictObject({ type: z.literal('impersonate') })
+const otherOperations = [
+  z.strictObject({ type: z.literal('retry'), id, mode: z.enum(['swipe', 'regenerate']).optional() }),
+  z.strictObject({ type: z.literal('follow'), target: key.optional() }),
+  z.strictObject({ type: z.literal('continue') }),
+  z.strictObject({ type: z.literal('summarize') }),
+  z.strictObject({ type: z.literal('auto'), count: z.number().int().min(1).max(8) }),
+] as const
+export const operation = z.discriminatedUnion('type', [
+  ask.extend({ text: z.string().trim().min(1).max(40000) }),
+  impersonate.extend({ hint: z.string().trim().max(4000).optional() }),
+  ...otherOperations,
+])
+
+const draft = z.strictObject({
+  speakerId: key.optional(),
+  name: z.string().optional(),
+  text: z.string(),
+  tool: z.string().optional(),
+})
+// Public job snapshots must never echo the original input or private draft hints.
+const publicOperation = z.discriminatedUnion('type', [ask, impersonate, ...otherOperations])
+export function describeOperation(input: Operation): z.output<typeof publicOperation> {
+  if (input.type === 'ask') return input.target ? { type: 'ask', target: input.target } : { type: 'ask' }
+  if (input.type === 'impersonate') return { type: 'impersonate' }
+  return { ...input }
+}
+export const progress = z.strictObject({
+  id: key,
+  worldId: id,
+  chatId: id,
+  model: z.string(),
+  operation: publicOperation,
+  phase: z.enum(['writing', 'completed', 'cancelled', 'failed']),
+  drafts: z.array(draft),
+  saved: z.boolean(),
+  completedReplies: z.number().int().min(0).max(8).optional(),
+  error: z.string().optional(),
+})
+export const update = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('snapshot'), value: progress }),
+  z.strictObject({ type: z.literal('text'), value: z.string() }),
+])
+
+export type Operation = z.infer<typeof operation>
+export type Draft = z.infer<typeof draft>
+export type Progress = z.infer<typeof progress>
+export type Update = z.infer<typeof update>
+
+export function isBusy(state: Progress) {
+  return state.phase === 'writing'
+}

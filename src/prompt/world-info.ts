@@ -1,0 +1,169 @@
+import { contentText, type Message } from '@earendil-works/pi-ai'
+import { z } from 'zod'
+import { type Activated, activateLore, insertionOrder } from '../lore/activation.ts'
+import type { LoreEntry } from '../lore/store.ts'
+import type { Block } from './blocks.ts'
+import type { Round } from './context.ts'
+import { type Customization, selectLore } from './customize.ts'
+import { isDialogue, scanHistory } from './history.ts'
+import type { Definition } from './preset.ts'
+import { promptRole } from './preset.ts'
+import { dialogueExamples, macros } from './templates.ts'
+import type { TokenMeter } from './token-counter.ts'
+
+const depthPrompt = z.object({
+  prompt: z.string().max(12000),
+  depth: z.number().int().min(0).max(500).default(4),
+  role: promptRole.default('system'),
+})
+
+function macroHistory(messages: Message[], text?: string) {
+  const history = messages.filter(isDialogue).map((m) => ({ role: m.role, text: contentText(m.content) }))
+  if (text !== undefined) history.push({ role: 'user', text })
+  return history
+}
+
+interface Context {
+  previous: Message[]
+  scanMessages?: Message[]
+  text?: string
+  maxContext: number
+  trigger: string
+  scanNote: boolean
+  meter?: TokenMeter
+  hooks?: Customization
+}
+
+// Resolve outlets separately for each speaker. Their contents belong only in the current prompt.
+export function prepareWorldInfo(
+  round: Round,
+  index: number,
+  { previous, scanMessages, text, maxContext, trigger, scanNote, meter, hooks }: Context,
+) {
+  const { preset } = round.selected
+  const person = round.participants[index]!
+  const { speakers } = person
+  const char = speakers.assistant?.data
+  const excluded: { id: string; reason: string }[] = []
+  const outlets = new Map<string, Activated[]>()
+  const references = new Set<Activated>()
+  const outletLookup = {
+    get(name: string) {
+      const entries = outlets.get(name)
+      if (!entries) return
+      for (const item of entries) references.add(item)
+      return entries.map((a) => a.text).join('\n')
+    },
+  }
+  const macroOptions = {
+    seed: hooks ? `${hooks.context.worldId}/${hooks.context.chatId ?? 0}` : '',
+    resolve: hooks?.flow.macros(hooks.context),
+    get history() {
+      recentText ??= macroHistory(previous, text)
+      return recentText
+    },
+  }
+  let recentText: ReturnType<typeof macroHistory> | undefined
+  const templates = macros(round, speakers, outletLookup, macroOptions)
+  const { persona, expand, format, example } = templates
+  const depth = depthPrompt.safeParse(char?.extensions.depth_prompt)
+  const note = round.authorNote
+  const useNote =
+    !!note?.interval && (note.interval === 1 || (round.clock.turn > 0 && round.clock.turn % note.interval === 0))
+  const positions = new Map<string, Activated[]>()
+  let loreKeys: string[] = []
+  const books = hooks?.flow.has('lore') ? selectLore(hooks, person.books) : person.books
+  if (books.length) {
+    const { accepted, excluded: unused } = activateLore(books, {
+      meter,
+      recent: scanHistory(scanMessages ?? previous, text, speakers, preset.includeNames),
+      trigger,
+      vectors: round.vectors,
+      settings: preset,
+      maxContext,
+      cardBudget: char?.characterBook?.token_budget,
+      expand: (value) => expand(value),
+      turn: round.clock.length + index,
+      previous: round.clock.previous,
+      fields: {
+        personaDescription: expand(persona),
+        characterDescription: expand(char?.description ?? ''),
+        characterPersonality: expand(char?.personality ?? ''),
+        characterDepthPrompt: depth.success ? expand(depth.data.prompt) : '',
+        scenario: expand(round.scene || char?.scenario || ''),
+        creatorNotes: char?.creatorNotes,
+        injected: useNote && note?.scan && scanNote ? expand(note.text) : '',
+      },
+    })
+    loreKeys = accepted.map((item) => item.key)
+    for (const item of unused) excluded.push({ id: item.key, reason: item.reason })
+    for (const item of insertionOrder(accepted)) {
+      const { position, outletName } = item.entry
+      const map = position === 'outlet' ? outlets : positions
+      const name = position === 'outlet' ? outletName : position
+      if (!name) continue
+      const list = map.get(name) ?? []
+      list.push(item)
+      map.set(name, list)
+    }
+  }
+
+  function emitLore(
+    position: LoreEntry['position'],
+    p: Pick<Definition, 'role' | 'order'>,
+    add: (text: string, options: Partial<Block>) => void,
+  ) {
+    const items = positions.get(position)
+    if (!items) return
+    const emit = (lines: Activated[], value: string, options: Partial<Block> = {}) =>
+      add(value, {
+        id: 'lore',
+        source: lines[0]!.key,
+        lore: lines,
+        priority: 80,
+        lorePriority: lines.reduce((n, line) => Math.max(n, line.entry.priority), -Infinity),
+        ...options,
+      })
+    if (position === 'depth') {
+      const grouped = new Map<string, Activated[]>()
+      for (const item of items) {
+        const key = `${item.entry.depth}/${item.entry.role}`
+        const lines = grouped.get(key) ?? []
+        lines.push(item)
+        grouped.set(key, lines)
+      }
+      for (const lines of grouped.values()) {
+        const { depth, role } = lines[0]!.entry
+        emit(lines, lines.map((a) => a.text).join('\n'), { placement: depth, role })
+      }
+    } else if (position.startsWith('example')) {
+      for (const item of items) {
+        const parts = dialogueExamples(item.text, (part) => example(part))
+        emit([item], parts.join('\n'))
+      }
+    } else {
+      const value = items.map((a) => a.text).join('\n')
+      if (position.startsWith('note'))
+        emit(items, value, {
+          placement: note?.depth ?? 4,
+          role: note?.role ?? p.role,
+          order: note?.order ?? p.order,
+        })
+      else emit(items, format('worldInfo', value))
+    }
+  }
+
+  return {
+    ...templates,
+    outletLookup,
+    macroOptions,
+    loreKeys,
+    references,
+    excluded,
+    emitLore,
+    note: useNote ? note : undefined,
+    depth,
+  }
+}
+
+export type WorldInfo = ReturnType<typeof prepareWorldInfo>

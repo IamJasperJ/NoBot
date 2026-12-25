@@ -1,0 +1,23 @@
+import { DatabaseSync } from 'node:sqlite'
+import { parentPort, workerData } from 'node:worker_threads'
+import { Conflict, DomainError } from '../i18n/index.ts'
+import type { HistoryJob } from './files.ts'
+import { forkChat } from './fork.ts'
+
+const { file, job } = workerData as { file: string; job: HistoryJob }
+const db = new DatabaseSync(file, { timeout: 80 })
+try {
+  db.exec('PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON')
+  if (job.kind === 'fork') {
+    parentPort!.postMessage({ cursor: forkChat(db, job.request) })
+  } else {
+    const { ChatStore } = await import('../chats/store.ts')
+    const { createAndSelect } = await import('./files.ts')
+    parentPort!.postMessage({ cursor: createAndSelect(new ChatStore(db), job.worldId, job.request) })
+  }
+} catch (error) {
+  if (!(error instanceof DomainError)) throw error
+  parentPort!.postMessage({ code: error.code, conflict: error instanceof Conflict })
+} finally {
+  db.close()
+}

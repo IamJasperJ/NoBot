@@ -1,0 +1,196 @@
+import { randomUUID } from 'node:crypto'
+import {
+  type Draft,
+  describeOperation,
+  isBusy,
+  type Operation,
+  type Progress,
+  type Update,
+} from '../../shared/generation.ts'
+import type { ChatCursor, ChatStore } from '../chats/store.ts'
+import type { HookFlow } from '../hooks/flow.ts'
+import { Conflict, type Translator } from '../i18n/index.ts'
+import { isDraft } from '../play/plan.ts'
+import type { PromptReport } from '../prompt/compile.ts'
+import { defaultModel, redactKeys } from '../providers/models.ts'
+import { ModelRequestError } from './agent.ts'
+import { logFailure } from './log.ts'
+import { ChatSession } from './session.ts'
+
+export type { Draft, Operation, Progress, Update }
+export { isBusy }
+
+type Subscriber = (event: Update) => void
+
+function errorText(error: unknown, t: Translator) {
+  if (!(error instanceof Error)) return t('请求失败，请重试。')
+  if (error.message.includes('SQLITE') || error.message.includes('constraint failed'))
+    return t('数据库写入失败，请刷新后重试。')
+  if (error instanceof ModelRequestError && error.detail) return error.detail
+  return redactKeys(t(error)).slice(0, 500)
+}
+
+// Generation runs on the server. Reconnecting clients resume from a snapshot without replaying tokens.
+export class Generation {
+  readonly reports: PromptReport[] = []
+  readonly state: Progress
+  readonly finished: Promise<void>
+  private cancel = new AbortController()
+  private session?: ChatSession
+  private subscribers = new Set<Subscriber>()
+
+  constructor(store: ChatStore, chat: ChatCursor, operation: Operation, t: Translator) {
+    const model = store.options(chat).model || store.preferences.read().model || defaultModel()
+    this.state = {
+      id: randomUUID(),
+      worldId: chat.worldId,
+      chatId: chat.id,
+      model,
+      operation: describeOperation(operation),
+      phase: 'writing',
+      drafts: [],
+      saved: false,
+    }
+    // Register the job before any hook can start or cancel another run for the same chat.
+    const flow = store.hooks.snapshot()
+    this.finished = Promise.resolve().then(() => this.run(store, chat, operation, t, flow))
+  }
+
+  stop() {
+    this.cancel.abort()
+    this.session?.stop()
+  }
+
+  subscribe(listener: Subscriber) {
+    if (isBusy(this.state)) this.subscribers.add(listener)
+    listener({ type: 'snapshot', value: this.state })
+    return () => this.subscribers.delete(listener)
+  }
+
+  private broadcast(event: Update = { type: 'snapshot', value: this.state }) {
+    for (const listener of this.subscribers) listener(event)
+  }
+
+  private watch(session: ChatSession) {
+    let draft: Draft | undefined
+    const offPrompt = session.onPrompt((report) => this.reports.push(report))
+    const offSpeaker = session.onSpeaker(({ id, name }) => {
+      draft = { speakerId: id, name, text: '' }
+      this.state.drafts.push(draft)
+      this.broadcast()
+    })
+    const offText = session.onText((text) => {
+      if (!draft) return
+      draft.text += text
+      this.broadcast({ type: 'text', value: text })
+    })
+    const offTool = session.agent.subscribe((event) => {
+      if (!draft) return
+      if (event.type === 'tool_execution_start') {
+        draft.tool = event.toolName
+        draft.text = ''
+        this.broadcast()
+      }
+      if (event.type === 'tool_execution_end') {
+        draft.tool = undefined
+        this.broadcast()
+      }
+    })
+    return () => {
+      offPrompt()
+      offSpeaker()
+      offText()
+      offTool()
+    }
+  }
+
+  private async run(store: ChatStore, chat: ChatCursor, op: Operation, t: Translator, flow: HookFlow) {
+    const state = this.state
+    let unwatch: (() => void) | undefined
+    try {
+      this.cancel.signal.throwIfAborted()
+      const session = new ChatSession(store, chat, store.preferences.read().historyLimit, 'visible')
+      this.session = session
+      unwatch = this.watch(session)
+      if (op.type === 'auto') {
+        state.completedReplies = 0
+        // Each step commits independently. A cancelled sequence retains its completed replies.
+        for (let i = 0; i < op.count; i++) {
+          this.cancel.signal.throwIfAborted()
+          await session.generate(state.model, { type: 'auto', count: 1 }, state.id, flow)
+          state.saved = true
+          state.completedReplies++
+          this.broadcast()
+        }
+      } else await session.generate(state.model, op, state.id, flow)
+      state.saved = !isDraft(op)
+      state.phase = 'completed'
+    } catch (error) {
+      state.phase = this.cancel.signal.aborted ? 'cancelled' : 'failed'
+      if (state.phase === 'failed') {
+        logFailure({ event: 'generation.failed', runId: state.id, operation: op.type }, error)
+        state.error = errorText(error, t)
+      }
+    } finally {
+      unwatch?.()
+      this.session = undefined
+      this.broadcast()
+      this.subscribers.clear()
+    }
+  }
+}
+
+export class Generations {
+  private store: ChatStore
+  private jobs = new Map<string, Generation>()
+  private active = new Map<number, Generation>()
+  private timers = new Map<string, NodeJS.Timeout>()
+
+  private readonly t: Translator
+  constructor(store: ChatStore, t: Translator) {
+    this.store = store
+    this.t = t
+  }
+
+  current(chat: ChatCursor) {
+    return this.active.get(chat.id)?.state
+  }
+
+  assertIdle(chat: ChatCursor) {
+    if (this.active.has(chat.id)) throw new Conflict('CHAT_BUSY')
+  }
+
+  start(chat: ChatCursor, operation: Operation) {
+    this.assertIdle(chat)
+    const run = new Generation(this.store, chat, operation, this.t)
+    this.jobs.set(run.state.id, run)
+    this.active.set(chat.id, run)
+    void run.finished.then(() => {
+      this.active.delete(chat.id)
+      this.timers.set(run.state.id, setTimeout(() => this.forget(run.state.id), 120_000).unref())
+    })
+    return run
+  }
+
+  find(chat: ChatCursor, id: string) {
+    const job = this.jobs.get(id)
+    if (!job || job.state.chatId !== chat.id || job.state.worldId !== chat.worldId) return
+    return job
+  }
+
+  forgetChat(chat: ChatCursor) {
+    for (const [id, job] of this.jobs) if (job.state.chatId === chat.id) this.forget(id)
+  }
+
+  private forget(id: string) {
+    clearTimeout(this.timers.get(id))
+    this.timers.delete(id)
+    this.jobs.delete(id)
+  }
+
+  async close() {
+    for (const job of this.active.values()) job.stop()
+    await Promise.all(Array.from(this.active.values(), (job) => job.finished))
+    for (const id of this.jobs.keys()) this.forget(id)
+  }
+}

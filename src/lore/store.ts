@@ -1,0 +1,291 @@
+import { randomUUID } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
+import { z } from 'zod'
+import type { ChatCursor } from '../chats/store.ts'
+import type { HookBus } from '../hooks/bus.ts'
+import { Conflict, DomainError } from '../i18n/index.ts'
+import { promptRole } from '../prompt/preset.ts'
+import { transaction } from '../storage/database.ts'
+import { DEFAULT_WORLD_ID } from '../worlds/world.ts'
+import type { LoreVectorIndex } from './vectors.ts'
+
+const words = z
+  .array(z.string().trim().max(2048))
+  .max(100)
+  .transform((items) => items.filter(Boolean))
+const positions = [
+  'before',
+  'after',
+  'noteBefore',
+  'noteAfter',
+  'depth',
+  'exampleBefore',
+  'exampleAfter',
+  'outlet',
+] as const
+const logics = ['any', 'notAll', 'none', 'all'] as const
+const duration = z.number().int().min(0).max(10000).default(0)
+export const entrySchema = z.strictObject({
+  title: z.string().trim().max(120).default(''),
+  keys: words.default([]),
+  secondary: words.default([]),
+  content: z.string().trim().min(1).max(12000),
+  constant: z.boolean().default(false),
+  enabled: z.boolean().default(true),
+  personaId: z.string().min(1).max(128).optional(),
+  characterIds: z.array(z.string().min(1).max(128)).max(100).default([]),
+  priority: z.number().int().min(-1000000).max(1000000).default(100),
+  insertionOrder: z.number().int().min(-1000000).max(1000000).optional(),
+  caseSensitive: z.boolean().nullish(),
+  matchWholeWords: z.boolean().nullish(),
+  group: z.string().trim().max(1000).default(''),
+  groupWeight: z.number().min(0).max(1000000).default(100),
+  groupOverride: z.boolean().default(false),
+  useGroupScoring: z.boolean().nullish(),
+  ignoreBudget: z.boolean().default(false),
+  triggers: z.array(z.string().min(1).max(64)).max(32).default([]),
+  outletName: z.string().trim().max(128).default(''),
+  vectorized: z.boolean().default(false),
+  matchPersonaDescription: z.boolean().default(false),
+  matchCharacterDescription: z.boolean().default(false),
+  matchCharacterPersonality: z.boolean().default(false),
+  matchCharacterDepthPrompt: z.boolean().default(false),
+  matchScenario: z.boolean().default(false),
+  matchCreatorNotes: z.boolean().default(false),
+  position: z.enum(positions).default('before'),
+  depth: z.number().int().min(0).max(1000).default(4),
+  role: promptRole.default('system'),
+  logic: z.enum(logics).default('any'),
+  probability: z.number().min(0).max(100).default(100),
+  scanDepth: z.number().int().min(0).max(1000).optional(),
+  excludeRecursion: z.boolean().default(false),
+  preventRecursion: z.boolean().default(false),
+  delayUntilRecursion: z.number().int().nonnegative().default(0),
+  sticky: duration,
+  cooldown: duration,
+  delay: duration,
+})
+export type LoreEntry = z.infer<typeof entrySchema>
+export interface StoredEntry extends LoreEntry {
+  id: string
+  worldId: number
+  chatId: number | null
+  updatedAt: number
+}
+
+const bookSchema = z.object({
+  entries: z.union([z.array(z.unknown()), z.record(z.string(), z.unknown())]),
+  scan_depth: z.number().int().nonnegative().optional(),
+  recursive_scanning: z.boolean().optional(),
+})
+const foreignEntry = z.looseObject({
+  name: z.string().optional(),
+  comment: z.string().optional(),
+  key: words.optional(),
+  keys: words.optional(),
+  secondary_keys: words.optional(),
+  keysecondary: words.optional(),
+  content: z.string(),
+  constant: z.boolean().optional(),
+  enabled: z.boolean().optional(),
+  disable: z.boolean().optional(),
+  priority: z.number().optional(),
+  insertion_order: z.number().optional(),
+  order: z.number().optional(),
+  case_sensitive: z.boolean().optional(),
+  caseSensitive: z.boolean().nullable().optional(),
+  selective: z.boolean().optional(),
+  position: z.union([z.number(), z.string()]).optional(),
+  extensions: z.record(z.string(), z.unknown()).nullish(),
+})
+
+function restricted(data: Record<string, unknown> | null | undefined) {
+  if (!data) return false
+  if (data.personaId) return true
+  for (const filter of [
+    data.characterIds,
+    data.characterFilter,
+    data.character_filter,
+    data.characterFilterNames,
+    data.characterFilterTags,
+  ]) {
+    if (!filter) continue
+    if (Array.isArray(filter)) {
+      if (filter.length) return true
+    } else if (typeof filter !== 'object' || Object.values(filter).some((v) => Array.isArray(v) && v.length))
+      return true
+  }
+  return false
+}
+
+// Read standalone and embedded lorebooks. Accept declarative fields only and ignore scripts.
+export function readBook(raw: unknown) {
+  const result = bookSchema.safeParse(raw)
+  if (!result.success) return []
+  const { scan_depth, recursive_scanning } = result.data
+  const entries: LoreEntry[] = []
+  for (const item of Object.values(result.data.entries)) {
+    const parsed = foreignEntry.safeParse(item)
+    if (!parsed.success) continue
+    const data = parsed.data
+    const extra: Record<string, unknown> = { ...data, ...data.extensions }
+    // Skip entries with external character filters to avoid widening their visibility.
+    if (restricted(data) || restricted(data.extensions)) continue
+    const embedded = data.keys !== undefined || data.insertion_order !== undefined
+    const pos = extra.position ?? data.position ?? (embedded ? 'after_char' : 'before_char')
+    const position =
+      typeof pos === 'number' ? positions[pos] : pos === 'before_char' ? 'before' : pos === 'after_char' ? 'after' : pos
+    if (pos != null && !position) continue
+    const role = typeof extra.role === 'number' ? ['system', 'user', 'assistant'][extra.role] : extra.role
+    const delay = extra.delay_until_recursion ?? extra.delayUntilRecursion
+    const depth = extra.scan_depth ?? extra.scanDepth ?? scan_depth
+    const entry = entrySchema.safeParse({
+      position,
+      role: role ?? undefined,
+      depth: extra.depth ?? undefined,
+      logic: typeof extra.selectiveLogic === 'number' ? logics[extra.selectiveLogic] : undefined,
+      probability: extra.useProbability === false ? 100 : (extra.probability ?? undefined),
+      scanDepth: typeof depth === 'number' ? Math.min(1000, depth) : undefined,
+      excludeRecursion: recursive_scanning === false || (extra.exclude_recursion ?? extra.excludeRecursion ?? false),
+      preventRecursion: recursive_scanning === false || (extra.prevent_recursion ?? extra.preventRecursion ?? false),
+      delayUntilRecursion: typeof delay === 'boolean' ? Number(delay) : (delay ?? undefined),
+      sticky: extra.sticky ?? undefined,
+      cooldown: extra.cooldown ?? undefined,
+      delay: extra.delay ?? undefined,
+      title: data.name || data.comment,
+      keys: data.keys ?? data.key,
+      content: data.content,
+      secondary: (data.selective ?? !embedded) ? (data.secondary_keys ?? data.keysecondary) : [],
+      constant: data.constant,
+      enabled: data.enabled ?? !data.disable,
+      priority: data.priority ?? data.insertion_order ?? data.order,
+      insertionOrder: data.insertion_order ?? data.order,
+      caseSensitive: extra.case_sensitive ?? data.case_sensitive ?? extra.caseSensitive,
+      matchWholeWords: extra.match_whole_words ?? extra.matchWholeWords,
+      group: extra.group ?? undefined,
+      groupOverride: extra.group_override ?? extra.groupOverride ?? undefined,
+      groupWeight: extra.group_weight ?? extra.groupWeight ?? undefined,
+      useGroupScoring: extra.use_group_scoring ?? extra.useGroupScoring,
+      ignoreBudget: extra.ignore_budget ?? extra.ignoreBudget ?? undefined,
+      triggers: extra.triggers ?? undefined,
+      outletName: extra.outlet_name ?? extra.outletName ?? undefined,
+      vectorized: extra.vectorized ?? undefined,
+      matchPersonaDescription: extra.match_persona_description ?? extra.matchPersonaDescription,
+      matchCharacterDescription: extra.match_character_description ?? extra.matchCharacterDescription,
+      matchCharacterPersonality: extra.match_character_personality ?? extra.matchCharacterPersonality,
+      matchCharacterDepthPrompt: extra.match_character_depth_prompt ?? extra.matchCharacterDepthPrompt,
+      matchScenario: extra.match_scenario ?? extra.matchScenario,
+      matchCreatorNotes: extra.match_creator_notes ?? extra.matchCreatorNotes,
+    })
+    if (entry.success) entries.push(entry.data)
+  }
+  return entries
+}
+
+export { matchLore } from './activation.ts'
+
+// Stores sharing a connection must invalidate the same cache on write.
+const lastRead = new WeakMap<
+  DatabaseSync,
+  { worldId: number; chatId?: number; version: number; entries: StoredEntry[] }
+>()
+
+export class LoreStore {
+  vectors?: LoreVectorIndex
+  private db: DatabaseSync
+  private readonly hooks?: HookBus
+
+  constructor(db: DatabaseSync, hooks?: HookBus) {
+    this.db = db
+    this.hooks = hooks
+  }
+
+  list(worldId: number, chat?: ChatCursor): StoredEntry[] {
+    // Sort a copy for the editor to preserve the scan order of entries with equal priority.
+    return structuredClone(this.forPrompt(worldId, chat)).sort((a, b) => b.updatedAt - a.updatedAt)
+  }
+
+  private read(worldId: number, chat?: ChatCursor): StoredEntry[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM lore WHERE world_id=? AND (chat_id IS NULL OR chat_id=?)
+      ORDER BY rowid`)
+      .all(worldId, chat?.id ?? null)
+    return rows.map((row) => ({
+      id: String(row.id),
+      worldId,
+      chatId: row.chat_id === null ? null : Number(row.chat_id),
+      updatedAt: Number(row.updated_at),
+      ...entrySchema.parse(JSON.parse(String(row.definition))),
+    }))
+  }
+
+  // Cache the last chat's validated entries. SQLite changes data_version when another connection commits.
+  // Uncommitted rows must never enter the cache.
+  forPrompt(worldId: number, chat?: ChatCursor) {
+    if (chat && chat.worldId !== worldId) throw new DomainError('CHAT_WORLD_MISMATCH')
+    if (this.db.isTransaction) return this.read(worldId, chat)
+    const version = Number(this.db.prepare('PRAGMA data_version').get()?.data_version)
+    const cache = lastRead.get(this.db)
+    if (cache && cache.worldId === worldId && cache.chatId === chat?.id && cache.version === version)
+      return cache.entries
+    const entries = this.read(worldId, chat)
+    for (const entry of entries) {
+      for (const value of Object.values(entry)) if (Array.isArray(value)) Object.freeze(value)
+      Object.freeze(entry)
+    }
+    Object.freeze(entries)
+    lastRead.set(this.db, { worldId, chatId: chat?.id, version, entries })
+    return entries
+  }
+
+  // Limit character references to the current world. In the default tavern, entries belong to a single chat.
+  private encode(worldId: number, raw: z.input<typeof entrySchema>) {
+    const entry = entrySchema.parse(raw)
+    const ids = entry.personaId ? [...entry.characterIds, entry.personaId] : entry.characterIds
+    for (const id of ids) {
+      const member =
+        worldId === DEFAULT_WORLD_ID
+          ? this.db.prepare('SELECT 1 FROM characters WHERE id=?').get(id)
+          : this.db.prepare('SELECT 1 FROM world_characters WHERE world_id=? AND character_id=?').get(worldId, id)
+      if (!member) throw new DomainError('CHARACTER_WORLD_MISMATCH')
+    }
+    return JSON.stringify(entry)
+  }
+
+  add(worldId: number, entries: z.input<typeof entrySchema>[], chat?: ChatCursor) {
+    if (chat && chat.worldId !== worldId) throw new DomainError('CHAT_WORLD_MISMATCH')
+    if (!chat && worldId === DEFAULT_WORLD_ID) throw new DomainError('CHAT_LORE_REQUIRED')
+    if (!entries.length) throw new DomainError('EMPTY_LOREBOOK')
+    const rows = entries.map((entry) => this.encode(worldId, entry))
+    return transaction(this.db, () => {
+      const insert = this.db.prepare('INSERT INTO lore VALUES(?,?,?,?,?)')
+      const chatId = chat?.id ?? null
+      const entryId = rows.length === 1 ? randomUUID() : null
+      for (const row of rows) insert.run(entryId ?? randomUUID(), worldId, chatId, row, Date.now())
+      lastRead.delete(this.db)
+      // One notification per batch keeps large imports independent of the number of observers.
+      this.hooks?.emit('lore.changed', { worldId, chatId, change: 'created', entryId, count: rows.length })
+      return rows.length
+    })
+  }
+
+  change(worldId: number, id: string, expected: number, next?: LoreEntry) {
+    const result = next
+      ? this.db
+          .prepare(
+            'UPDATE lore SET definition=?, updated_at=max(updated_at+1,?) WHERE world_id=? AND id=? AND updated_at=? RETURNING chat_id',
+          )
+          .get(this.encode(worldId, next), Date.now(), worldId, id, expected)
+      : this.db
+          .prepare('DELETE FROM lore WHERE world_id=? AND id=? AND updated_at=? RETURNING chat_id')
+          .get(worldId, id, expected)
+    lastRead.delete(this.db)
+    if (!result) throw new Conflict('LORE_ENTRY_CONFLICT')
+    this.hooks?.emit('lore.changed', {
+      worldId,
+      chatId: result.chat_id === null ? null : Number(result.chat_id),
+      entryId: id,
+      change: next ? 'updated' : 'deleted',
+    })
+  }
+}

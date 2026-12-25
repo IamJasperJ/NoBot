@@ -1,0 +1,77 @@
+import type { Hono } from 'hono'
+import { z } from 'zod'
+import { DomainError } from '../i18n/index.ts'
+import { parseCommand } from '../play/commands.ts'
+import { checkpointName, lineText, manualLine, summaryText } from '../play/schema.ts'
+import { cursor, id, input, key, rev, type Services, uuid } from './input.ts'
+
+export function playRoutes(app: Hono, services: Services) {
+  const { store, jobs } = services
+  const { play } = store
+  const root = '/api/worlds/:world/chats/:chat'
+  app.get(`${root}/greetings`, (c) =>
+    c.json(store.greetings(cursor(c, services), key.optional().parse(c.req.query('target')))),
+  )
+  app.post(`${root}/greetings`, async (c) => {
+    const data = await input(c, z.strictObject({ revision: rev, index: rev, target: key.optional() }))
+    return c.json(store.chooseGreeting(cursor(c, services, data.revision), data.index, data.target))
+  })
+  const moves = `${root}/checkpoints`
+  app.get(`${root}/summary`, (c) => c.json(play.summary(cursor(c, services))))
+  app.put(`${root}/summary`, async (c) => {
+    const data = await input(c, z.strictObject({ revision: rev, text: summaryText }))
+    return c.json(play.saveSummary(cursor(c, services, data.revision), data.text))
+  })
+  const checkpoint = z.strictObject({ revision: rev, name: checkpointName, messageId: id.optional() })
+  app.get(moves, (c) => c.json(play.checkpoints(cursor(c, services))))
+  app.post(moves, async (c) => {
+    const data = await input(c, checkpoint)
+    return c.json(play.mark(cursor(c, services, data.revision), data.name, data.messageId), 201)
+  })
+  app.put(`${moves}/:id`, async (c) => {
+    const data = await input(c, checkpoint)
+    return c.json(play.mark(cursor(c, services, data.revision), data.name, data.messageId, uuid(c)))
+  })
+  app.post(`${moves}/:id/open`, async (c) => {
+    const { revision } = await input(c, z.strictObject({ revision: rev }))
+    return c.json(play.open(cursor(c, services, revision), uuid(c)))
+  })
+  app.delete(`${moves}/:id`, async (c) => {
+    const { revision } = await input(c, z.strictObject({ revision: rev }))
+    return c.json(play.forget(cursor(c, services, revision), uuid(c)))
+  })
+  app.post(`${root}/messages`, async (c) => {
+    const { revision, line } = await input(c, z.strictObject({ revision: rev, line: manualLine }))
+    return c.json(play.append(cursor(c, services, revision), line), 201)
+  })
+  app.post(`${root}/commands`, async (c) => {
+    const data = await input(
+      c,
+      z.union([
+        z.strictObject({ revision: rev, command: lineText }),
+        z.strictObject({
+          revision: rev,
+          quickReply: z.string().min(1).max(64),
+          input: z.string().max(40000).optional(),
+        }),
+      ]),
+    )
+    const chat = cursor(c, services, data.revision)
+    const template =
+      'command' in data
+        ? data.command
+        : store.options(chat).quickReplies.find((item) => item.label === data.quickReply)?.text
+    if (!template) throw new DomainError('QUICK_REPLY_NOT_FOUND')
+    const action = parseCommand(store, chat, template, 'input' in data ? data.input : undefined)
+    switch (action.type) {
+      case 'line':
+        return c.json(play.append(chat, action.line), 201)
+      case 'checkpoint':
+        return c.json(play.mark(chat, action.name), 201)
+      case 'visibility':
+        return c.json({ cursor: play.visibility(chat, action.id, action.excluded) })
+      case 'run':
+        return c.json(jobs.start(chat, action.operation).state, 202)
+    }
+  })
+}

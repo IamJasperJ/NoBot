@@ -1,0 +1,58 @@
+import type { Hono } from 'hono'
+import { z } from 'zod'
+import { importPreset } from '../prompt/import.ts'
+import { presetSchema } from '../prompt/preset.ts'
+import { defaultModel } from '../providers/models.ts'
+import { ChatSession } from '../runtime/session.ts'
+import { cursor, id, input, operation, rev, type Services, uuid, worldId } from './input.ts'
+
+export function promptRoutes(app: Hono, services: Services) {
+  const { store, jobs } = services
+  const presets = store.prompts
+  const path = '/api/prompt-presets'
+  app.get(path, (c) => c.json(presets.list()))
+  app.get(`${path}/:id`, (c) => c.json(presets.get(c.req.param('id'))))
+  app.post(path, async (c) => c.json(presets.create(await input(c, presetSchema)), 201))
+  app.post(`${path}/import`, async (c) => {
+    const body = await input(
+      c,
+      z.strictObject({
+        source: z.unknown(),
+        name: z.string().max(120).optional(),
+        orderId: z.string().optional(),
+        includeGeneration: z.boolean().optional(),
+      }),
+    )
+    const { preset, unsupported } = importPreset(body.source, body.name, body.orderId, body.includeGeneration)
+    return c.json({ ...presets.create(preset), unsupported }, 201)
+  })
+  app.put(`${path}/:id`, async (c) => {
+    const { revision, preset } = await input(c, z.strictObject({ revision: id, preset: presetSchema }))
+    return c.json(presets.update(uuid(c), revision, preset))
+  })
+  app.delete(`${path}/:id`, async (c) => {
+    const { revision } = await input(c, z.strictObject({ revision: id }))
+    presets.remove(uuid(c), revision)
+    return c.json({ ok: true })
+  })
+  app.put('/api/worlds/:world/prompt-preset', async (c) => {
+    const data = await input(c, z.strictObject({ preset: z.string().min(1).max(64).nullable(), updatedAt: id }))
+    return c.json(presets.setWorldPreset(worldId(c), data.preset, data.updatedAt))
+  })
+  const base = '/api/worlds/:world/chats/:chat'
+  app.post(`${base}/prompt-preview`, async (c) => {
+    const body = await input(c, z.strictObject({ revision: rev, operation }))
+    const chat = cursor(c, services, body.revision)
+    const preferences = store.preferences.read()
+    const model = store.options(chat).model || preferences.model || defaultModel()
+    const session = new ChatSession(store, chat, preferences.historyLimit, 'visible')
+    c.header('Cache-Control', 'no-store')
+    return c.json(await session.previewAsync(model, body.operation, c.req.raw.signal))
+  })
+  app.get(`${base}/runs/:id/prompts`, (c) => {
+    const job = jobs.find(cursor(c, services), uuid(c))
+    if (!job) return c.json({ error: services.t('任务已结束。') }, 404)
+    c.header('Cache-Control', 'no-store')
+    return c.json(job.reports)
+  })
+}

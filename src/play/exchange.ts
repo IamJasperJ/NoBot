@@ -1,10 +1,13 @@
 import { setImmediate as yieldToServer } from 'node:timers/promises'
 import { z } from 'zod'
+import { messageImages } from '../../shared/images.ts'
 import { localReply } from '../chats/message.ts'
 import type { MessageWriter } from '../chats/message-writer.ts'
 import type { ChatParticipant } from '../chats/participant.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
 import { DomainError } from '../i18n/index.ts'
+import { expandTemplate, hasMacros } from '../macros/engine.ts'
+import { participantNames } from '../macros/names.ts'
 import { worldRules } from '../worlds/world.ts'
 
 const timestamp = z.number().int().nonnegative().max(8640000000000000)
@@ -15,6 +18,8 @@ const messageSchema = z.object({
   is_user: z.boolean().optional(),
   is_system: z.boolean().optional(),
   content: z.string().max(80000).optional(),
+  nobot_images: messageImages.optional(),
+  nobot_rendered: z.string().max(80000).optional(),
   mes: z.string().max(80000).optional(),
   timestamp: timestamp.optional(),
   send_date: sent,
@@ -23,17 +28,23 @@ const swipeSchema = messageSchema.extend({
   swipe_id: z.number().int().nonnegative().nullish(),
   swipes: z.array(z.string().max(80000)).max(50000).nullish(),
   swipe_info: z
-    .array(z.object({ send_date: sent }).nullable())
+    .array(messageSchema.pick({ send_date: true, nobot_rendered: true }).nullable())
     .max(50000)
     .nullish(),
 })
-type Swipe = { text: string; timestamp: number }
-export interface ImportedMessage {
+type Swipe = { text: string; timestamp: number; original?: string }
+export interface ImportedMessage extends Swipe {
+  images?: string[]
   name?: string
   role: 'user' | 'assistant'
-  text: string
-  timestamp: number
   swipes?: { selected: number; items: Swipe[] }
+}
+
+// Restore frozen text without re-evaluating macros against a different persona, clock or variable state.
+function dialogue(source: string, timestamp: number, rendered?: string, images = false): Swipe {
+  const text = rendered ?? source
+  if (!images && (!source.trim() || !text.trim())) throw new DomainError('INCOMPLETE_CHAT_MESSAGE')
+  return rendered === undefined ? { text, timestamp } : { text, timestamp, original: source }
 }
 
 function sentAt(value: string | number | null | undefined, fallback: number) {
@@ -76,13 +87,16 @@ export function readChatFile(source: string, swipes = true) {
       continue
     }
     if (item.is_system) continue
-    if (!content?.trim() || (!item.role && item.is_user === undefined)) throw new DomainError('INCOMPLETE_CHAT_MESSAGE')
+    const role = item.role ?? (item.is_user ? 'user' : 'assistant')
+    if (item.nobot_images && role !== 'user') throw new DomainError('INVALID_CHAT_FORMAT')
+    if (content === undefined || (!item.role && item.is_user === undefined))
+      throw new DomainError('INCOMPLETE_CHAT_MESSAGE')
     const time = item.timestamp ?? sentAt(item.send_date, Date.now())
     const message: ImportedMessage = {
       name: item.name || undefined,
-      role: item.role ?? (item.is_user ? 'user' : 'assistant'),
-      text: content,
-      timestamp: time,
+      role,
+      ...(item.nobot_images && { images: item.nobot_images }),
+      ...dialogue(content, time, item.nobot_rendered, !!item.nobot_images),
     }
     if (message.role === 'assistant' && item.swipes && item.swipes.length > 1) {
       // The active message may have been edited since the swipe array was last synchronized.
@@ -93,8 +107,11 @@ export function readChatFile(source: string, swipes = true) {
       for (const [i, text] of item.swipes.entries()) {
         if (i === chosen) {
           selected = choices.length
-          choices.push({ text: content, timestamp: time })
-        } else if (text.trim()) choices.push({ text, timestamp: sentAt(item.swipe_info?.[i]?.send_date, time) })
+          choices.push(dialogue(content, time, item.nobot_rendered))
+        } else if (text.trim()) {
+          const info = item.swipe_info?.[i]
+          choices.push(dialogue(text, sentAt(info?.send_date, time), info?.nobot_rendered))
+        }
       }
       if (choices.length > 1) message.swipes = { selected, items: choices }
     }
@@ -118,18 +135,58 @@ export function importMessages(
     const key = `${member.controller}/${member.data.name}`
     people.set(key, people.has(key) ? null : member)
   }
+  const actors = members
+    .filter((m) => m.controller === 'ai')
+    .map(({ id, muted, data }) => ({ id, muted, name: data.name, char: data.v3?.nickname || data.name }))
+  const user =
+    members.find((m) => m.controller === 'human')?.data.name ??
+    history.find((m) => m.role === 'user' && m.name)?.name ??
+    'User'
+  const defaultChar = actors[0]?.char ?? history.find((m) => m.role === 'assistant' && m.name)?.name ?? 'NoBot'
+  const seed = `${chat.worldId}/${chat.id}`
+  // Bound expansion to the JSONL input budget so small templates cannot exhaust storage during a bulk import.
+  let remainingExpansion = 10_000_000
+  // Imported lines and swipes use only public names and their own timestamps. No private fields, variables or plugins.
+  function freeze(line: Swipe, item: ImportedMessage, speaker?: ChatParticipant) {
+    if (line.original !== undefined || !hasMacros(line.text)) return line
+    const char = item.role === 'assistant' ? speaker?.data.v3?.nickname || item.name || defaultChar : defaultChar
+    const vars = participantNames(user, char, actors, item.role === 'assistant' ? speaker?.id : actors[0]?.id)
+    const text = expandTemplate(line.text, vars, undefined, undefined, {
+      seed,
+      now: line.timestamp,
+      randomSeed: String(line.timestamp),
+    })
+    remainingExpansion -= Math.max(0, text.length - line.text.length)
+    if (text.length > 80000 || remainingExpansion < 0) throw new DomainError('PROMPT_EXPANSION_TOO_LARGE')
+    return dialogue(line.text, line.timestamp, text, !!item.images)
+  }
   let leaf: number | null = null
   for (const item of history) {
     const key = `${item.role === 'user' ? 'human' : 'ai'}/${item.name}`
     const speaker = item.name ? (people.get(key) ?? undefined) : undefined
     const author = { speaker, name: item.name, imported: true }
     if (item.role === 'user') {
-      leaf = writer.save(chat, leaf, { ...author, role: 'user', text: item.text, time: item.timestamp })
+      const line = freeze(item, item, speaker)
+      leaf = writer.save(chat, leaf, {
+        ...author,
+        role: 'user',
+        text: line.text,
+        original: line.original,
+        time: item.timestamp,
+        images: item.images,
+      })
       continue
     }
     const parent: number | null = leaf
-    const append = (line: Swipe): number =>
-      writer.save(chat, parent, { ...author, role: 'assistant', steps: [localReply(line.text, line.timestamp)] })
+    const append = (choice: Swipe): number => {
+      const line = freeze(choice, item, speaker)
+      return writer.save(chat, parent, {
+        ...author,
+        role: 'assistant',
+        original: line.original,
+        steps: [localReply(line.text, line.timestamp)],
+      })
+    }
     if (!item.swipes) {
       leaf = append(item)
       continue
@@ -183,10 +240,12 @@ export function exportHistory(store: ChatStore, chat: ChatCursor, format: 'jsonl
         const name = value.name || (value.user ? user : actor)
         page +=
           format === 'text'
-            ? `${name}\n${value.text}\n\n`
+            ? `${name}\n${[value.text, ...(value.images ?? [])].filter(Boolean).join('\n')}\n\n`
             : `${JSON.stringify({
                 name,
                 mes: value.text,
+                nobot_rendered: value.rendered,
+                nobot_images: value.images,
                 is_user: value.user,
                 is_system: false,
                 send_date: new Date(value.timestamp).toISOString(),

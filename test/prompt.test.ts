@@ -159,7 +159,7 @@ test('Tavern previews expand macros, examples, and card overrides without writin
   assert.match(first, /玩家甲 在找 角色甲/)
   assert.match(first, /\[Example Chat\]\n玩家甲: 来得及吗？\n角色甲: 还赶得上。\n\*她放下课本。/)
   assert.match(view.messages.at(-1)!.content, /teacher hesitates.*你好/s)
-  assert.match(view.messages.at(-1)!.content, /你好 \{\{char\}\}.*Show nervous gestures/s)
+  assert.match(view.messages.at(-1)!.content, /你好 角色甲.*Show nervous gestures/s)
   assert.ok(view.placements.some((p) => p.id === 'jailbreak' && p.requested === 'system' && p.role === 'user'))
   assert.equal(store.timeline.page(chat).length, 0)
   const locked = record.preset

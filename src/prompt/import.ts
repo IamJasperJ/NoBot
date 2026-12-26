@@ -15,34 +15,39 @@ const stPrompt = z.object({
   injection_trigger: z.array(z.string()).nullish(),
   forbid_overrides: z.boolean().optional(),
   marker: z.boolean().optional(),
+  enabled: z.boolean().optional(),
 })
-const stPreset = z
-  .object({
-    name: z.string().optional(),
-    prompts: z.array(stPrompt).max(128).optional(),
-    prompt_order: z
-      .array(
-        z.object({
-          character_id: z.union([z.number(), z.string()]).optional(),
-          order: z.array(z.object({ identifier: z.string(), enabled: z.boolean().default(true) })).max(128),
-        }),
-      )
-      .max(300)
-      .optional(),
-    group_nudge_prompt: z.string().optional(),
-    continue_nudge_prompt: z.string().optional(),
-    impersonation_prompt: z.string().optional(),
-    send_if_empty: z.string().optional(),
-    new_chat_prompt: z.string().optional(),
-    new_group_chat_prompt: z.string().optional(),
-    new_example_chat_prompt: z.string().optional(),
-    personality_format: z.string().optional(),
-    scenario_format: z.string().optional(),
-    wi_format: z.string().optional(),
-    names_behavior: z.number().int().optional(),
-    world_info_settings: z.record(z.string(), z.unknown()).optional(),
-  })
-  .refine((data) => data.prompts !== undefined || data.world_info_settings !== undefined)
+const stPreset = z.object({
+  name: z.string().optional(),
+  main_prompt: z.string().optional(),
+  nsfw_prompt: z.string().optional(),
+  jailbreak_prompt: z.string().optional(),
+  names_in_completion: z.boolean().optional(),
+  assistant_prefill: z.string().optional(),
+  prompts: z.array(stPrompt).max(128).optional(),
+  prompt_order: z
+    .array(
+      z.object({
+        character_id: z.union([z.number(), z.string()]).optional(),
+        order: z.array(z.object({ identifier: z.string(), enabled: z.boolean().default(true) })).max(128),
+      }),
+    )
+    .max(300)
+    .optional(),
+  group_nudge_prompt: z.string().optional(),
+  continue_nudge_prompt: z.string().optional(),
+  impersonation_prompt: z.string().optional(),
+  send_if_empty: z.string().optional(),
+  new_chat_prompt: z.string().optional(),
+  new_group_chat_prompt: z.string().optional(),
+  new_example_chat_prompt: z.string().optional(),
+  personality_format: z.string().optional(),
+  scenario_format: z.string().optional(),
+  wi_format: z.string().optional(),
+  names_behavior: z.number().int().optional(),
+  world_info_settings: z.record(z.string(), z.unknown()).optional(),
+})
+
 const triggers = new Map<string, Trigger>([
   ['normal', 'ask'],
   ['swipe', 'retry'],
@@ -54,9 +59,16 @@ const triggers = new Map<string, Trigger>([
 // Sampling is opt-in. Ignore endpoints, credentials, tools and scripts even when it is enabled.
 export function importPreset(source: unknown, name?: string, orderId?: string, includeGeneration = false) {
   const data = stPreset.parse(source)
+  // Legacy presets store three prompts at the top level. Mixed presets use the same import path.
+  const flat = { main: data.main_prompt, nsfw: data.nsfw_prompt, jailbreak: data.jailbreak_prompt }
+  if (data.prompts === undefined && !data.world_info_settings && !Object.values(flat).some((v) => v !== undefined))
+    throw new DomainError('PRESET_UNRECOGNIZED')
   const base = builtins.get('tavern')!
   const definitions = new Map(base.prompts.map((p) => [p.identifier, p]))
   for (const p of builtins.get('world')!.prompts) if (!definitions.has(p.identifier)) definitions.set(p.identifier, p)
+  for (const [id, content] of Object.entries(flat)) {
+    if (content !== undefined) definitions.set(id, { ...definitions.get(id)!, content })
+  }
   const unsupported = new Set<string>()
   const skipped = new Set<string>()
   for (const p of data.prompts ?? []) {
@@ -94,7 +106,9 @@ export function importPreset(source: unknown, name?: string, orderId?: string, i
   for (const [id, content] of Object.entries(utilities)) {
     if (content !== undefined) definitions.set(id, { ...definitions.get(id)!, content })
   }
-  if (data.names_behavior === 1) unsupported.add('names_behavior:completion')
+  if (data.assistant_prefill) unsupported.add('assistant_prefill')
+  if (data.names_behavior === 1 || (data.names_behavior === undefined && data.names_in_completion))
+    unsupported.add('names_behavior:completion')
   const selected =
     orderId === undefined
       ? (data.prompt_order?.find((o) => String(o.character_id) === '100001') ?? data.prompt_order?.[0])
@@ -104,6 +118,13 @@ export function importPreset(source: unknown, name?: string, orderId?: string, i
     if (!definitions.has(s.identifier)) unsupported.add(s.identifier)
     return definitions.has(s.identifier) && !skipped.has(s.identifier)
   })
+  // A preset without prompt_order still needs its custom blocks, in their original relative order.
+  if (!selected) {
+    const defaults = new Set(base.order.map((p) => p.identifier))
+    const custom = (data.prompts ?? []).filter((p) => !defaults.has(p.identifier) && !skipped.has(p.identifier))
+    const history = order.findIndex((p) => p.identifier === 'chatHistory')
+    order.splice(history, 0, ...custom.map((p) => ({ identifier: p.identifier, enabled: p.enabled ?? true })))
+  }
   // Insert NoBot blocks without reordering imported prompts. World blocks stay empty in the default tavern.
   function insert(ids: string[], before: string) {
     const i = order.findIndex((s) => s.identifier === before)

@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
 import { contentText, fauxProvider, fauxToolCall, fauxAssistantMessage as say } from '@earendil-works/pi-ai'
+import { shouldWriteOnly } from '../shared/group.ts'
 import { greetingsFor } from '../src/chats/greetings.ts'
+import { planSpeakers } from '../src/chats/group.ts'
 import { ChatStore } from '../src/chats/store.ts'
 import { models } from '../src/providers/models.ts'
 import { ChatSession } from '../src/runtime/session.ts'
@@ -170,4 +172,60 @@ test('World greetings use public profiles and world overrides without exposing p
   const chat = store.start(world.id, { ...roster, actors: [al.id] })
   assert.equal(store.history(chat)[0]?.content, '渔民 小白 医生')
   assert.throws(() => store.chooseGreeting(chat, 1), { code: 'BRANCHING_DISABLED' })
+})
+
+test('Explicit mentions respect input order, full names, one-turn unmuting and manual follow-up selection', async (t) => {
+  const { store, fake } = setup(t)
+  const actors = ['Alice', 'Alice Chen', '小白'].map((name) => store.characters.create({ name }).id)
+  const chat = store.start(1, { actors, muted: actors.slice(1) }, { mode: 'manual' }, null)
+  const session = new ChatSession(store, chat)
+  const members = session.participants
+  const [alice, chen, bai] = members.map((member) => member.id)
+  const text = '@小白，@Alice Chen @小白'
+  assert.equal(shouldWriteOnly('manual', members, text), false)
+  assert.equal(shouldWriteOnly('manual', members, 'alice@example.com'), true)
+  assert.equal(shouldWriteOnly('manual', members, ''), false)
+  const images = [`/api/images/${'a'.repeat(64)}`]
+  assert.equal(shouldWriteOnly('manual', members, '', images), true)
+  assert.equal(shouldWriteOnly('manual', members, text, images), false)
+  assert.equal(shouldWriteOnly('all', members.slice(1), '', images), true)
+  assert.equal(shouldWriteOnly('all', members.slice(1), '你好'), true)
+  assert.equal(shouldWriteOnly('all', [], '你好'), false)
+  assert.deepEqual(session.preview(model, { type: 'ask', text }).speakers, [bai, chen])
+  assert.deepEqual(session.preview(model, { type: 'ask', text, target: alice }).speakers, [alice])
+  fake.setResponses([say('first'), say('second'), say('third')])
+  await session.ask(model, text)
+  assert.deepEqual(session.preview(model, { type: 'follow' }).speakers, [alice])
+  await session.follow(model)
+  assert.deepEqual(
+    session
+      .history()
+      .slice(1)
+      .map((line) => line.speakerId),
+    [bai, chen, alice],
+  )
+})
+
+test('Natural order resolves whole words before spontaneous replies and favors willing members when rolls miss', (t) => {
+  const { store } = setup(t)
+  const actors = ['Alice', 'Bob Brown', 'Carol'].map((name) => store.characters.create({ name, talkativeness: 0 }).id)
+  const chat = store.start(1, { actors, muted: [] }, { mode: 'natural' })
+  const members = store.participants.list(chat)
+  const [alice, bob, carol] = members
+  const speakers = (text: string, allowSelfReplies = false) =>
+    planSpeakers(members, 'natural', alice!.id, undefined, text, {
+      last: 'Alice and Bob',
+      allowSelfReplies,
+      random: () => 0.95,
+    }).map((pair) => pair.assistant?.data.name)
+  assert.deepEqual(speakers('BROWN, Alice, Bob, Caroline'), ['Bob Brown', 'Alice'])
+  assert.deepEqual(speakers(''), ['Bob Brown'])
+  assert.deepEqual(speakers('', true), ['Alice', 'Bob Brown'])
+  bob!.data.talkativeness = 0.1
+  assert.deepEqual(speakers('hello'), ['Bob Brown'])
+  for (const member of members) member.data.talkativeness = 1
+  assert.deepEqual(speakers('hello'), ['Carol', 'Bob Brown', 'Alice'])
+  const spoken = new Set([alice!.id, bob!.id, carol!.id])
+  const next = planSpeakers(members, 'pooled', carol!.id, undefined, '', { spoken, random: () => 0.99 })
+  assert.equal(next[0]?.assistant?.id, bob!.id)
 })

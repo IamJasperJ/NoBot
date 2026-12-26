@@ -4,12 +4,14 @@ import { DomainError } from '../i18n/index.ts'
 
 type Failure =
   | { event: 'hook.failed'; hook: string }
+  | { event: 'plugin.failed'; pluginId: string; stage: 'activate' | 'discover' | 'action' }
   | { event: 'server.start_failed' | 'server.shutdown_failed' | 'server.error' | 'oauth.login_failed' }
   | { event: 'http.request_failed'; method: string; route: string; status: number }
-  | { event: 'generation.failed'; runId: string; operation: Operation['type'] }
+  | { event: 'generation.failed'; runId: string; operation: Operation['type']; providerStatus?: number }
 
 const messages = {
   'hook.failed': 'A NoBot hook failed.',
+  'plugin.failed': 'A NoBot plugin failed.',
   'server.start_failed': 'NoBot failed to start.',
   'server.shutdown_failed': 'NoBot failed to shut down cleanly.',
   'server.error': 'The HTTP server encountered an error.',

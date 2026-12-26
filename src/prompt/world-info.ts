@@ -2,6 +2,7 @@ import { contentText, type Message } from '@earendil-works/pi-ai'
 import { z } from 'zod'
 import { type Activated, activateLore, insertionOrder } from '../lore/activation.ts'
 import type { LoreEntry } from '../lore/store.ts'
+import type { SpeakerVariables } from '../variables/runtime.ts'
 import type { Block } from './blocks.ts'
 import type { Round } from './context.ts'
 import { type Customization, selectLore } from './customize.ts'
@@ -17,13 +18,19 @@ const depthPrompt = z.object({
   role: promptRole.default('system'),
 })
 
-function macroHistory(messages: Message[], text?: string) {
-  const history = messages.filter(isDialogue).map((m) => ({ role: m.role, text: contentText(m.content) }))
-  if (text !== undefined) history.push({ role: 'user', text })
+export function macroHistory(messages: Message[], now: number, text?: string) {
+  const history = messages
+    .filter(isDialogue)
+    .map((m) => ({ role: m.role, text: contentText(m.content), timestamp: m.timestamp }))
+  if (text !== undefined) history.push({ role: 'user', text, timestamp: now })
   return history
 }
 
 interface Context {
+  now: number
+  locale?: 'zh' | 'en'
+  randomSeed?: string
+  fields: Record<string, string>
   previous: Message[]
   scanMessages?: Message[]
   text?: string
@@ -32,13 +39,28 @@ interface Context {
   scanNote: boolean
   meter?: TokenMeter
   hooks?: Customization
+  variables?: SpeakerVariables
 }
 
 // Resolve outlets separately for each speaker. Their contents belong only in the current prompt.
 export function prepareWorldInfo(
   round: Round,
   index: number,
-  { previous, scanMessages, text, maxContext, trigger, scanNote, meter, hooks }: Context,
+  {
+    previous,
+    scanMessages,
+    text,
+    maxContext,
+    trigger,
+    scanNote,
+    meter,
+    hooks,
+    variables,
+    now,
+    locale,
+    randomSeed,
+    fields,
+  }: Context,
 ) {
   const { preset } = round.selected
   const person = round.participants[index]!
@@ -56,10 +78,15 @@ export function prepareWorldInfo(
     },
   }
   const macroOptions = {
+    now,
+    locale,
+    randomSeed,
+    fields,
     seed: hooks ? `${hooks.context.worldId}/${hooks.context.chatId ?? 0}` : '',
     resolve: hooks?.flow.macros(hooks.context),
+    variables,
     get history() {
-      recentText ??= macroHistory(previous, text)
+      recentText ??= macroHistory(previous, now, text)
       return recentText
     },
   }

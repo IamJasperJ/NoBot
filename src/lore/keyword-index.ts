@@ -16,6 +16,7 @@ export class LoreIndex {
       // Group members can compete again and delayed entries may become eligible later.
       // Regexes, macros, and matches across messages also require a full scan.
       if (
+        e.useRegex ||
         e.group ||
         e.delayUntilRecursion ||
         keys.some((k) => k.startsWith('/') || k.includes('{{') || k.includes('<') || k.includes('\x01'))

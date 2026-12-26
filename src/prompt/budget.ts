@@ -1,4 +1,5 @@
 import type { Api, Message, Model } from '@earendil-works/pi-ai'
+import { imageRefs } from '../chats/images.ts'
 import { isDialogue } from './history.ts'
 import type { TokenMeter } from './token-counter.ts'
 
@@ -19,7 +20,7 @@ export function textCost(text: string, meter?: TokenMeter) {
 export function messageCost(message: Message, meter?: TokenMeter) {
   if (meter && message.role !== 'system' && !isDialogue(message)) meter = undefined
   const content = message.content
-  let count = 8
+  let count = 8 + 1600 * (imageRefs(message)?.length ?? 0)
   if (typeof content === 'string') count += textCost(content, meter)
   else
     for (const block of content) {

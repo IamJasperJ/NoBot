@@ -261,6 +261,39 @@ test('Automatic conversations commit one speaker at a time and respect cancellat
   assert.equal(operation.safeParse({ type: 'auto', count: 1.5 }).success, false)
 })
 
+test('Automatic reply delays are bounded and cancellation during a wait keeps completed replies', {
+  timeout: 8000,
+}, async (t) => {
+  const { api, command, current, store, mock } = setup(t)
+  await command('/send 开始')
+  for (const delaySeconds of [0, 1.5, 1000]) {
+    assert.equal(operation.safeParse({ type: 'auto', count: 2, delaySeconds }).success, false)
+  }
+  const calls: number[] = []
+  mock.setResponses(
+    ['first', 'second', 'third'].map((text) => () => {
+      calls.push(performance.now())
+      return say(text)
+    }),
+  )
+  const run = api.jobs.start(current(), { type: 'auto', count: 2, delaySeconds: 1 })
+  await run.finished
+  assert.equal(run.state.phase, 'completed')
+  assert.equal(run.state.completedReplies, 2)
+  assert.ok(calls[1]! - calls[0]! >= 990)
+  const waiting = api.jobs.start(current(), { type: 'auto', count: 2, delaySeconds: 999 })
+  waiting.subscribe((event) => {
+    if (event.type === 'snapshot' && event.value.completedReplies === 1 && event.value.phase === 'writing') {
+      setImmediate(() => waiting.stop())
+    }
+  })
+  await waiting.finished
+  assert.equal(waiting.state.phase, 'cancelled')
+  assert.equal(waiting.state.completedReplies, 1)
+  assert.equal(mock.state.callCount, 3)
+  assert.equal(store.timeline.page(current()).at(-1)?.content, 'third')
+})
+
 test('Checkpoints support edits and restores and reject stale or cross-world requests', async (t) => {
   const { store, current, call, command } = setup(t)
   await command('/send 门开了')

@@ -18,9 +18,11 @@ export function greetingsFor(
   function lines(assistant: ChatParticipant, custom?: string) {
     const { data } = assistant
     const options = custom !== undefined ? [custom] : [data.greeting, ...data.alternateGreetings]
+    if (custom === undefined && actors.length > 1 && data.v3) options.push(...data.v3.group_only_greetings)
     const target = { worldId: hooks?.worldId ?? null, chatId: assistant.chatId, characterId: assistant.characterId }
     const macros = {
       seed: `${target.worldId}/${target.chatId}/${target.characterId}`,
+      now: Date.now(),
       resolve: hooks?.flow.macros(target),
     }
     const vars = cardVariables({ user, assistant }, actors, persona, scene, shared, macros)

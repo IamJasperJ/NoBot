@@ -10,12 +10,17 @@ import { dataDirectory, isBusy, openLocalDatabase } from '../storage/database.ts
 export const authDatabasePath = join(dataDirectory, 'auth.sqlite')
 let database: DatabaseSync | undefined
 
-function openDatabase() {
+export function openDatabase() {
   if (database) return database
   const db = openLocalDatabase(authDatabasePath)
   db.exec(`
     CREATE TABLE IF NOT EXISTS installation (id INTEGER PRIMARY KEY, device TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS provider_keys(provider TEXT PRIMARY KEY, api_key TEXT NOT NULL, base_url TEXT) STRICT;
+    CREATE TABLE IF NOT EXISTS endpoints (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE, base_url TEXT NOT NULL,
+      api_key TEXT NOT NULL, context_window INTEGER NOT NULL, max_tokens INTEGER NOT NULL,
+      revision INTEGER NOT NULL
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS oauth (provider TEXT PRIMARY KEY, credential TEXT NOT NULL);
   `)
   db.exec('PRAGMA busy_timeout=0')
@@ -75,7 +80,7 @@ async function beginWrite(db: DatabaseSync, signal?: AbortSignal) {
 }
 
 let pending = Promise.resolve()
-function write<T>(signal: AbortSignal | undefined, update: (db: DatabaseSync) => Promise<T>) {
+export function write<T>(signal: AbortSignal | undefined, update: (db: DatabaseSync) => Promise<T> | T) {
   const task = pending.then(async () => {
     signal?.throwIfAborted()
     const db = openDatabase()

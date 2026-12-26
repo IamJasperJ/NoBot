@@ -1,13 +1,36 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { assetSchema } from '../characters/asset-schema.ts'
+import { bookSchema } from '../lore/book-schema.ts'
+import { regexSchema } from '../regex/schema.ts'
+import { variableSchema } from '../variables/schema.ts'
 import { DEFAULT_WORLD_ID } from '../worlds/world.ts'
 import { transaction } from './database.ts'
 
-// Initialize only empty databases. Create the schema and the default world in a single transaction.
+// Initialize the core tables and default world only in an empty database. Existing chats can add feature tables.
 export function initializeChatDatabase(db: DatabaseSync) {
   db.exec('PRAGMA foreign_keys=ON')
   const populated = () =>
     db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 1").get()
-  if (populated()) return
+  if (populated()) {
+    const chatDatabase = db
+      .prepare(`SELECT count(*) AS n FROM sqlite_schema WHERE type='table'
+        AND name IN ('chats','chat_participants','worlds','prompt_presets','preferences')`)
+      .get()
+    if (chatDatabase?.n !== 5) return
+    const speakers = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='retired_speakers'")
+    if (speakers.get()) db.exec(additionalSchema)
+    else
+      transaction(db, () => {
+        // Replace the byline check and record existing groups only when the database first gains historical speakers.
+        if (speakers.get()) return
+        db.exec('DROP TRIGGER IF EXISTS check_message_speaker')
+        db.exec(additionalSchema)
+        db.exec(`INSERT INTO group_chats(chat_id) SELECT chat_id FROM chat_participants
+        WHERE controller='ai' OR (controller IS NULL AND position>0)
+          GROUP BY chat_id HAVING count(*)>1 ON CONFLICT DO NOTHING`)
+      })
+    return
+  }
   transaction(db, () => {
     if (populated()) return
     db.exec(schema)
@@ -20,6 +43,53 @@ export function initializeChatDatabase(db: DatabaseSync) {
     )
   })
 }
+
+const additionalSchema = `
+  CREATE INDEX IF NOT EXISTS participants_by_character ON chat_participants(character_id,chat_id);
+  CREATE TABLE IF NOT EXISTS group_chats (
+    chat_id INTEGER PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS retired_speakers (
+    chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    id TEXT NOT NULL,
+    PRIMARY KEY(chat_id,id)
+  ) STRICT, WITHOUT ROWID;
+  CREATE TRIGGER IF NOT EXISTS check_message_speaker BEFORE INSERT ON messages
+  WHEN NEW.speaker_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM chat_participants WHERE id=NEW.speaker_id AND chat_id=NEW.chat_id
+    UNION ALL SELECT 1 FROM retired_speakers WHERE chat_id=NEW.chat_id AND id=NEW.speaker_id
+  )
+  BEGIN
+    SELECT RAISE(ABORT, 'The speaker does not belong to this chat.');
+  END;
+  CREATE TABLE IF NOT EXISTS message_sources (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    original TEXT NOT NULL
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS message_images (
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL CHECK(position>=0),
+    image_id TEXT NOT NULL REFERENCES images(id),
+    PRIMARY KEY(message_id,position)
+  ) STRICT, WITHOUT ROWID;
+  ${bookSchema}
+  ${assetSchema}
+  ${variableSchema}
+  ${regexSchema}
+  CREATE TABLE IF NOT EXISTS plugin_settings (
+    id TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL CHECK(revision > 0),
+    settings TEXT NOT NULL CHECK(json_valid(settings) AND json_type(settings) = 'object')
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS themes (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK(length(trim(name)) BETWEEN 1 AND 80),
+    css TEXT NOT NULL,
+    color_scheme TEXT NOT NULL CHECK(color_scheme IN ('dark','light')),
+    revision INTEGER NOT NULL CHECK(revision > 0),
+    updated_at INTEGER NOT NULL
+  ) STRICT;
+`
 
 const schema = `
   -- Use nonreusable IDs for character cards and world identities, even after deleting the last row.
@@ -130,13 +200,6 @@ const schema = `
   ) STRICT;
   CREATE INDEX message_children ON messages(chat_id, parent_id);
   CREATE INDEX starred_messages ON messages(chat_id, id DESC) WHERE starred = 1;
-  CREATE TRIGGER check_message_speaker BEFORE INSERT ON messages
-  WHEN NEW.speaker_id IS NOT NULL AND NOT EXISTS (
-    SELECT 1 FROM chat_participants WHERE id = NEW.speaker_id AND chat_id = NEW.chat_id
-  )
-  BEGIN
-    SELECT RAISE(ABORT, 'The speaker does not belong to this chat.');
-  END;
   CREATE TABLE reply_steps (
     message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
     transcript TEXT NOT NULL CHECK(json_valid(transcript)),
@@ -257,4 +320,5 @@ const schema = `
     type TEXT NOT NULL,
     data BLOB NOT NULL
   ) STRICT;
+  ${additionalSchema}
 `

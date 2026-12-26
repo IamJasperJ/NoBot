@@ -10,6 +10,7 @@ export interface DataEvents {
     | (WorldTarget & { chatId: null; change: 'image' })
     | (ChatTarget & { change: 'location' })
     | (ChatTarget & { change: 'created' | 'updated' | 'deleted' | 'discovered'; landmarkId: number })
+  'lorebook.changed': LoreTarget & { bookId: string }
   'lore.changed': LoreTarget &
     ({ change: 'created'; count: number; entryId: string | null } | { change: 'updated' | 'deleted'; entryId: string })
   'preset.changed': { worldId: null; presetId: string; change: 'created' | 'updated' | 'deleted' }

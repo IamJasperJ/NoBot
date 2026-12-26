@@ -2,8 +2,12 @@ import type { DatabaseSync } from 'node:sqlite'
 import { setImmediate as yieldToServer } from 'node:timers/promises'
 import type { HookBus } from '../hooks/bus.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
+import { chatMacros } from '../macros/chat.ts'
 import type { MessageKind } from '../play/schema.ts'
+import { applyRules } from '../regex/apply.ts'
+import { projections } from '../regex/store.ts'
 import { ancestors, segments } from './branch-path.ts'
+import { attachments, imageColumn } from './images.ts'
 import type { ReplyInfo } from './message.ts'
 import { memberFace } from './participant-store.ts'
 import { type ChatSearch, messageSearch, searchWorld } from './search.ts'
@@ -30,6 +34,7 @@ export interface ChatListQuery {
   q?: string
 }
 export interface ChatSummary {
+  revision: number
   id: number
   title: string
   leaf: number | null
@@ -41,6 +46,7 @@ export interface ChatSummary {
 }
 
 export interface VisibleMessage {
+  images?: string[]
   id: number
   parentId: number | null
   kind: MessageKind
@@ -49,6 +55,9 @@ export interface VisibleMessage {
   speakerId: string | null
   speakerName: string | null
   content: string
+  displayContent?: string
+  displayRevision?: number | string
+  displayError?: string
   createdAt: number
   editedAt: number | null
   starred: boolean
@@ -66,16 +75,19 @@ const sibling = `s.chat_id=m.chat_id AND s.parent_id IS m.parent_id AND s.speake
   AND s.role='assistant' AND s.kind IN ('dialogue','character') AND s.excluded=0`
 const swipeColumn = `CASE WHEN m.role='assistant' AND m.kind IN ('dialogue','character')
   AND EXISTS (SELECT 1 FROM messages s WHERE ${sibling} AND s.id<>m.id)
-  THEN (SELECT json_group_array(json_object('id',s.id,'text',s.content,'time',s.created_at) ORDER BY s.id)
-        FROM messages s WHERE ${sibling}) END`
+  THEN (SELECT json_group_array(json_object('id',s.id,'text',s.content,'original',o.original,'time',s.created_at) ORDER BY s.id)
+        FROM messages s LEFT JOIN message_sources o ON o.message_id=s.id WHERE ${sibling}) END`
 
 function swipeData(raw: unknown, selected: number) {
   if (typeof raw !== 'string') return
-  const rows = JSON.parse(raw) as { id: number; text: string; time: number }[]
+  const rows = JSON.parse(raw) as { id: number; text: string; original: string | null; time: number }[]
   return {
     swipe_id: rows.findIndex((row) => row.id === selected),
-    swipes: rows.map((row) => row.text),
-    swipe_info: rows.map((row) => ({ send_date: new Date(row.time).toISOString() })),
+    swipes: rows.map((row) => row.original ?? row.text),
+    swipe_info: rows.map((row) => ({
+      send_date: new Date(row.time).toISOString(),
+      ...(row.original !== null && { nobot_rendered: row.text }),
+    })),
   }
 }
 
@@ -112,7 +124,7 @@ export class Timeline {
     }
     const rows = this.db
       .prepare(`
-      SELECT c.id, c.title, c.active_leaf_id AS leaf, c.pinned, c.updated_at,
+      SELECT c.id, c.revision, c.title, c.active_leaf_id AS leaf, c.pinned, c.updated_at,
         substr(m.content,1,100) AS preview, m.speaker_name
       FROM chats c LEFT JOIN messages m ON m.id=c.active_leaf_id
       WHERE ${conditions.join(' AND ')} ORDER BY c.pinned DESC,c.updated_at DESC,c.id DESC LIMIT $size
@@ -138,6 +150,7 @@ export class Timeline {
     }
     return rows.map((row) => ({
       id: Number(row.id),
+      revision: Number(row.revision),
       title: String(row.title),
       leaf: row.leaf === null ? null : Number(row.leaf),
       preview: stringOrNull(row.preview),
@@ -161,12 +174,13 @@ export class Timeline {
     }
     const rows = this.db
       .prepare(`${ancestors(limit)}
-      SELECT m.*,s.info FROM path CROSS JOIN messages m ON m.id=path.id
+      SELECT m.*,s.info,o.original,${imageColumn} FROM path CROSS JOIN messages m ON m.id=path.id
         LEFT JOIN reply_steps s ON s.message_id=m.id
+        LEFT JOIN message_sources o ON o.message_id=m.id
       WHERE m.chat_id=$chat ORDER BY m.id
     `)
       .all({ chat: chat.id, world: chat.worldId, leaf })
-    return rows.map(
+    const messages = rows.map(
       (row): VisibleMessage => ({
         id: Number(row.id),
         parentId: row.parent_id === null ? null : Number(row.parent_id),
@@ -175,13 +189,66 @@ export class Timeline {
         role: row.role === 'user' ? 'user' : 'assistant',
         speakerId: stringOrNull(row.speaker_id),
         speakerName: stringOrNull(row.speaker_name),
-        content: String(row.content),
+        content: String(row.original ?? row.content),
+        ...(row.original !== null && { displayContent: String(row.content) }),
+        ...attachments(row.image_ids),
         createdAt: Number(row.created_at),
         editedAt: row.edited_at === null ? null : Number(row.edited_at),
         starred: Boolean(row.starred),
         info: row.info ? JSON.parse(String(row.info)) : null,
       }),
     )
+    if (!messages.length) return messages
+    const { revision, active, depthLimit } = projections(this.db, chat, 'display')
+    if (!active.length) return messages
+    // Count only newer messages on this path. The exact depth no longer matters beyond the last rule boundary.
+    let offset = 0
+    if (depthLimit && before !== undefined) {
+      const row = this.db
+        .prepare(`${segments} SELECT count(*) AS n FROM (
+        SELECT 1 FROM selected s CROSS JOIN messages m ON m.chat_id=$chat
+        AND m.id BETWEEN max(s.first_id,$before) AND s.last_id LIMIT $cap)`)
+        .get({ chat: chat.id, world: chat.worldId, leaf: chat.leaf, before, cap: depthLimit })
+      offset = Number(row!.n)
+    }
+    for (const message of messages) message.displayRevision = revision
+    try {
+      const projected = applyRules(
+        active,
+        (transform) =>
+          messages.map((m, i) =>
+            transform(m.role, m.displayContent ?? m.content, offset + messages.length - 1 - i, m.speakerId),
+          ),
+        chatMacros(this.db, chat).regex,
+      )
+      messages.forEach((m, i) => {
+        m.displayContent = projected[i] !== m.content ? projected[i] : undefined
+      })
+    } catch (error) {
+      // Keep the frozen message text visible so the user can still open the chat and disable the failing rule.
+      if (!(error instanceof DomainError)) throw error
+      messages.at(-1)!.displayError = error.key
+    }
+    return messages
+  }
+
+  // Reject message IDs from other branches, excluded messages and private comments before invoking menu actions.
+  actionMessage(chat: ChatCursor, id: number) {
+    const row = this.db
+      .prepare(
+        `${segments} SELECT role,kind,content,speaker_name,speaker_id,${imageColumn} FROM messages m WHERE chat_id=$chat AND id=$id AND excluded=0 AND kind<>'comment' AND EXISTS(SELECT 1 FROM selected WHERE $id BETWEEN first_id AND last_id)`,
+      )
+      .get({ chat: chat.id, world: chat.worldId, leaf: chat.leaf, id })
+    if (!row) throw new DomainError('MESSAGE_NOT_FOUND')
+    return {
+      id,
+      role: row.role as VisibleMessage['role'],
+      kind: row.kind as MessageKind,
+      content: String(row.content),
+      ...attachments(row.image_ids),
+      speakerName: stringOrNull(row.speaker_name),
+      speakerId: stringOrNull(row.speaker_id),
+    }
   }
 
   private ranges(chat: ChatCursor) {
@@ -193,15 +260,18 @@ export class Timeline {
 
   *visible(chat: ChatCursor, includeSwipes = false) {
     // Stream each segment in primary key order so the first page never waits for a full path sort.
-    const statement = this.db.prepare(`SELECT m.id,m.content,m.role,m.speaker_name,m.created_at,
-      ${includeSwipes ? swipeColumn : 'NULL'} AS swipes FROM messages m
+    const statement =
+      this.db.prepare(`SELECT m.id,m.content,m.role,m.speaker_name,m.created_at,o.original,${imageColumn},
+      ${includeSwipes ? swipeColumn : 'NULL'} AS swipes FROM messages m LEFT JOIN message_sources o ON o.message_id=m.id
       WHERE m.chat_id=? AND m.id BETWEEN ? AND ? AND m.excluded=0 ORDER BY m.id`)
     for (const { first, last } of this.ranges(chat)) {
       for (const row of statement.iterate(chat.id, first, last))
         yield {
           user: row.role === 'user',
           name: stringOrNull(row.speaker_name),
-          text: String(row.content),
+          ...attachments(row.image_ids),
+          text: String(row.original ?? row.content),
+          ...(row.original !== null && { rendered: String(row.content) }),
           timestamp: Number(row.created_at),
           swipes: swipeData(row.swipes, Number(row.id)),
         }

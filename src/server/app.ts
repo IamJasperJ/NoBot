@@ -4,18 +4,24 @@ import { routePath } from 'hono/route'
 import { z } from 'zod'
 import { ChatStore } from '../chats/store.ts'
 import { Conflict, DomainError, translator } from '../i18n/index.ts'
+import { PluginHost } from '../plugins/host.ts'
 import { redactKeys } from '../providers/models.ts'
 import { Generations } from '../runtime/generations.ts'
 import { logFailure } from '../runtime/log.ts'
 import { LoginManager } from '../runtime/login.ts'
 import { type Access, installAccess } from './access.ts'
 import { atlasRoutes } from './atlas.ts'
+import { bookRoutes } from './books.ts'
 import { characterRoutes } from './characters.ts'
 import { chatRoutes, chatView } from './chats.ts'
 import { loreRoutes } from './lore.ts'
 import { playRoutes } from './play.ts'
+import { pluginRoutes } from './plugins.ts'
 import { promptRoutes } from './prompts.ts'
+import { regexRoutes } from './regex.ts'
 import { settingsRoutes } from './settings.ts'
+import { themeRoutes } from './themes.ts'
+import { variableRoutes } from './variables.ts'
 import { worldRoutes } from './worlds.ts'
 
 export function bootstrap(store: ChatStore, protectedSite: boolean) {
@@ -34,6 +40,7 @@ export function createApp(store = new ChatStore(), access: Access = {}) {
   const t = translator(() => store.preferences.read().language)
   const jobs = new Generations(store, t)
   const auth = new LoginManager(t)
+  const plugins = new PluginHost(store, t, () => jobs.pendingRuns())
   const services = { store, jobs, auth, t }
   installAccess(app, access, t)
   // The Node adapter can supply a stream even for an empty DELETE. Count bytes when the length is unknown.
@@ -82,6 +89,10 @@ export function createApp(store = new ChatStore(), access: Access = {}) {
     return c.json({ worldId, chat: id === null ? null : chatView(services, store.cursor(id, worldId)) })
   })
   settingsRoutes(app, services)
+  themeRoutes(app, services)
+  pluginRoutes(app, plugins, services)
+  regexRoutes(app, services)
+  variableRoutes(app, services)
   promptRoutes(app, services)
   playRoutes(app, services)
   characterRoutes(app, services)
@@ -89,12 +100,15 @@ export function createApp(store = new ChatStore(), access: Access = {}) {
   worldRoutes(app, services)
   chatRoutes(app, services)
   loreRoutes(app, services)
+  bookRoutes(app, services)
   app.all('/api/*', (c) => c.json({ error: t('接口不存在。') }, 404))
   return {
     app,
     ...services,
+    plugins,
     async close() {
       await Promise.all([jobs.close(), auth.stop(), store.files.drain()])
+      await plugins.close()
       store.close()
     },
   }

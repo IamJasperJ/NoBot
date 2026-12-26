@@ -395,3 +395,12 @@ test('A regex timeout excludes the affected entry and allows other matches', () 
   assert.deepEqual(ids(output), ['2'])
   assert.equal(output.excluded[0]?.reason, 'regexTimeout')
 })
+test('V3 lorebooks respect explicit literal keys and reject mixed invalid regex keys', () => {
+  const literal = { keys: ['/rain/'], content: 'Weather', use_regex: false }
+  const regex = { keys: ['ra.n'], content: 'Weather', use_regex: true, secondary_keys: ['sun'], selective: true }
+  assert.equal(readBook({ spec: 'lorebook_v3', data: { entries: [literal] } })[0]?.useRegex, false)
+  assert.deepEqual(ids(scan([literal])), [])
+  assert.deepEqual(ids(scan([literal], ['/rain/'])), ['1'])
+  assert.deepEqual(ids(scan([regex])), ['1'])
+  assert.deepEqual(ids(scan([{ ...regex, keys: ['rain', '['] }])), [])
+})

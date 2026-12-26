@@ -103,6 +103,7 @@ function readRound(
     world,
     location,
     scene: options?.scene,
+    regex: chat ? store.regex.context(chat) : [],
     summary: chat ? store.play.summary(chat) : null,
     authorNote: options?.authorNote,
     selected,

@@ -65,7 +65,9 @@ export function playRoutes(app: Hono, services: Services) {
     const action = parseCommand(store, chat, template, 'input' in data ? data.input : undefined)
     switch (action.type) {
       case 'line':
-        return c.json(play.append(chat, action.line), 201)
+        return c.json(play.append(chat, action.line, true), 201)
+      case 'variable':
+        return c.json({ cursor: store.variables.update(chat, action.change) })
       case 'checkpoint':
         return c.json(play.mark(chat, action.name), 201)
       case 'visibility':

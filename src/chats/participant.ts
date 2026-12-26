@@ -26,9 +26,13 @@ export type ParticipantChange =
   | { type: 'reset'; participantId: string }
 
 // Preserve the speaker's name at send time without altering message content or tool calls.
-export function withSpeaker(message: Message, name?: string): Message & { speakerName?: string } {
+export function withSpeaker(
+  message: Message,
+  name?: string,
+  id?: string,
+): Message & { speakerName?: string; speakerId?: string } {
   if (!name || message.role === 'toolResult' || message.role === 'system') return message
-  return { ...message, speakerName: name }
+  return { ...message, speakerName: name, ...(message.role === 'assistant' && id && { speakerId: id }) }
 }
 
 export function labelMessage(message: Message & { speakerName?: string }): Message {

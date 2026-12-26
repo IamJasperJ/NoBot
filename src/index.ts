@@ -1,6 +1,7 @@
 import { ChatStore } from './chats/store.ts'
 import { ChatSession } from './runtime/session.ts'
 
+export type { PluginAction, PluginManifest, PluginSetting } from '../shared/plugins.ts'
 export type { Character, CharacterData, NewCharacter } from './characters/character.ts'
 export type { NewRoster } from './characters/persona.ts'
 export type { ChatOptions, ReplyMode, Roster } from './chats/group.ts'
@@ -24,6 +25,8 @@ export type { HookTool } from './hooks/tools.ts'
 export { LoreVectorIndex } from './lore/vectors.ts'
 export type { NewChat } from './play/files.ts'
 export type { ManualLine, MessageKind, QuickReply } from './play/schema.ts'
+export type { ActionContext, ActionHandler } from './plugins/actions.ts'
+export type { PluginContext, PluginLoader, PluginModule } from './plugins/host.ts'
 export type { GenerationSettings } from './prompt/generation.ts'
 export { importPreset } from './prompt/import.ts'
 export { type AuthorNote, type Preset, presetSchema } from './prompt/preset.ts'
@@ -41,13 +44,18 @@ export function openNoBot() {
   const store = new ChatStore()
   return {
     hooks: store.hooks.api,
+    themes: store.themes,
+    regex: store.regex,
+    variables: store.variables,
     characters: store.characters,
     worlds: store.worlds,
     cast: store.cast,
     chats: store,
+    images: store.images,
     files: store.files,
     atlas: store.atlas,
     lore: store.lore,
+    books: store.books,
     preferences: store.preferences,
     personas: store.personas,
     prompts: store.prompts,

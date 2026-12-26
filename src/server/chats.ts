@@ -1,6 +1,7 @@
 import type { Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import { z } from 'zod'
+import { removalRequest } from '../../shared/removal.ts'
 import type { ChatCursor } from '../chats/store.ts'
 import { exportHistory } from '../play/exchange.ts'
 import { resolveModel } from '../providers/models.ts'
@@ -77,10 +78,18 @@ export function chatRoutes(app: Hono, services: Services) {
     if (data.options.model) resolveModel(data.options.model)
     return c.json(store.configure(cursor(c, services, data.revision), data.options, data.roster))
   })
+  app.on(['POST', 'DELETE'], `${path}/removal`, async (c) => {
+    const target = await input(c, removalRequest)
+    const chat = cursor(c, services, target.revision)
+    if (c.req.method === 'POST') return c.json(store.removalPreview(chat, target))
+    await store.files.remove(chat, target)
+    jobs.forgetChat(chat)
+    return c.json({ ok: true })
+  })
   app.delete(path, async (c) => {
     const { revision } = await input(c, z.strictObject({ revision: rev }))
     const chat = cursor(c, services, revision)
-    store.remove(chat)
+    await store.files.remove(chat, { mode: 'chat' })
     jobs.forgetChat(chat)
     return c.json({ ok: true })
   })
@@ -139,7 +148,7 @@ export function chatRoutes(app: Hono, services: Services) {
       z.union([
         z.strictObject({ starred: z.boolean() }),
         z.strictObject({ revision: rev, excluded: z.boolean() }),
-        z.strictObject({ revision: rev, text: z.string().trim().min(1).max(80000) }),
+        z.strictObject({ revision: rev, text: z.string().trim().max(80000) }),
       ]),
     )
     const mid = id.parse(Number(c.req.param('id')))
@@ -152,7 +161,10 @@ export function chatRoutes(app: Hono, services: Services) {
   })
   app.delete(`${path}/messages/:id`, async (c) => {
     const { revision } = await input(c, z.strictObject({ revision: rev }))
-    return c.json(store.truncate(cursor(c, services, revision), id.parse(Number(c.req.param('id')))))
+    const chat = cursor(c, services, revision)
+    const next = await store.files.remove(chat, { mode: 'turn', id: id.parse(Number(c.req.param('id'))) })
+    jobs.forgetChat(chat)
+    return c.json(next)
   })
 
   app.post(`${path}/runs`, async (c) => {

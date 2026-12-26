@@ -7,6 +7,7 @@ import type { ParticipantStore } from '../chats/participant-store.ts'
 import type { ChatCursor } from '../chats/store.ts'
 import type { ChatChange, HookBus } from '../hooks/bus.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
+import { chatMacros } from '../macros/chat.ts'
 import { transaction } from '../storage/database.ts'
 import { worldRules } from '../worlds/world.ts'
 import { checkpointName, type ManualLine, manualLine, summaryText } from './schema.ts'
@@ -35,7 +36,7 @@ export class PlayStore {
 
   // Save a manual line separately only on explicit request.
   // Generated replies go through saveRound so a failed round rolls back as a unit.
-  append(chat: ChatCursor, raw: ManualLine) {
+  append(chat: ChatCursor, raw: ManualLine, expanded = false) {
     const line = manualLine.parse(raw)
     return transaction(this.db, () => {
       const cast = this.participants.summary(chat)
@@ -49,7 +50,7 @@ export class PlayStore {
       const name =
         actor?.data.name ?? (line.kind === 'narrator' ? 'Narrator' : line.kind === 'comment' ? 'Comment' : null)
       const shared = { speaker: actor, kind: line.kind, name: name ?? undefined }
-      const text =
+      const source =
         line.kind === 'comment'
           ? line.text
           : this.hooks.snapshot().message({
@@ -58,14 +59,21 @@ export class PlayStore {
               characterId: actor?.characterId ?? null,
               kind: line.kind,
               text: line.text,
+              ...(line.kind === 'player' && line.images && { images: Object.freeze([...line.images]) }),
               preview: false,
             })
+      const text =
+        expanded || line.kind === 'comment'
+          ? source
+          : chatMacros(this.db, chat).message(source, line.kind === 'player' ? 'user' : 'assistant', actor?.id)
+      if (!text.trim() && !(line.kind === 'player' && line.images?.length)) throw new DomainError('EMPTY_MESSAGE')
+      const original = source !== text ? source : undefined
       const id = this.writer.save(
         chat,
         chat.leaf,
         line.kind === 'player'
-          ? { ...shared, role: 'user', text, time: Date.now() }
-          : { ...shared, role: 'assistant', steps: [localReply(text)] },
+          ? { ...shared, original, role: 'user', text, images: line.images, time: Date.now() }
+          : { ...shared, original, role: 'assistant', steps: [localReply(text)] },
       )
       return { cursor: this.advance(chat, id, 'appended', id) }
     })
@@ -120,8 +128,17 @@ export class PlayStore {
     return transaction(this.db, () => {
       if (this.continuation(chat) !== (reply.speaker?.id ?? null))
         throw new DomainError('CONTINUATION_SPEAKER_MISMATCH')
-      const old = this.db.prepare('SELECT transcript FROM reply_steps WHERE message_id=?').get(chat.leaf)
+      const old = this.db
+        .prepare(`SELECT r.transcript,s.original,m.content FROM reply_steps r JOIN messages m ON m.id=r.message_id
+        LEFT JOIN message_sources s ON s.message_id=m.id WHERE m.id=?`)
+        .get(chat.leaf)
       const packed = extendReply(readSteps(old?.transcript), reply.steps)
+      if (old && (old.original != null || reply.original !== undefined)) {
+        const source =
+          String(old.original ?? old.content) + (reply.original ?? packed.text.slice(String(old.content).length))
+        if (source.length > 80000) throw new DomainError('CONTINUATION_TOO_LONG')
+        this.writer.updateSource(chat.leaf!, source)
+      }
       const next = this.advance(chat, chat.leaf, 'extended', chat.leaf ?? undefined)
       this.db.prepare('UPDATE messages SET content=? WHERE chat_id=? AND id=?').run(packed.text, chat.id, chat.leaf)
       this.db

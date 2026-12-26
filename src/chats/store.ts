@@ -1,34 +1,43 @@
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { contentText, type Message } from '@earendil-works/pi-ai'
+import type { Removal } from '../../shared/removal.ts'
 import { ImageStore } from '../characters/cards.ts'
 import { type NewRoster, PersonaStore } from '../characters/persona.ts'
 import { CharacterStore } from '../characters/store.ts'
 import { type ChatChange, HookBus } from '../hooks/bus.ts'
-import { Conflict, DomainError } from '../i18n/index.ts'
+import { DomainError } from '../i18n/index.ts'
+import { BookLibrary } from '../lore/books.ts'
 import { LoreStore } from '../lore/store.ts'
+import { chatMacros } from '../macros/chat.ts'
 import { type ImportedMessage, importMessages } from '../play/exchange.ts'
 import { ChatFiles } from '../play/files.ts'
 import { quickReplies } from '../play/schema.ts'
 import { PlayStore } from '../play/store.ts'
 import { noteSchema } from '../prompt/preset.ts'
 import { PromptStore } from '../prompt/store.ts'
+import { RegexStore } from '../regex/store.ts'
 import { dataDirectory, openLocalDatabase, transaction } from '../storage/database.ts'
+import { PluginSettingsStore } from '../storage/plugin-settings.ts'
 import { PreferenceStore } from '../storage/preferences.ts'
 import { initializeChatDatabase } from '../storage/schema.ts'
 import { saveSnapshot } from '../storage/snapshot.ts'
+import { ThemeStore } from '../storage/themes.ts'
+import { VariableStore } from '../variables/store.ts'
 import { AtlasStore } from '../worlds/atlas.ts'
 import { WorldCharacterStore } from '../worlds/cast.ts'
 import { WorldStore } from '../worlds/store.ts'
 import { worldRules } from '../worlds/world.ts'
-import { ancestors, segments } from './branch-path.ts'
+import { ancestors } from './branch-path.ts'
 import { type GreetingChoice, greetingsFor } from './greetings.ts'
 import type { ChatOptions, Roster } from './group.ts'
+import { attachments, imageColumn, imageRefs, type PlayerMessage } from './images.ts'
 import { localReply, type Reply, readSteps } from './message.ts'
 import { MessageWriter } from './message-writer.ts'
 import { type ChatParticipant, type ParticipantChange, withSpeaker } from './participant.ts'
 import { ParticipantStore } from './participant-store.ts'
-import { selectChat, selectWorld } from './selection.ts'
+import { applyRemoval, publishRemoval, type RemovalTarget, removalPreview } from './removal.ts'
+import { advanceChat, selectChat, selectWorld } from './selection.ts'
 import { Timeline } from './timeline.ts'
 
 export interface ChatCursor {
@@ -48,14 +57,19 @@ export class ChatStore {
   readonly worlds: WorldStore
   readonly cast: WorldCharacterStore
   readonly participants: ParticipantStore
+  readonly books: BookLibrary
   readonly lore: LoreStore
+  readonly regex: RegexStore
   readonly timeline: Timeline
   readonly images: ImageStore
   readonly atlas: AtlasStore
   readonly preferences: PreferenceStore
+  readonly pluginSettings: PluginSettingsStore
+  readonly themes: ThemeStore
   readonly personas: PersonaStore
   readonly prompts: PromptStore
   readonly play: PlayStore
+  readonly variables: VariableStore
 
   constructor(db = openLocalDatabase(join(dataDirectory, 'nobot.sqlite'))) {
     this.db = db
@@ -69,14 +83,27 @@ export class ChatStore {
     this.cast = new WorldCharacterStore(db, this.characters, this.hooks)
     this.participants = new ParticipantStore(db, this.cast)
     this.lore = new LoreStore(db, this.hooks)
+    this.books = new BookLibrary(db, this.lore)
+    this.regex = new RegexStore(db)
     this.timeline = new Timeline(db, this.hooks)
     this.images = new ImageStore(db)
     this.atlas = new AtlasStore(db, this.hooks)
     this.preferences = new PreferenceStore(db, this.hooks)
+    this.pluginSettings = new PluginSettingsStore(db)
+    this.themes = new ThemeStore(db)
     this.personas = new PersonaStore(db, this.hooks)
     this.prompts = new PromptStore(db, this.hooks)
+    this.variables = new VariableStore(db, (chat) => this.advance(chat, chat.leaf, 'configured'))
     this.writer = new MessageWriter(db, this.hooks, this.prompts)
     this.play = new PlayStore(db, this.participants, this.writer, this.advance.bind(this), this.hooks)
+  }
+
+  usesConnection(id: string) {
+    const prefix = `${id}/`
+    return (
+      this.preferences.read().model?.startsWith(prefix) ||
+      !!this.db.prepare('SELECT 1 FROM chats WHERE instr(model, ?) = 1 LIMIT 1').get(prefix)
+    )
   }
 
   saveSnapshot(destination: string) {
@@ -319,14 +346,23 @@ export class ChatStore {
     }
   }
 
+  macros(chat?: ChatCursor, settings?: Parameters<typeof chatMacros>[2]) {
+    return chatMacros(this.db, chat, settings)
+  }
+
+  validateImages(images: string[]) {
+    this.writer.images.validate(images)
+  }
+
   history(chat: ChatCursor) {
     return this.db
       .prepare(`${ancestors()}
-      SELECT m.id, m.role, m.kind,m.excluded,m.content, m.speaker_id AS speakerId, m.speaker_name AS speakerName
+      SELECT m.id, m.role, m.kind,m.excluded,m.content, ${imageColumn}, m.speaker_id AS speakerId, m.speaker_name AS speakerName
       FROM path CROSS JOIN messages m ON m.id = path.id
       WHERE m.chat_id = $chat ORDER BY m.id
     `)
       .all({ chat: chat.id, world: chat.worldId, leaf: chat.leaf })
+      .map(({ image_ids, ...row }) => Object.assign(row, attachments(image_ids)))
   }
 
   branches(chat: ChatCursor) {
@@ -380,7 +416,7 @@ export class ChatStore {
         SELECT p.id FROM path p CROSS JOIN messages m ON p.id=m.id
         WHERE m.chat_id=$chat AND m.excluded=0 LIMIT $limit
       )
-      SELECT m.role, m.content, m.created_at, m.speaker_name ${mode === 'full' ? ',s.transcript' : ''}
+      SELECT m.role, m.content, m.created_at, m.speaker_id, m.speaker_name, ${imageColumn} ${mode === 'full' ? ',s.transcript' : ''}
       FROM included CROSS JOIN messages m ON m.id = included.id
       ${mode === 'full' ? 'LEFT JOIN reply_steps s ON s.message_id = m.id' : ''}
       WHERE m.chat_id = $chat ORDER BY m.id
@@ -388,16 +424,25 @@ export class ChatStore {
       .all({ chat: chat.id, world: chat.worldId, leaf, limit })
     const result: Message[] = []
     for (const row of rows) {
+      const speakerId = typeof row.speaker_id === 'string' ? row.speaker_id : undefined
       const name = typeof row.speaker_name === 'string' ? row.speaker_name : undefined
       if (row.role === 'user') {
         result.push(
-          withSpeaker({ role: 'user', content: String(row.content), timestamp: Number(row.created_at) }, name),
+          withSpeaker(
+            {
+              role: 'user',
+              content: String(row.content),
+              timestamp: Number(row.created_at),
+              ...attachments(row.image_ids),
+            },
+            name,
+          ),
         )
       } else if (mode === 'visible') {
-        result.push(withSpeaker(localReply(String(row.content), Number(row.created_at)), name))
+        result.push(withSpeaker(localReply(String(row.content), Number(row.created_at)), name, speakerId))
       } else {
         const steps = readSteps(row.transcript)
-        result.push(...steps.map((step) => withSpeaker(step, name)))
+        result.push(...steps.map((step) => withSpeaker(step, name, speakerId)))
       }
     }
     return result
@@ -405,17 +450,11 @@ export class ChatStore {
 
   // Reject stale requests so one client cannot overwrite another client's branch selection.
   private advance(chat: ChatCursor, leaf: number | null, change: ChatChange, messageId?: number): ChatCursor {
-    const update = this.db
-      .prepare(`
-      UPDATE chats SET active_leaf_id = ?, updated_at = ?, revision = revision + 1
-      WHERE id = ? AND world_id = ? AND revision = ? AND active_leaf_id IS ?
-    `)
-      .run(leaf, Date.now(), chat.id, chat.worldId, chat.revision, chat.leaf)
-    if (!update.changes) throw new Conflict('STALE_CHAT')
-    const revision = chat.revision + 1
+    const next = advanceChat(this.db, chat, leaf)
+    const { revision } = next
     if (this.hooks.has('chat.changed'))
       this.hooks.emit('chat.changed', { worldId: chat.worldId, chatId: chat.id, revision, leaf, change, messageId })
-    return { ...chat, leaf, revision }
+    return next
   }
 
   private requireBranches(chat: ChatCursor) {
@@ -438,11 +477,12 @@ export class ChatStore {
   // Commit the player's message, all replies, and tool records together once every speaker succeeds.
   saveRound(
     chat: ChatCursor | undefined,
-    question: Extract<Message, { role: 'user' }> | undefined,
+    question: PlayerMessage | undefined,
     replies: Reply[],
     worldId: number,
     user?: ChatParticipant,
     retryParent?: number,
+    originalQuestion?: string,
   ) {
     if (!replies.length) throw new DomainError('CHARACTER_REPLY_REQUIRED')
     if (chat && chat.worldId !== worldId) throw new DomainError('CHAT_SAVE_WORLD_MISMATCH')
@@ -455,58 +495,41 @@ export class ChatStore {
       let parent = retryParent ?? chat?.leaf
       if (question) {
         const text = contentText(question.content)
-        if (!chat) chat = this.createChat(worldId, text.slice(0, 40))
+        if (!chat) chat = this.createChat(worldId, text.slice(0, 40) || '🖼️')
         else if (chat.leaf === null)
-          this.db.prepare('UPDATE chats SET title = ? WHERE id = ? AND custom_title=0').run(text.slice(0, 40), chat.id)
-        parent = this.writer.save(chat, chat.leaf, { role: 'user', text, time: question.timestamp, speaker: user })
+          this.db
+            .prepare('UPDATE chats SET title = ? WHERE id = ? AND custom_title=0')
+            .run(text.slice(0, 40) || '🖼️', chat.id)
+        parent = this.writer.save(chat, chat.leaf, {
+          role: 'user',
+          text,
+          time: question.timestamp,
+          speaker: user,
+          images: imageRefs(question),
+          original: originalQuestion,
+        })
       }
       if (!chat || !parent) throw new DomainError('USER_MESSAGE_REQUIRED')
-      for (const reply of replies) parent = this.writer.save(chat, parent, { role: 'assistant', ...reply })
+      for (const reply of replies) {
+        parent = this.writer.save(chat, parent, { role: 'assistant', ...reply })
+        if (reply.variableWrites?.length) this.variables.record({ ...chat, leaf: parent }, reply.variableWrites)
+      }
       return this.advance(chat, parent, creating ? 'created' : 'turn')
     })
   }
 
-  remove(chat: ChatCursor) {
-    this.transaction(() => {
-      this.advance(chat, null, 'deleted')
-      this.db.prepare('DELETE FROM messages WHERE chat_id=?').run(chat.id)
-      const deleted = this.db
-        .prepare('DELETE FROM chats WHERE id=? AND world_id=? RETURNING selected')
-        .get(chat.id, chat.worldId)
-      if (deleted?.selected) this.hooks.emit('chat.selected', { worldId: chat.worldId, chatId: null })
-    })
+  removalPreview(chat: ChatCursor, target: Removal) {
+    return removalPreview(this.db, chat, target)
   }
 
-  // Remove the selected subtree. Preserve sibling branches and drop the question if it loses its last reply.
+  remove(chat: ChatCursor, target: RemovalTarget = { mode: 'chat' }) {
+    const result = applyRemoval(this.db, chat, target)
+    publishRemoval(this.hooks, target, result)
+    return result.cursor
+  }
+
   truncate(chat: ChatCursor, id: number) {
-    return this.transaction(() => {
-      const row = this.db
-        .prepare(`${segments} SELECT m.id,m.parent_id,m.role,
-        p.role AS before_role,p.parent_id AS before_parent,p.kind AS before_kind
-        FROM messages m LEFT JOIN messages p ON p.id=m.parent_id
-        WHERE m.chat_id=$chat AND m.id=$id AND EXISTS (SELECT 1 FROM selected WHERE m.id BETWEEN first_id AND last_id)`)
-        .get({ chat: chat.id, leaf: chat.leaf, world: chat.worldId, id })
-      if (!row) throw new DomainError('MESSAGE_OFF_PATH')
-      let root = id
-      let leaf = row.parent_id === null ? null : Number(row.parent_id)
-      if (leaf && row.before_role === 'user' && row.before_kind === 'dialogue') {
-        const sibling = this.db
-          .prepare('SELECT id FROM messages WHERE chat_id=? AND parent_id=? AND id<>? ORDER BY id DESC LIMIT 1')
-          .get(chat.id, leaf, id)
-        if (sibling) leaf = Number(sibling.id)
-        else {
-          root = leaf
-          leaf = row.before_parent === null ? null : Number(row.before_parent)
-        }
-      }
-      const next = this.advance(chat, leaf, 'truncated', root)
-      this.db
-        .prepare(`WITH RECURSIVE removed(id) AS (
-        SELECT ? UNION ALL SELECT m.id FROM messages m JOIN removed r ON r.id=m.parent_id WHERE m.chat_id=?
-      ) DELETE FROM messages WHERE chat_id=? AND id IN (SELECT id FROM removed)`)
-        .run(root, chat.id, chat.id)
-      return next
-    })
+    return this.remove(chat, { mode: 'turn', id })
   }
 
   switchTo(chat: ChatCursor, id: number, load = true, limit = -1) {
@@ -520,12 +543,12 @@ export class ChatStore {
   }
 
   edit(chat: ChatCursor, id: number, value: string, load = true, limit = -1) {
-    if (!value.trim() || !chat.leaf) throw new DomainError('MISSING_MESSAGE_TEXT')
+    if (!chat.leaf) throw new DomainError('MISSING_MESSAGE_TEXT')
     const leaf = chat.leaf
     return this.transaction(() => {
       const row = this.db
         .prepare(`
-        SELECT m.role, m.parent_id, m.excluded, s.transcript, p.character_id FROM messages m
+        SELECT m.role,m.kind, m.parent_id, m.excluded,m.speaker_id, s.transcript, p.character_id FROM messages m
         JOIN chats c ON c.id=m.chat_id
         LEFT JOIN chat_participants p ON p.chat_id=m.chat_id AND p.id=m.speaker_id
         LEFT JOIN reply_steps s ON s.message_id = m.id
@@ -533,7 +556,7 @@ export class ChatStore {
       `)
         .get(chat.id, id, chat.worldId)
       if (!row) throw new DomainError('MESSAGE_NOT_FOUND')
-      const text = row.excluded
+      const source = row.excluded
         ? value
         : this.hooks.snapshot().message({
             worldId: chat.worldId,
@@ -543,9 +566,22 @@ export class ChatStore {
             text: value,
             preview: false,
           })
+      const text =
+        row.kind === 'comment'
+          ? source
+          : this.macros({ ...chat, leaf: row.parent_id === null ? null : Number(row.parent_id) }).message(
+              source,
+              row.role === 'user' ? 'user' : 'assistant',
+              typeof row.speaker_id === 'string' ? row.speaker_id : null,
+            )
+      if (!text.trim() && !this.db.prepare('SELECT 1 FROM message_images WHERE message_id=?').get(id))
+        throw new DomainError('MISSING_MESSAGE_TEXT')
+      this.writer.updateSource(id, source === text ? undefined : source)
       this.db.prepare('UPDATE messages SET content = ?, edited_at = ? WHERE id = ?').run(text, Date.now(), id)
       if (row.parent_id === null)
-        this.db.prepare('UPDATE chats SET title = ? WHERE id = ? AND custom_title=0').run(text.slice(0, 40), chat.id)
+        this.db
+          .prepare('UPDATE chats SET title = ? WHERE id = ? AND custom_title=0')
+          .run(text.slice(0, 40) || '🖼️', chat.id)
       if (row.role === 'assistant') {
         const steps = readSteps(row.transcript)
         const last = steps.at(-1)

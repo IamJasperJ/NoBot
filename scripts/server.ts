@@ -2,6 +2,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { getRequestListener } from '@hono/node-server'
 import { DomainError } from '../src/i18n/index.ts'
+import { loadPlugins } from '../src/plugins/directory.ts'
 import { logFailure, logListening } from '../src/runtime/log.ts'
 import { localHost } from '../src/server/access.ts'
 import { createApp } from '../src/server/app.ts'
@@ -16,6 +17,7 @@ async function start() {
   if (!localHost(host) && (dev || !password || !origin)) throw new DomainError('REMOTE_ACCESS_CONFIG_REQUIRED')
 
   const backend = createApp(undefined, { password, origin })
+  backend.plugins.issues = await loadPlugins(backend.plugins, process.env.NOBOT_PLUGIN_DIR)
   const listener = getRequestListener(backend.app.fetch, { overrideGlobalObjects: false })
   const server = createServer((req, res) => {
     res.setHeader('Referrer-Policy', 'no-referrer')

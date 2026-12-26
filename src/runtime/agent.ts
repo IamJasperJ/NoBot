@@ -25,8 +25,13 @@ export async function configureAgent(agent: Agent, modelName: string) {
 
 export function configureGeneration(agent: Agent, plan: GenerationPlan) {
   agent.state.thinkingLevel = agent.state.model.reasoning ? plan.thinking : 'off'
-  agent.streamFunction = (selected, context, options) =>
-    models.streamSimple(selected, context, { ...options, ...plan.options })
+  // NoBot already budgets compatible requests. Pi's simplified API would reserve another 4096 tokens.
+  agent.streamFunction = (selected, context, options) => {
+    const request = { ...options, ...plan.options }
+    return selected.provider === 'compatible'
+      ? models.stream(selected, context, { ...request, maxTokens: plan.budget.output })
+      : models.streamSimple(selected, context, request)
+  }
 }
 
 // Provider text is for the requesting client only. Keep it out of exception messages and structured logs.

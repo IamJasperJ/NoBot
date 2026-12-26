@@ -16,7 +16,7 @@ export const memberFace = `
     WHEN json_type(w.overrides,'$.avatar') IS NOT NULL THEN json_extract(w.overrides,'$.avatar')
     ELSE a.avatar END AS avatar`
 
-const joinMembers = `
+export const joinMembers = `
   FROM chat_participants p JOIN chats c ON c.id=p.chat_id
   JOIN characters a ON a.id=p.character_id
   LEFT JOIN world_characters w ON w.world_id=c.world_id AND w.character_id=p.character_id
@@ -101,6 +101,9 @@ export class ParticipantStore {
       }
       upsert.run(randomUUID(), chat.id, id, i === 0 ? 'human' : 'ai', i, Number(roster.muted.includes(id)))
     }
+    // Remember group status even after members leave so deleting a card cannot remove a former group as a direct chat.
+    if (roster.actors.length > 1)
+      this.db.prepare('INSERT INTO group_chats(chat_id) VALUES(?) ON CONFLICT DO NOTHING').run(chat.id)
   }
 
   // ChatStore commits the participant change and the chat revision in one transaction.
@@ -159,6 +162,7 @@ export class ParticipantStore {
       .get(chat.id, retryId)
     if (!row) throw new DomainError('REPLY_NOT_FOUND')
     const assistant = people.find((p) => p.id === row.ai)
+    if (row.ai !== null && !assistant) throw new DomainError('SPEAKER_UNAVAILABLE')
     if (assistant?.controller === 'human') throw new DomainError('SPEAKER_PLAYER_CONTROLLED')
     return { user: people.find((p) => p.id === row.human), assistant }
   }

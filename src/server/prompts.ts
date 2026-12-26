@@ -1,5 +1,6 @@
 import type { Hono } from 'hono'
 import { z } from 'zod'
+import { DomainError } from '../i18n/index.ts'
 import { importPreset } from '../prompt/import.ts'
 import { presetSchema } from '../prompt/preset.ts'
 import { defaultModel } from '../providers/models.ts'
@@ -23,8 +24,14 @@ export function promptRoutes(app: Hono, services: Services) {
         includeGeneration: z.boolean().optional(),
       }),
     )
-    const { preset, unsupported } = importPreset(body.source, body.name, body.orderId, body.includeGeneration)
-    return c.json({ ...presets.create(preset), unsupported }, 201)
+    try {
+      const { preset, unsupported } = importPreset(body.source, body.name, body.orderId, body.includeGeneration)
+      return c.json({ ...presets.create(preset), unsupported }, 201)
+    } catch (error) {
+      if (!(error instanceof z.ZodError)) throw error
+      const field = error.issues[0]?.path.join('.') || 'prompt_order'
+      throw new DomainError('PRESET_IMPORT_INVALID', { field })
+    }
   })
   app.put(`${path}/:id`, async (c) => {
     const { revision, preset } = await input(c, z.strictObject({ revision: id, preset: presetSchema }))

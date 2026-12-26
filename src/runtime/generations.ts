@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import {
   type Draft,
   describeOperation,
@@ -37,6 +38,7 @@ export class Generation {
   readonly finished: Promise<void>
   private cancel = new AbortController()
   private session?: ChatSession
+  private providerStatus?: number
   private subscribers = new Set<Subscriber>()
 
   constructor(store: ChatStore, chat: ChatCursor, operation: Operation, t: Translator) {
@@ -73,7 +75,14 @@ export class Generation {
 
   private watch(session: ChatSession) {
     let draft: Draft | undefined
-    const offPrompt = session.onPrompt((report) => this.reports.push(report))
+    // Keep only the HTTP status for this round. Never log response headers, URLs or error bodies.
+    session.agent.onResponse = ({ status }) => {
+      this.providerStatus = Number.isInteger(status) && status >= 100 && status < 600 ? status : undefined
+    }
+    const offPrompt = session.onPrompt((report) => {
+      this.providerStatus = undefined
+      this.reports.push(report)
+    })
     const offSpeaker = session.onSpeaker(({ id, name }) => {
       draft = { speakerId: id, name, text: '' }
       this.state.drafts.push(draft)
@@ -83,6 +92,11 @@ export class Generation {
       if (!draft) return
       draft.text += text
       this.broadcast({ type: 'text', value: text })
+    })
+    const offReply = session.onReply((text) => {
+      if (!draft || draft.text === text) return
+      draft.text = text
+      this.broadcast()
     })
     const offTool = session.agent.subscribe((event) => {
       if (!draft) return
@@ -100,6 +114,7 @@ export class Generation {
       offPrompt()
       offSpeaker()
       offText()
+      offReply()
       offTool()
     }
   }
@@ -116,6 +131,7 @@ export class Generation {
         state.completedReplies = 0
         // Each step commits independently. A cancelled sequence retains its completed replies.
         for (let i = 0; i < op.count; i++) {
+          if (i > 0 && op.delaySeconds) await delay(op.delaySeconds * 1000, undefined, { signal: this.cancel.signal })
           this.cancel.signal.throwIfAborted()
           await session.generate(state.model, { type: 'auto', count: 1 }, state.id, flow)
           state.saved = true
@@ -128,7 +144,15 @@ export class Generation {
     } catch (error) {
       state.phase = this.cancel.signal.aborted ? 'cancelled' : 'failed'
       if (state.phase === 'failed') {
-        logFailure({ event: 'generation.failed', runId: state.id, operation: op.type }, error)
+        logFailure(
+          {
+            event: 'generation.failed',
+            runId: state.id,
+            operation: op.type,
+            providerStatus: error instanceof ModelRequestError ? this.providerStatus : undefined,
+          },
+          error,
+        )
         state.error = errorText(error, t)
       }
     } finally {
@@ -158,6 +182,7 @@ export class Generations {
 
   assertIdle(chat: ChatCursor) {
     if (this.active.has(chat.id)) throw new Conflict('CHAT_BUSY')
+    if (this.store.files.removing(chat)) throw new Conflict('HISTORY_WRITE_BUSY')
   }
 
   start(chat: ChatCursor, operation: Operation) {
@@ -188,9 +213,14 @@ export class Generations {
     this.jobs.delete(id)
   }
 
+  // Wait only for jobs holding the previous hook snapshot. New jobs use the replacement.
+  pendingRuns() {
+    return Array.from(this.active.values(), (job) => job.finished)
+  }
+
   async close() {
     for (const job of this.active.values()) job.stop()
-    await Promise.all(Array.from(this.active.values(), (job) => job.finished))
+    await Promise.all(this.pendingRuns())
     for (const id of this.jobs.keys()) this.forget(id)
   }
 }

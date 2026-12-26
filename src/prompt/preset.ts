@@ -144,7 +144,7 @@ function builtin(name: string, sequence: string[], shared: boolean): Preset {
 }
 
 export const builtins = new Map([
-  ['tavern', builtin('Tavern', tavern, false)],
+  ['tavern', builtin('Classic', tavern, false)],
   ['world', builtin('World', world, true)],
 ])
 export function defaultPreset(worldId: number) {

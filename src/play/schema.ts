@@ -1,8 +1,9 @@
 import { z } from 'zod'
+import { hasContent, playerContent } from '../../shared/images.ts'
 
 export const lineText = z.string().trim().min(1).max(40000)
 export const manualLine = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('player'), text: lineText }),
+  z.strictObject({ kind: z.literal('player'), ...playerContent }).refine(hasContent),
   z.strictObject({ kind: z.literal('character'), target: z.string().uuid(), text: lineText }),
   z.strictObject({ kind: z.literal('narrator'), text: lineText }),
   z.strictObject({ kind: z.literal('comment'), text: lineText }),

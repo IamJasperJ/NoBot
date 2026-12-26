@@ -1,10 +1,16 @@
 import type { Hono } from 'hono'
 import { z } from 'zod'
 import { exportCard } from '../characters/cards.ts'
+import { editableV3 } from '../characters/character.ts'
 import { Conflict } from '../i18n/index.ts'
 import { card, flag, id, input, key, pageSize, type Services, sendPage, uuid } from './input.ts'
 
-export function characterRoutes(app: Hono, { store }: Services) {
+// Expose only V3 roleplay fields for editing. Preserve the card's original provenance and asset metadata.
+const editableCard = card.extend({ v3: editableV3.optional() })
+const version = z.enum(['2', '3']).optional()
+const download = z.object({ version, format: z.enum(['json', 'png']).default('json') })
+
+export function characterRoutes(app: Hono, { store, jobs }: Services) {
   const { characters, images } = store
   const filters = z.object({
     limit: pageSize,
@@ -17,7 +23,7 @@ export function characterRoutes(app: Hono, { store }: Services) {
     const query = filters.parse(c.req.query())
     return sendPage(c, characters.catalog({ ...query, limit: query.limit + 1 }), query.limit)
   })
-  app.post('/api/characters', async (c) => c.json(characters.create(await input(c, card)), 201))
+  app.post('/api/characters', async (c) => c.json(characters.create(await input(c, editableCard)), 201))
   app.post('/api/characters/import', async (c) => {
     const raw = Buffer.from(await c.req.arrayBuffer())
     return c.json(
@@ -31,10 +37,30 @@ export function characterRoutes(app: Hono, { store }: Services) {
     return c.json(characters.duplicate(uuid(c), options), 201)
   })
   app.get('/api/characters/:id', (c) => c.json(characters.get(uuid(c))))
+  app.get('/api/characters/:id/removal', (c) => c.json(characters.removal(uuid(c)).preview))
+  app.delete('/api/characters/:id', async (c) => {
+    const character = uuid(c)
+    const options = await input(
+      c,
+      z.strictObject({
+        updatedAt: id,
+        token: z.string().length(64),
+        deleteDirect: z.boolean().default(false),
+      }),
+    )
+    const { chats } = characters.removal(character)
+    for (const { cursor } of chats) jobs.assertIdle(cursor)
+    const result = await store.files.removeCard(
+      { id: character, ...options },
+      chats.map(({ cursor }) => cursor.id),
+    )
+    for (const { cursor } of result.deleted) jobs.forgetChat(cursor)
+    return c.json({ ok: true, deletedChats: result.deleted.map(({ cursor }) => cursor.id) })
+  })
   app.patch('/api/characters/:id', async (c) => {
     const data = await input(
       c,
-      z.strictObject({ patch: card.partial().optional(), archived: z.boolean().optional(), updatedAt: id }),
+      z.strictObject({ patch: editableCard.partial().optional(), archived: z.boolean().optional(), updatedAt: id }),
     )
     const character = uuid(c)
     return c.json(
@@ -52,12 +78,24 @@ export function characterRoutes(app: Hono, { store }: Services) {
   })
   app.get('/api/characters/:id/export', (c) => {
     const character = characters.get(uuid(c))
-    c.header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(character.name)}.json`)
-    return c.json(exportCard(character))
+    const options = download.parse(c.req.query())
+    c.header(
+      'Content-Disposition',
+      `attachment; filename*=UTF-8''${encodeURIComponent(character.name)}.${options.format}`,
+    )
+    if (options.format === 'png') {
+      const image = images.exportPng(character, undefined, options.version)
+      return c.body(new Uint8Array(image), 200, { 'Content-Type': 'image/png' })
+    }
+    return c.json(exportCard(character, options.version))
   })
   app.post('/api/characters/:id/png', async (c) => {
     const raw = Buffer.from(await c.req.arrayBuffer())
-    const image = images.exportPng(characters.get(uuid(c)), raw.length ? raw : undefined)
+    const image = images.exportPng(
+      characters.get(uuid(c)),
+      raw.length ? raw : undefined,
+      version.parse(c.req.query('version')),
+    )
     return c.body(new Uint8Array(image), 200, {
       'Content-Type': 'image/png',
       'Content-Disposition': 'attachment; filename="card.png"',

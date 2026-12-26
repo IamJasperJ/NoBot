@@ -1,4 +1,16 @@
 import type { DatabaseSync } from 'node:sqlite'
+import { Conflict } from '../i18n/index.ts'
+import type { ChatCursor } from './store.ts'
+
+// All writes, including worker jobs, check the same revision and active leaf before changing a branch.
+export function advanceChat(db: DatabaseSync, chat: ChatCursor, leaf: number | null): ChatCursor {
+  const update = db
+    .prepare(`UPDATE chats SET active_leaf_id = ?, updated_at = ?, revision = revision + 1
+    WHERE id = ? AND world_id = ? AND revision = ? AND active_leaf_id IS ?`)
+    .run(leaf, Date.now(), chat.id, chat.worldId, chat.revision, chat.leaf)
+  if (!update.changes) throw new Conflict('STALE_CHAT')
+  return { ...chat, leaf, revision: chat.revision + 1 }
+}
 
 // Callers validate the target and wrap both updates in the same transaction.
 // Preserve each world's selected chat when the player switches worlds.

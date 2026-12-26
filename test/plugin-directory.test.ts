@@ -1,0 +1,129 @@
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { type TestContext, test } from 'node:test'
+import { ChatStore } from '../src/chats/store.ts'
+import { loadPlugins } from '../src/plugins/directory.ts'
+import { createApp } from '../src/server/app.ts'
+
+const moduleCode = `
+import { writeFileSync } from 'node:fs'
+writeFileSync(new URL('./loaded', import.meta.url), '')
+export function activate({ hooks, config }) {
+  hooks.transformInput(({ text }) => config.prefix + text)
+}
+`
+
+function setup(t: TestContext) {
+  const tmp = mkdtempSync(join(tmpdir(), 'nobot-plugin-directory-'))
+  const root = join(tmp, 'plugins')
+  const { plugins, store, close } = createApp(new ChatStore(new DatabaseSync(':memory:')))
+  t.after(async () => {
+    await close()
+    rmSync(tmp, { recursive: true, force: true })
+  })
+  const logs: string[] = []
+  t.mock.method(console, 'error', (line: string) => logs.push(line))
+  function add(folder: string, id: string, code = moduleCode) {
+    const path = join(root, folder)
+    mkdirSync(path, { recursive: true })
+    const settings = [{ key: 'prefix', label: 'Prefix', type: 'text', default: id }]
+    const manifest = { apiVersion: 1, id, name: id, version: '1.0.0', settings }
+    writeFileSync(join(path, 'manifest.json'), JSON.stringify(manifest))
+    writeFileSync(join(path, 'index.mjs'), code)
+    return path
+  }
+  const read = () => store.hooks.snapshot().input({ worldId: 1, chatId: null, preview: false, text: 'hello' })
+  return { tmp, root, plugins, store, add, logs, read }
+}
+
+test('Discovery accepts a missing root and imports local ESM code only when enabled', async (t) => {
+  const { root, plugins, add, logs, read } = setup(t)
+  assert.deepEqual(await loadPlugins(plugins, root), [])
+  assert.equal(existsSync(root), false)
+  const path = add('手动安装 #1', 'example')
+  writeFileSync(join(root, 'README.md'), '')
+  assert.deepEqual(await loadPlugins(plugins, root), [])
+  assert.deepEqual(
+    plugins.list().map((p) => p.id),
+    ['example'],
+  )
+  assert.equal(existsSync(join(path, 'loaded')), false)
+  const values = { prefix: 'first ' }
+  await plugins.update('example', { revision: 0, enabled: true, values })
+  assert.equal(existsSync(join(path, 'loaded')), true)
+  assert.equal(read(), 'first hello')
+  await plugins.update('example', { revision: 1, enabled: false, values })
+  assert.equal(read(), 'hello')
+  assert.deepEqual(logs, [])
+})
+
+test('Startup skips all duplicates and invalid folders while activating valid plugins in folder order', async (t) => {
+  const { root, plugins, store, add, logs, read } = setup(t)
+  for (const id of ['shared', 'one', 'two']) store.pluginSettings.write(id, 0, { enabled: true, values: {} })
+  const copyA = add('copy-a', 'shared')
+  const copyB = add('copy-b', 'shared')
+  add('z-last', 'one')
+  add('a-first', 'two')
+  const bad = add('bad', 'malformed')
+  writeFileSync(join(bad, 'manifest.json'), 'private-malformed-content')
+  const large = add('large', 'large')
+  writeFileSync(join(large, 'manifest.json'), ' '.repeat(128 * 1024), { flag: 'a' })
+  rmSync(join(add('missing', 'missing'), 'index.mjs'))
+  add('nested/subfolder', 'nested')
+  const issues = await loadPlugins(plugins, root)
+  assert.deepEqual(
+    issues.sort((a, b) => a.directory.localeCompare(b.directory)),
+    [
+      { directory: 'bad', reason: 'invalid' },
+      { directory: 'copy-a', reason: 'duplicate' },
+      { directory: 'copy-b', reason: 'duplicate' },
+      { directory: 'large', reason: 'invalid' },
+      { directory: 'missing', reason: 'invalid' },
+      { directory: 'nested', reason: 'invalid' },
+    ],
+  )
+  for (const path of [copyA, copyB]) assert.equal(existsSync(join(path, 'loaded')), false)
+  assert.equal(read(), 'onetwohello')
+  assert.equal(logs.length, issues.length)
+  for (const line of logs) {
+    assert.equal(JSON.parse(line).stage, 'discover')
+    assert.ok(!line.includes(root) && !line.includes('private-malformed-content'))
+  }
+})
+
+test('Discovery rejects symbolic links, including an entry replaced before activation', async (t) => {
+  const { root, tmp, plugins, add } = setup(t)
+  const good = add('good', 'good')
+  const alias = join(tmp, 'alias')
+  symlinkSync(root, alias, 'dir')
+  assert.deepEqual(await loadPlugins(plugins, alias), [{ directory: 'alias', reason: 'invalid' }])
+  symlinkSync(good, join(root, 'linked'), 'dir')
+  function replace(folder: string, file: string) {
+    rmSync(join(folder, file))
+    symlinkSync(join(good, file), join(folder, file))
+  }
+  replace(add('manifest', 'manifest'), 'manifest.json')
+  replace(add('entry', 'entry'), 'index.mjs')
+  const late = add('late', 'late')
+  const issues = await loadPlugins(plugins, root)
+  assert.deepEqual(issues.map((issue) => issue.directory).sort(), ['entry', 'linked', 'manifest'])
+  assert.ok(issues.every((issue) => issue.reason === 'invalid'))
+  replace(late, 'index.mjs')
+  await assert.rejects(plugins.update('late', { revision: 0, enabled: true, values: {} }), { code: 'PLUGIN_FAILED' })
+  assert.equal(existsSync(join(good, 'loaded')), false)
+})
+
+test('Only a named activate export is accepted and a broken module cannot block startup', async (t) => {
+  const { root, plugins, store, add, read } = setup(t)
+  add('bad', 'bad', 'export default function activate() {}')
+  add('good', 'good')
+  for (const id of ['bad', 'good']) store.pluginSettings.write(id, 0, { enabled: true, values: {} })
+  assert.deepEqual(await loadPlugins(plugins, root), [])
+  const [bad, good] = plugins.list()
+  assert.ok(bad?.enabled && !bad.active && bad.error)
+  assert.equal(good?.active, true)
+  assert.equal(read(), 'goodhello')
+})

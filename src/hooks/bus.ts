@@ -55,12 +55,14 @@ export type ChatChange =
   | 'edited'
   | 'visibility'
   | 'truncated'
+  | 'messagesRemoved'
   | 'branch'
   | 'summary'
   | 'checkpoint'
   | 'deleted'
 
 export interface InputContext extends ChatTarget {
+  images?: readonly string[]
   text: string
   preview: boolean
 }
@@ -87,7 +89,11 @@ type Speaking = SpeakerContext & { runId: string }
 type Tool = SpeakerContext & { runId: string; name: string }
 
 export interface HookEvents extends DataEvents {
-  'character.changed': { worldId: null; characterId: string; change: 'created' | 'updated' | 'archived' | 'restored' }
+  'character.changed': {
+    worldId: null
+    characterId: string
+    change: 'created' | 'updated' | 'archived' | 'restored' | 'deleted'
+  }
   'world.changed': { worldId: number; change: 'created' | 'updated' | 'deleted' }
   'chat.selected': ChatTarget
   'chat.changed': StoredChat & {
@@ -95,10 +101,12 @@ export interface HookEvents extends DataEvents {
     revision: number
     leaf: number | null
     messageId?: number
+    messageIds?: readonly number[]
     sourceChatId?: number
     sourceMessageId?: number
   }
   'message.saved': StoredChat & {
+    images?: readonly string[]
     messageId: number
     parentId: number | null
     role: 'user' | 'assistant'
@@ -147,6 +155,7 @@ export class HookBus implements Hooks {
     'cast.changed': new Set(),
     'persona.changed': new Set(),
     'atlas.changed': new Set(),
+    'lorebook.changed': new Set(),
     'lore.changed': new Set(),
     'preset.changed': new Set(),
     'preset.bound': new Set(),

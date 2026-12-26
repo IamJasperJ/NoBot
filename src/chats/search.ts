@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { setImmediate as yieldToServer } from 'node:timers/promises'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { selectedSegments } from './branch-path.ts'
+import { attachments, imageColumn } from './images.ts'
 import type { ChatCursor } from './store.ts'
 
 type Path = Pick<ChatCursor, 'id' | 'worldId' | 'leaf'>
@@ -23,7 +24,7 @@ export interface ChatMatch {
 }
 
 // Prepare once per search, even when scanning many chats. Restrict every window to one selected path.
-export function messageSearch(db: DatabaseSync, starred: boolean, visibleOnly = false) {
+export function messageSearch(db: DatabaseSync, starred: boolean, scope: 'chat' | 'world' = 'chat') {
   const ranges = db.prepare(`${selectedSegments(128)}
     SELECT first_id,last_id,m.parent_id FROM selected s CROSS JOIN messages m ON m.id=s.first_id
     WHERE m.chat_id=$chat ORDER BY last_id DESC`)
@@ -38,10 +39,12 @@ export function messageSearch(db: DatabaseSync, starred: boolean, visibleOnly = 
       leaf = parent === null ? null : Number(parent)
     }
   }
-  const base = `FROM messages WHERE chat_id=$chat AND id BETWEEN $low AND $high ${starred ? 'AND starred=1' : ''}`
+  const base = `FROM messages m WHERE chat_id=$chat AND id BETWEEN $low AND $high ${starred ? 'AND starred=1' : ''}`
   const boundary = db.prepare(`SELECT id ${base} ORDER BY id DESC LIMIT 1 OFFSET 511`)
-  const query = db.prepare(`SELECT id,speaker_name,content,created_at,role,starred ${base}
-    ${visibleOnly ? 'AND excluded=0' : ''} AND ($q='' OR instr(lower(content),lower($q))>0)
+  // Chat bookmarks can include image-only messages. World searches fetch only text excerpts.
+  const media = scope === 'chat' ? `,${imageColumn}` : ''
+  const query = db.prepare(`SELECT id,speaker_name,content,created_at,role,starred${media} ${base}
+    ${scope === 'world' ? 'AND excluded=0' : ''} AND ($q='' OR instr(lower(content),lower($q))>0)
     ORDER BY id DESC LIMIT $size`)
   return function* scan(chat: Path, text: string, size = 100) {
     for (const range of selected(chat)) {
@@ -58,6 +61,7 @@ export function messageSearch(db: DatabaseSync, starred: boolean, visibleOnly = 
           content: String(row.content),
           createdAt: Number(row.created_at),
           starred: Boolean(row.starred),
+          ...attachments(row.image_ids),
         }))
         yield rows
         size -= rows.length
@@ -85,7 +89,7 @@ export async function searchWorld(db: DatabaseSync, worldId: number, query: Chat
   if (!terms.length) throw new DomainError('EMPTY_SEARCH')
   const limit = query.limit ?? 40
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 101) throw new DomainError('INVALID_PAGE_SIZE')
-  const scan = messageSearch(db, false, true)
+  const scan = messageSearch(db, false, 'world')
   const anchor =
     query.after === undefined
       ? undefined

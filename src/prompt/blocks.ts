@@ -40,7 +40,7 @@ export function buildBlocks(round: Round, index: number, history: Message[], ope
     else enabled.set(p.identifier, p)
   }
 
-  const { persona, expand, format, example, unsupported, references, depth, note } = info
+  const { persona, expand, presetText, format, example, unsupported, references, depth, note } = info
   excluded.push(...info.excluded)
   const join = preset.groupMode === 'join'
   // In custom worlds, Join exposes only public profiles of other characters, even with imported presets.
@@ -75,9 +75,8 @@ export function buildBlocks(round: Round, index: number, history: Message[], ope
         if (main && round.selected.builtin && !assistant) break
         const prefer = main ? preset.preferCardPrompt : preset.preferCardInstructions
         const card = main ? char?.systemPrompt : char?.postHistoryInstructions
-        const template = expand(p.content)
         const override = card?.trim() && prefer && !p.forbidOverrides
-        const value = override ? expand(card!, template) : template
+        const value = override ? expand(card!, expand(p.content)) : presetText(id, p.content)
         if (value) add(value, { source: override ? `card.${id}` : id, required: true })
         break
       }
@@ -166,22 +165,23 @@ export function buildBlocks(round: Round, index: number, history: Message[], ope
         after = true
         break
       case 'groupNudge':
-        if (grouped && assistant) add(expand(p.content), { required: true })
+        if (grouped && assistant) add(presetText(id, p.content), { required: true })
         break
       case 'continueNudge':
         if (operation === 'continue')
           add(
-            expand(p.content, '', assistant, {
+            presetText(id, p.content, {
               lastchatmessage: history.length ? contentText(history.at(-1)!.content) : '',
             }),
             { required: true },
           )
         break
       case 'follow':
-        if (operation === 'follow' && history.at(-1)?.role === 'assistant') add(expand(p.content), { required: true })
+        if (operation === 'follow' && history.at(-1)?.role === 'assistant')
+          add(presetText(id, p.content), { required: true })
         break
       default:
-        add(expand(p.content))
+        add(presetText(id, p.content))
     }
   }
   return { blocks, excluded, unsupported: [...unsupported] }

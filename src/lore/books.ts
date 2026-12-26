@@ -1,0 +1,290 @@
+import { randomUUID } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
+import { z } from 'zod'
+import { Conflict, DomainError } from '../i18n/index.ts'
+import { transaction } from '../storage/database.ts'
+import { DEFAULT_WORLD_ID } from '../worlds/world.ts'
+import { type BookMeta, decodeBook, encodeBook } from './book-format.ts'
+import { bookEntries, bookView, catalog, pageEntries } from './book-view.ts'
+import { entrySchema, type LoreEntry, type LoreStore } from './store.ts'
+
+export const bookName = z.string().trim().min(1).max(120)
+export const bookDescription = z.string().max(40000)
+export const bookDetails = z.strictObject({ name: bookName, description: bookDescription.default('') })
+type Source = { entry: LoreEntry; original?: Record<string, unknown> }
+
+type View = ReturnType<typeof bookView>
+type Change = 'edit' | 'add' | 'hide'
+
+// Fields are scalars or arrays. JSON Merge Patch uses null to remove omitted fields.
+function diff(parent: Record<string, unknown>, next: Record<string, unknown>) {
+  const changes: Record<string, unknown> = {}
+  for (const key of new Set([...Object.keys(parent), ...Object.keys(next)])) {
+    if (JSON.stringify(parent[key] ?? null) !== JSON.stringify(next[key] ?? null)) changes[key] = next[key] ?? null
+  }
+  return changes
+}
+
+export class BookLibrary {
+  private readonly db: DatabaseSync
+  private readonly lore: LoreStore
+  constructor(db: DatabaseSync, lore: LoreStore) {
+    this.db = db
+    this.lore = lore
+  }
+
+  list(world: number, chat?: number) {
+    return catalog(this.db, world, chat)
+  }
+
+  private modify(
+    world: number,
+    id: string,
+    revision: number,
+    chat: number | undefined,
+    fn: (view: View, time: number) => void,
+    binding = false,
+  ) {
+    return transaction(this.db, () => {
+      const view = bookView(this.db, world, id, chat, revision)
+      if (!binding && view.info.readOnly) throw new Conflict('BOOK_NEEDS_SCOPE')
+      // A shared revision prevents saving stale edits after the book's inheritance changes.
+      const time = Math.max(Date.now(), view.info.updatedAt + 1)
+      fn(view, time)
+      this.db.prepare('UPDATE lorebooks SET revision=revision+1,updated_at=? WHERE id=?').run(time, id)
+      this.lore.bookChanged(world, id, binding ? (chat ?? null) : view.owner)
+      return bookView(this.db, world, id, chat).info
+    })
+  }
+
+  private write(world: number, view: View, entry: string, kind: Change, patch: object, time: number) {
+    const { owner, info } = view
+    if (kind === 'edit' && !Object.keys(patch).length) {
+      this.db
+        .prepare('DELETE FROM lorebook_overrides WHERE book_id=? AND chat_id IS ? AND entry_id=?')
+        .run(info.id, owner, entry)
+      return
+    }
+    this.db
+      .prepare(`INSERT INTO lorebook_overrides(world_id,chat_id,book_id,entry_id,kind,patch,updated_at)
+      VALUES(?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET kind=excluded.kind,patch=excluded.patch,updated_at=excluded.updated_at`)
+      .run(world, owner, info.id, entry, kind, JSON.stringify(patch), time)
+  }
+  private insertEntries(world: number, book: string, sources: Source[]) {
+    const insert = this.db.prepare(
+      'INSERT INTO book_entries(id,book_id,definition,original,updated_at) VALUES(?,?,?,?,?)',
+    )
+    for (const { entry, original } of sources)
+      insert.run(
+        randomUUID(),
+        book,
+        this.lore.encode(world, entry),
+        original ? JSON.stringify(original) : null,
+        Date.now(),
+      )
+  }
+  create(world: number, data: z.input<typeof bookDetails>, raw?: unknown) {
+    const parsed = raw === undefined ? null : decodeBook(raw)
+    const { name, description } = bookDetails.parse({
+      name: data.name,
+      description: data.description ?? parsed?.description,
+    })
+    const {
+      entries,
+      skipped,
+      name: _title,
+      description: _desc,
+      ...metadata
+    } = parsed ?? { entries: [], skipped: 0, name, description, extensions: {} }
+    return transaction(this.db, () => {
+      const id = randomUUID()
+      this.db
+        .prepare(
+          `INSERT INTO lorebooks(id,world_id,name,description,metadata,revision,updated_at) VALUES(?,?,?,?,?,1,?)`,
+        )
+        .run(id, world, name, description, JSON.stringify(metadata), Date.now())
+      this.insertEntries(world, id, entries)
+      this.lore.bookChanged(world, id)
+      return { id, count: entries.length, skipped }
+    })
+  }
+
+  copy(world: number, id: string, revision: number, name: string, chat?: number) {
+    return transaction(this.db, () => {
+      const { info } = bookView(this.db, world, id, chat, revision)
+      const copy = randomUUID()
+      this.db
+        .prepare(`INSERT INTO lorebooks(id,world_id,name,description,metadata,revision,updated_at)
+        SELECT ?,world_id,?,?,metadata,1,? FROM lorebooks WHERE id=?`)
+        .run(copy, bookName.parse(name), info.description, Date.now(), id)
+      const insert = this.db.prepare(
+        'INSERT INTO book_entries(id,book_id,definition,original,updated_at) VALUES(?,?,?,?,?)',
+      )
+      const rows = this.db.prepare(
+        `${bookEntries} SELECT definition,original,updated_at FROM resolved ORDER BY depth,seq`,
+      )
+      let count = 0
+      for (const row of rows.iterate({ world, book: id, chat: chat ?? null })) {
+        insert.run(randomUUID(), copy, row.definition!, row.original!, row.updated_at!)
+        count++
+      }
+      this.lore.bookChanged(world, copy)
+      return { id: copy, count }
+    })
+  }
+
+  link(world: number, id: string, revision: number, chat: number | null, enabled: boolean) {
+    if (chat === null && world === DEFAULT_WORLD_ID) throw new DomainError('BOOK_WORLD_DISABLED')
+    return this.modify(
+      world,
+      id,
+      revision,
+      chat ?? undefined,
+      () => {
+        if (chat === null) {
+          if (enabled)
+            this.db
+              .prepare('INSERT INTO world_lorebooks(world_id,book_id) VALUES(?,?) ON CONFLICT DO NOTHING')
+              .run(world, id)
+          else this.db.prepare('DELETE FROM world_lorebooks WHERE book_id=?').run(id)
+          return
+        }
+        if (!this.db.prepare('SELECT 1 FROM chats WHERE world_id=? AND id=?').get(world, chat))
+          throw new DomainError('CHAT_NOT_FOUND')
+        if (enabled)
+          this.db
+            .prepare('INSERT INTO lorebook_links(world_id,chat_id,book_id) VALUES(?,?,?) ON CONFLICT DO NOTHING')
+            .run(world, chat, id)
+        else this.db.prepare('DELETE FROM lorebook_links WHERE chat_id=? AND book_id=?').run(chat, id)
+      },
+      true,
+    )
+  }
+
+  reset(world: number, id: string, revision: number, chat?: number) {
+    return this.modify(world, id, revision, chat, ({ owner, info }) => {
+      if (info.scope === 'base') throw new Conflict('BOOK_NEEDS_SCOPE')
+      // Removing a world-only entry also removes chat overrides that have lost their source.
+      if (owner === null)
+        this.db
+          .prepare(`DELETE FROM lorebook_overrides WHERE book_id=? AND chat_id IS NOT NULL
+        AND entry_id IN (SELECT entry_id FROM lorebook_overrides WHERE book_id=? AND chat_id IS NULL AND kind='add')`)
+          .run(id, id)
+      this.db.prepare('DELETE FROM lorebook_overrides WHERE book_id=? AND chat_id IS ?').run(id, owner)
+    })
+  }
+
+  rename(world: number, id: string, revision: number, data: z.infer<typeof bookDetails>, chat?: number) {
+    return this.modify(world, id, revision, chat, (view, time) => {
+      if (view.info.scope === 'base') {
+        this.db.prepare('UPDATE lorebooks SET name=?,description=? WHERE id=?').run(data.name, data.description, id)
+      } else this.write(world, view, '', 'edit', diff(view.parent, data), time)
+    })
+  }
+
+  remove(world: number, id: string, revision: number) {
+    transaction(this.db, () => {
+      const { info } = bookView(this.db, world, id, undefined, revision)
+      if (info.worldLinked || info.links) throw new Conflict('BOOK_IN_USE')
+      this.db.prepare('DELETE FROM lorebooks WHERE id=?').run(id)
+      this.lore.bookChanged(world, id)
+    })
+  }
+
+  export(world: number, id: string, chat?: number) {
+    const { info } = bookView(this.db, world, id, chat)
+    const row = this.db.prepare('SELECT metadata FROM lorebooks WHERE id=?').get(id)!
+    const metadata = JSON.parse(String(row.metadata)) as Omit<BookMeta, 'name' | 'description'>
+    const rows = this.db
+      .prepare(`${bookEntries} SELECT definition,original FROM resolved ORDER BY depth,seq`)
+      .all({ world, book: id, chat: chat ?? null })
+    const book = encodeBook(
+      { ...metadata, name: info.name, description: info.description },
+      rows.map((row) => ({
+        entry: entrySchema.parse(JSON.parse(String(row.definition))),
+        original: row.original ? JSON.parse(String(row.original)) : undefined,
+      })),
+    )
+    return { book, skipped: rows.length - book.data.entries.length }
+  }
+
+  page(world: number, id: string, query: string, offset: number, limit: number, chat?: number) {
+    const { info } = bookView(this.db, world, id, chat)
+    // Only full-text search needs all merged bodies. Page by ID first to avoid reading text from previous pages.
+    const search = `WHERE instr(lower(json_extract(definition,'$.title')||' '||
+      json_extract(definition,'$.content')||' '||json_extract(definition,'$.keys')||' '||
+      json_extract(definition,'$.secondary')),lower($query))>0`
+    const rows = this.db
+      .prepare(`${query ? bookEntries : pageEntries}
+      SELECT id,updated_at AS updatedAt,json_extract(definition,'$.title') AS title,
+      json_extract(definition,'$.enabled') AS enabled,json_extract(definition,'$.priority') AS priority,
+      substr(json_extract(definition,'$.content'),1,96) AS preview
+      FROM resolved ${query ? search : ''} ORDER BY depth,seq ${query ? 'LIMIT $limit OFFSET $offset' : ''}`)
+      .all({ world, book: id, chat: chat ?? null, ...(query && { query }), limit: limit + 1, offset })
+    return {
+      info,
+      more: rows.length > limit,
+      entries: rows.slice(0, limit).map((row) => ({
+        id: String(row.id),
+        title: String(row.title),
+        enabled: !!row.enabled,
+        preview: String(row.preview),
+        priority: Number(row.priority),
+        updatedAt: Number(row.updatedAt),
+      })),
+    }
+  }
+
+  private row(world: number, book: string, id: string, chat?: number) {
+    const row = this.db
+      .prepare(`${bookEntries} SELECT source,parent,definition FROM resolved WHERE id=$id`)
+      .get({ world, book, chat: chat ?? null, id })
+    if (!row) throw new DomainError('BOOK_NOT_FOUND')
+    return row
+  }
+  entry(world: number, book: string, id: string, chat?: number) {
+    const { info } = bookView(this.db, world, book, chat)
+    const row = this.row(world, book, id, chat)
+    return { revision: info.revision, entry: entrySchema.parse(JSON.parse(String(row.definition))) }
+  }
+  change(world: number, book: string, revision: number, id: string | undefined, entry?: LoreEntry, chat?: number) {
+    return this.modify(world, book, revision, chat, (view, time) => {
+      if (!id && entry && view.info.scope === 'base') {
+        this.insertEntries(world, book, [{ entry }])
+        return
+      }
+      const definition = entry ? this.lore.encode(world, entry) : undefined
+      if (view.info.scope === 'base') {
+        if (!id) throw new DomainError('BOOK_NOT_FOUND')
+        const result = definition
+          ? this.db
+              .prepare('UPDATE book_entries SET definition=?,updated_at=? WHERE book_id=? AND id=?')
+              .run(definition, time, book, id)
+          : this.db.prepare('DELETE FROM book_entries WHERE book_id=? AND id=?').run(book, id)
+        if (!result.changes) throw new Conflict('BOOK_CONFLICT')
+        if (!entry) this.forgetEntry(book, id)
+        return
+      }
+      if (!id) {
+        if (!definition) throw new DomainError('BOOK_NOT_FOUND')
+        this.write(world, view, randomUUID(), 'add', JSON.parse(definition), time)
+        return
+      }
+      const row = this.row(world, book, id, chat)
+      const parent = view.owner === null ? row.source : row.parent
+      if (!definition) {
+        if (parent === null) this.forgetEntry(book, id, view.owner)
+        else this.write(world, view, id, 'hide', {}, time)
+        return
+      }
+      const value = JSON.parse(definition)
+      if (parent === null) this.write(world, view, id, 'add', value, time)
+      else this.write(world, view, id, 'edit', diff(JSON.parse(String(parent)), value), time)
+    })
+  }
+  private forgetEntry(book: string, id: string, owner: number | null = null) {
+    this.db
+      .prepare('DELETE FROM lorebook_overrides WHERE book_id=? AND entry_id=? AND (? IS NULL OR chat_id=?)')
+      .run(book, id, owner, owner)
+  }
+}

@@ -1,4 +1,5 @@
 import { contentText, type Message, type SystemMessage } from '@earendil-works/pi-ai'
+import { imageRefs } from '../chats/images.ts'
 import { localReply } from '../chats/message.ts'
 import { DomainError } from '../i18n/index.ts'
 import type { Block } from './blocks.ts'
@@ -57,20 +58,25 @@ function allocate(
     }
   }
   // Reserve the current input before fitting pinned examples, lore, and other high-priority blocks.
+  // Limit images even in large contexts. Trim whole turns so the current input keeps all its attachments.
+  let remainingImages = 12
   let start = history.length
   while (start > 0) {
     let from = start
     let amount = 0
+    let images = 0
     do {
       const m = history[--from]!
       amount += messageCost(m, meter)
+      images += imageRefs(m)?.length ?? 0
       if (m.role === 'user') break
     } while (from > 0)
     if (start === history.length) {
       reserve('chatHistory', amount)
       for (const b of optional) if (b.priority >= 75) fit(b)
-    } else if (amount > left) break
+    } else if (amount > left || images > remainingImages) break
     else left -= amount
+    remainingImages -= images
     start = from
   }
   for (const b of optional) if (b.priority < 75 || !history.length) fit(b)
@@ -141,7 +147,12 @@ export function layout(
     const item = retained[i]
     if (!item) continue
     const prev = messages.at(-1)
-    if (item.role === 'user' && prev?.role === 'user' && placements.at(-1)?.message === messages.length - 1) {
+    if (
+      item.role === 'user' &&
+      prev?.role === 'user' &&
+      !imageRefs(prev) &&
+      placements.at(-1)?.message === messages.length - 1
+    ) {
       const content = typeof item.content === 'string' ? [{ type: 'text' as const, text: item.content }] : item.content
       messages[messages.length - 1] = {
         ...item,

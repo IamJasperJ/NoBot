@@ -3,13 +3,32 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { HookBus } from '../hooks/bus.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { transaction } from '../storage/database.ts'
-import { type Character, type CharacterPatch, type NewCharacter, parseCharacter, patchCharacter } from './character.ts'
+import {
+  type Character,
+  type CharacterData,
+  type CharacterPatch,
+  type NewCharacter,
+  parseCharacter,
+  patchCharacter,
+} from './character.ts'
+import { cardImpact } from './removal.ts'
 
-export function readCharacterData(row: { name: unknown; avatar: unknown; definition: unknown }) {
+export function readCharacterData(row: { name: unknown; avatar: unknown; definition: unknown; assets?: unknown }) {
   const definition: unknown = JSON.parse(String(row.definition))
   if (!definition || typeof definition !== 'object' || Array.isArray(definition))
     throw new DomainError('INVALID_CHARACTER_CARD')
+  if (row.assets != null) {
+    if (!('v3' in definition) || !definition.v3 || typeof definition.v3 !== 'object')
+      throw new DomainError('INVALID_CHARACTER_CARD')
+    definition.v3 = { ...definition.v3, assets: JSON.parse(String(row.assets)) }
+  }
   return parseCharacter({ ...definition, name: row.name, avatar: row.avatar })
+}
+
+function encodeCard({ name, avatar, v3, ...fields }: CharacterData) {
+  const { assets, ...metadata } = v3 ?? {}
+  const definition = JSON.stringify(v3 ? { ...fields, v3: metadata } : fields)
+  return { name, avatar, definition, assets }
 }
 
 export interface CatalogQuery {
@@ -80,10 +99,14 @@ export class CharacterStore {
   }
 
   private read(id: string) {
-    const row = this.db.prepare('SELECT * FROM characters WHERE id = ?').get(id)
+    const row = this.db
+      .prepare(
+        'SELECT c.*, a.assets FROM characters c LEFT JOIN character_assets a ON c.id=a.character_id WHERE c.id=?',
+      )
+      .get(id)
     if (!row) throw new DomainError('CHARACTER_NOT_FOUND')
     return {
-      data: readCharacterData({ name: row.name, avatar: row.avatar, definition: row.definition }),
+      data: readCharacterData({ name: row.name, avatar: row.avatar, definition: row.definition, assets: row.assets }),
       id,
       createdAt: Number(row.created_at),
       updatedAt: Number(row.updated_at),
@@ -96,19 +119,30 @@ export class CharacterStore {
     return { ...data, ...metadata }
   }
 
+  private saveAssets(id: string, assets: NonNullable<CharacterData['v3']>['assets']) {
+    if (!assets) return
+    this.db
+      .prepare(`INSERT INTO character_assets VALUES (?,?)
+      ON CONFLICT(character_id) DO UPDATE SET assets=excluded.assets`)
+      .run(id, JSON.stringify(assets))
+  }
+
   create(input: NewCharacter) {
-    const { name, avatar, ...definition } = parseCharacter(input)
+    const { name, avatar, definition, assets } = encodeCard(parseCharacter(input))
     const id = randomUUID()
     const now = Date.now()
-    this.db
-      .prepare(`
-      INSERT INTO characters(id, name, avatar, definition, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `)
-      .run(id, name, avatar, JSON.stringify(definition), now, now)
-    const card = this.get(id)
-    this.hooks?.emit('character.changed', { worldId: null, characterId: id, change: 'created' })
-    return card
+    return transaction(this.db, () => {
+      this.db
+        .prepare(`
+        INSERT INTO characters(id, name, avatar, definition, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `)
+        .run(id, name, avatar, definition, now, now)
+      this.saveAssets(id, assets)
+      const card = this.get(id)
+      this.hooks?.emit('character.changed', { worldId: null, characterId: id, change: 'created' })
+      return card
+    })
   }
 
   // Copy the base definition only. The avatar is content-addressed; chat and world bindings belong to the source ID.
@@ -122,18 +156,25 @@ export class CharacterStore {
 
   update(id: string, patch: CharacterPatch) {
     const { data, updatedAt } = this.read(id)
-    const { name, avatar, ...definition } = patchCharacter(data, patch)
+    const { name, avatar, definition, assets } = encodeCard(patchCharacter(data, patch))
     // Reject stale writes if another client has updated the card.
-    const result = this.db
-      .prepare(`
-      UPDATE characters SET name = ?, avatar = ?, definition = ?, updated_at = max(updated_at + 1, ?)
-      WHERE id = ? AND updated_at = ?
-    `)
-      .run(name, avatar, JSON.stringify(definition), Date.now(), id, updatedAt)
-    if (!result.changes) throw new Conflict('CHARACTER_CONFLICT')
-    const card = this.get(id)
-    this.hooks?.emit('character.changed', { worldId: null, characterId: id, change: 'updated' })
-    return card
+    return transaction(this.db, () => {
+      const result = this.db
+        .prepare(`
+        UPDATE characters SET name = ?, avatar = ?, definition = ?, updated_at = max(updated_at + 1, ?)
+        WHERE id = ? AND updated_at = ?
+      `)
+        .run(name, avatar, definition, Date.now(), id, updatedAt)
+      if (!result.changes) throw new Conflict('CHARACTER_CONFLICT')
+      if (patch.v3?.assets) this.saveAssets(id, assets)
+      const card = this.get(id)
+      this.hooks?.emit('character.changed', { worldId: null, characterId: id, change: 'updated' })
+      return card
+    })
+  }
+
+  removal(id: string) {
+    return cardImpact(this.db, id)
   }
 
   // Archiving preserves the character ID so chats can still reference the card.

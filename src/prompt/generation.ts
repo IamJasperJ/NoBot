@@ -69,6 +69,16 @@ function accepts(model: Model<Api>, field: keyof typeof samplingFields) {
   return field === 'topP' || field === 'frequencyPenalty' || field === 'presencePenalty' || field === 'stop'
 }
 
+export function generationCapabilities(model: Model<Api>) {
+  const optional = (Object.keys(samplingFields) as (keyof typeof samplingFields)[]).filter((key) => accepts(model, key))
+  return {
+    supported: ['contextWindow', 'maxTokens', 'temperature', ...optional],
+    contextWindow: model.contextWindow,
+    maxTokens: model.maxTokens,
+    reasoning: model.reasoning,
+  }
+}
+
 // Resolve the preset once so the preview, context budget and every tool round use the same settings.
 export function planGeneration(
   model: Model<Api>,

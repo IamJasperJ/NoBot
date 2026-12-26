@@ -20,6 +20,7 @@ type Running = SpeakerContext & { runId: string }
 type Write = Chat & {
   characterId: string | null
   kind: 'player' | 'character' | 'narrator' | 'edit' | 'greeting'
+  images?: readonly string[]
   text: string
   preview: boolean
 }

@@ -34,13 +34,14 @@ test('Direct chats use preset content and dialogue without adding an identity af
   const session = new ChatSession(store, chat)
   const ask = { type: 'ask' as const, text: '早安，{{char}}' }
   const preview = session.preview(model, ask)
+  const rendered = '早安，Mia'
   assert.equal(session.agent.state.systemPrompt, '')
   assert.deepEqual(preview.messages, [
     {
       role: 'system',
       content: "Write Mia's next reply in a fictional chat between Mia and Lin.\n\n[Start a new Chat]",
     },
-    { role: 'user', content: ask.text },
+    { role: 'user', content: rendered },
   ])
   fake.setResponses([
     (ctx) => {
@@ -53,7 +54,7 @@ test('Direct chats use preset content and dialogue without adding an identity af
     (ctx) => {
       assert.deepEqual(
         ctx.messages.map((m) => contentText(m.content)),
-        [preview.messages[0]!.content, ask.text, '早。'],
+        [preview.messages[0]!.content, rendered, '早。'],
       )
       return fauxAssistantMessage('吃过早餐吗？')
     },
@@ -62,11 +63,11 @@ test('Direct chats use preset content and dialogue without adding an identity af
   await session.follow(model)
   assert.deepEqual(
     session.history().map((m) => m.content),
-    [ask.text, '早。', '吃过早餐吗？'],
+    [rendered, '早。', '吃过早餐吗？'],
   )
   session.clear()
   assert.equal(session.agent.state.systemPrompt, '')
-  assert.deepEqual(session.preview(model, ask).messages, [{ role: 'user', content: ask.text }])
+  assert.deepEqual(session.preview(model, ask).messages, [{ role: 'user', content: '早安，NoBot' }])
 })
 
 test('Group prompts nudge each speaker once and keep names out of saved replies', async (t) => {
@@ -170,4 +171,77 @@ test('Tavern template overrides apply only to their intended prompt sections and
   assert.doesNotMatch(JSON.stringify(draft.messages), /MAIN|NEXT|CONT|值班人员/)
   const summary = session.preview(model, { type: 'summarize' })
   assert.doesNotMatch(JSON.stringify(summary.messages), /DRAFT|MAIN|NEXT|CONT|值班人员/)
+})
+test('Chat macros respect the history filter and resolve the actual mention before sending', async (t) => {
+  const { store, roster, first, second, fake } = setup(t)
+  const chat = store.start(1, { ...roster, actors: [first.id, second.id] }, { mode: 'natural' }, 'HIDDEN_FROM_PROMPT')
+  store.hooks.use('history', () => [])
+  const session = new ChatSession(store, chat)
+  const text = '@Kai, {{char}} meets {{user}}. {{lastMessage}} {{random::a::b}}'
+  const preview = session.preview(model, { type: 'ask', text })
+  const previewText = preview.messages.map((m) => m.content)
+  assert.doesNotMatch(previewText.join(' '), /HIDDEN_FROM_PROMPT/)
+  assert.match(previewText.join(' '), /@Kai, Kai meets Lin\./)
+  fake.setResponses([
+    (ctx) => {
+      assert.deepEqual(
+        ctx.messages.map((m) => contentText(m.content)),
+        previewText,
+      )
+      return fauxAssistantMessage('{{char}} greets {{user}}.')
+    },
+  ])
+  await session.ask(model, text)
+  assert.equal(session.history().at(-1)?.content, 'Kai greets Lin.')
+})
+test('Regeneration uses the former speaker and player, with read-only variables from this round', async (t) => {
+  const { store, roster, second, fake } = setup(t)
+  const { preset } = importPreset({ main_prompt: '{{setvar::scene::bridge}}Scene: {{.scene}}' })
+  let chat = store.start(1, roster, { promptPreset: store.prompts.create(preset).id })
+  chat = store.variables.update(chat, { macros: true, tools: false })
+  const session = new ChatSession(store, chat)
+  const template = '{{char}} / {{user}} / {{getvar::scene}}'
+  fake.setResponses([fauxAssistantMessage(template), fauxAssistantMessage(`Again: ${template}`)])
+  await session.ask(model, 'go')
+  assert.equal(session.history().at(-1)?.content, 'Mia / Lin / bridge')
+  chat = store.configure(session.currentChat!, {}, { actors: [second.id], player: null, muted: [] })
+  const retry = new ChatSession(store, chat)
+  await retry.retry(model)
+  assert.equal(retry.history().at(-1)?.content, 'Again: Mia / Lin / bridge')
+})
+test('Flat chat presets, structured prompt overrides and unordered custom blocks survive import', (t) => {
+  const { store, roster, first } = setup(t)
+  store.characters.update(first.id, { description: 'Biography of {{char}}', alternateGreetings: ['Welcome {{user}}'] })
+  const source = {
+    main_prompt: 'Main {{char}}',
+    nsfw_prompt: 'Extra',
+    jailbreak_prompt: 'End {{user}}',
+    impersonation_prompt: 'Write for {{user}}',
+    temperature: 1.75,
+    top_k: 60,
+  }
+  const { preset } = importPreset(source, 'Flat', undefined, true)
+  assert.equal(preset.generation?.temperature, 1.75)
+  assert.equal(preset.generation?.topK, 60)
+  assert.equal(preset.formats.impersonation, source.impersonation_prompt)
+  const preview = (p: typeof preset) => {
+    const chat = store.start(1, roster, { promptPreset: store.prompts.create(p).id })
+    return new ChatSession(store, chat)
+      .preview(model, { type: 'ask', text: 'check' })
+      .messages.map((m) => m.content)
+      .join('\n')
+  }
+  assert.match(preview(preset), /Main Mia.*Extra.*End Lin/s)
+  const merged = importPreset({
+    ...source,
+    prompts: [
+      { identifier: 'main', content: 'New {{charDescription}} / {{greeting::1}}' },
+      { identifier: 'custom', content: 'Custom {{model}} {{input}} {{maxResponse}}' },
+      { identifier: 'disabled', enabled: false, content: 'hidden' },
+    ],
+  }).preset
+  const wire = preview(merged)
+  assert.match(wire, /New Biography of Mia \/ Welcome Lin/)
+  assert.match(wire, /Custom rp check \d+/)
+  assert.doesNotMatch(wire, /Main Mia|hidden/)
 })

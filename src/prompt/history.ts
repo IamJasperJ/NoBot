@@ -1,6 +1,9 @@
 import { contentText, type Message } from '@earendil-works/pi-ai'
+import type { PlayerMessage } from '../chats/images.ts'
 import { localReply } from '../chats/message.ts'
 import { labelMessage, type Speakers, withSpeaker } from '../chats/participant.ts'
+import { applyRules, type MacroRenderer } from '../regex/apply.ts'
+import type { Round } from './context.ts'
 import type { Preset } from './preset.ts'
 
 export function isDialogue(message: Message): message is Extract<Message, { role: 'user' | 'assistant' }> {
@@ -9,6 +12,51 @@ export function isDialogue(message: Message): message is Extract<Message, { role
     (message.role === 'assistant' &&
       message.stopReason !== 'toolUse' &&
       !message.content.some((b) => b.type === 'toolCall'))
+  )
+}
+
+// Project dialogue for this prompt while retaining bylines, images and tool history in the original session.
+export function contextMessages(
+  rules: Round['regex'],
+  previous: Message[],
+  text?: string,
+  scanMessages?: Message[],
+  render?: MacroRenderer,
+) {
+  if (!rules.length) return { previous, text, scanMessages }
+  return applyRules(
+    rules,
+    (transform) => {
+      function project(messages: Message[]) {
+        // Count new input at depth zero. Tool steps and system instructions do not count as dialogue.
+        let depth = Number(text !== undefined)
+        const result = messages.slice()
+        for (let i = result.length - 1; i >= 0; i--) {
+          const message = result[i]! as Message & { speakerId?: string }
+          if (!isDialogue(message)) continue
+          if (message.role === 'assistant') {
+            const body = transform('assistant', contentText(message.content), depth, message.speakerId)
+            result[i] = { ...message, content: [{ type: 'text', text: body }] }
+          } else {
+            const content =
+              typeof message.content === 'string'
+                ? transform('user', message.content, depth)
+                : message.content.map((part) =>
+                    part.type === 'text' ? { ...part, text: transform('user', part.text, depth) } : part,
+                  )
+            result[i] = { ...message, content }
+          }
+          depth++
+        }
+        return result
+      }
+      return {
+        previous: project(previous),
+        text: text === undefined ? undefined : transform('user', text, 0),
+        scanMessages: scanMessages && project(scanMessages),
+      }
+    },
+    render,
   )
 }
 
@@ -65,6 +113,7 @@ export function retainHistory(messages: Message[], limit: number) {
   return messages
 }
 
-export function playerMessage(text: string, name?: string) {
-  return labelMessage(withSpeaker({ role: 'user', content: text, timestamp: 0 }, name))
+export function playerMessage(text: string, name?: string, images?: string[]) {
+  const player: PlayerMessage = { role: 'user', content: text, timestamp: 0, ...(images && { images }) }
+  return labelMessage(withSpeaker(player, name))
 }

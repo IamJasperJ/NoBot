@@ -120,7 +120,7 @@ export class HookFlow {
 }
 
 function nextText(previous: string, next: unknown, limit: number) {
-  if (next === undefined) return previous
+  if (next === undefined || next === previous) return previous
   if (typeof next !== 'string' || !next.trim() || next.length > limit) invalid()
   return next
 }

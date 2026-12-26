@@ -1,6 +1,34 @@
 import { z } from 'zod'
 import { DomainError } from '../i18n/index.ts'
 
+export const editableV3 = z.strictObject({
+  nickname: z
+    .string()
+    .max(120)
+    .regex(/^[^\r\n]*$/)
+    .optional(),
+  group_only_greetings: z.array(z.string().max(40000)).max(100),
+})
+
+// Keep V3 metadata on the base card. Generation never fetches asset URIs or runs scripts.
+const v3Fields = z.object({
+  ...editableV3.shape,
+  creator_notes_multilingual: z.record(z.string(), z.string()).optional(),
+  source: z.array(z.string()).optional(),
+  creation_date: z.number().nonnegative().optional(),
+  modification_date: z.number().nonnegative().optional(),
+  assets: z
+    .array(
+      z.looseObject({
+        type: z.string().min(1),
+        name: z.string(),
+        uri: z.string().min(1),
+        ext: z.string().min(1),
+      }),
+    )
+    .optional(),
+})
+
 // Fill in required V2 fields and preserve extensions. Keep runtime activation state out of the card.
 const extensionsSchema = z.record(z.string(), z.unknown()).default({})
 export const characterBook = z.looseObject({
@@ -12,6 +40,7 @@ export const characterBook = z.looseObject({
       extensions: extensionsSchema,
       enabled: z.boolean().default(true),
       insertion_order: z.number().default(100),
+      use_regex: z.boolean().optional(),
     }),
   ),
   scan_depth: z.number().int().nonnegative().optional(),
@@ -40,6 +69,7 @@ export interface CharacterData {
   characterVersion: string
   characterBook: z.infer<typeof characterBook> | null
   extensions: Record<string, unknown>
+  v3?: z.infer<typeof v3Fields>
 }
 
 export interface Character extends CharacterData {
@@ -94,6 +124,7 @@ function normalizeCharacter(value: unknown, base?: CharacterData): CharacterData
   // World and chat overrides cannot change the lorebook, so reuse its validated entries.
   let book = base?.characterBook ?? null
   if (value.characterBook !== book) book = value.characterBook == null ? null : characterBook.parse(value.characterBook)
+  const v3 = value.v3 === base?.v3 ? base?.v3 : v3Fields.parse(value.v3)
   const data = {
     name,
     talkativeness,
@@ -113,6 +144,7 @@ function normalizeCharacter(value: unknown, base?: CharacterData): CharacterData
     characterVersion: text(value.characterVersion, 'characterVersion'),
     characterBook: book,
     extensions,
+    ...(v3 && { v3 }),
   }
   for (const key of Object.keys(value)) {
     if (!Object.hasOwn(data, key)) throw new DomainError('UNKNOWN_CHARACTER_FIELD', { key })
@@ -124,5 +156,6 @@ export function patchCharacter(current: CharacterData, patch: unknown): Characte
   if (!isObject(patch)) throw new DomainError('INVALID_CHARACTER_PATCH')
   const next = { ...current, ...patch }
   if (isObject(patch.extensions)) next.extensions = { ...current.extensions, ...patch.extensions }
+  if (current.v3 && isObject(patch.v3)) next.v3 = { ...current.v3, ...patch.v3 }
   return normalizeCharacter(next, current)
 }

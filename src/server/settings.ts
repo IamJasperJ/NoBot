@@ -1,9 +1,12 @@
 import type { Hono } from 'hono'
 import { z } from 'zod'
 import { DomainError } from '../i18n/index.ts'
+import { generationCapabilities } from '../prompt/generation.ts'
+import { discoverModels } from '../providers/discover.ts'
+import { endpointInput, listEndpoints, removeEndpoint, saveEndpoint } from '../providers/endpoints.ts'
 import { defaultModel, listProviders, modelRequest, models, resolveModel, saveKey } from '../providers/models.ts'
 import { modelSchema, preferencesSchema } from '../storage/preferences.ts'
-import { input, type Services, uuid } from './input.ts'
+import { id, input, type Services, uuid } from './input.ts'
 
 const loginProvider = z.enum(['openai', 'openai-codex'])
 
@@ -17,22 +20,40 @@ export function settingsRoutes(app: Hono, { store, auth }: Services) {
   app.get('/api/providers', async (c) =>
     c.json({
       providers: await listProviders(),
+      endpoints: listEndpoints(),
       defaultModel: defaultModel(),
       pending: auth.get()?.status === 'waiting' ? auth.get()?.id : null,
     }),
   )
+  app.get('/api/providers/capabilities', (c) => {
+    const model = modelSchema.parse(c.req.query('model') || store.preferences.read().model || defaultModel())
+    const selected = resolveModel(model)
+    return c.json({ model, label: selected.name, ...generationCapabilities(selected) })
+  })
+  app.post('/api/providers/:id/models', async (c) => c.json(await discoverModels(c.req.param('id'), c.req.raw.signal)))
+  app.post('/api/endpoints', async (c) => c.json(await saveEndpoint(await input(c, endpointInput)), 201))
+  app.put('/api/endpoints/:id', async (c) => {
+    const { revision, ...values } = await input(c, endpointInput.extend({ revision: id }))
+    return c.json(await saveEndpoint(values, { id: c.req.param('id'), revision }))
+  })
+  app.delete('/api/endpoints/:id', async (c) => {
+    const key = c.req.param('id')
+    const { revision } = await input(c, z.strictObject({ revision: id }))
+    await removeEndpoint(key, revision, () => defaultModel().startsWith(`${key}/`) || store.usesConnection(key))
+    return c.json({ ok: true })
+  })
   app.post('/api/providers/test', async (c) => {
     const data = await input(c, z.strictObject({ model: modelSchema }))
     const { model, apiKey } = await modelRequest(data.model)
     const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(20000)])
     try {
-      const reply = await models.completeSimple(
-        model,
-        {
-          messages: [{ role: 'user', content: 'Respond with OK.', timestamp: Date.now() }],
-        },
-        { apiKey, signal, maxTokens: 128 },
-      )
+      const options = { apiKey, signal, maxTokens: Math.min(128, model.maxTokens) }
+      const message = { role: 'user' as const, content: 'Respond with OK.', timestamp: Date.now() }
+      const context = { messages: [message] }
+      const reply =
+        model.provider === 'compatible'
+          ? await models.complete(model, context, options)
+          : await models.completeSimple(model, context, options)
       if (reply.stopReason === 'stop' || reply.stopReason === 'length') return c.json({ ok: true })
     } catch {
       // Provider errors can contain request headers. Report only whether the connection succeeded.

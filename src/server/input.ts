@@ -1,5 +1,6 @@
 import type { Context } from 'hono'
 import { z } from 'zod'
+import { replyModes } from '../../shared/group.ts'
 import { characterBook } from '../characters/character.ts'
 import type { ChatStore } from '../chats/store.ts'
 import { Conflict, DomainError, type Translator } from '../i18n/index.ts'
@@ -65,7 +66,7 @@ export const roster = z.strictObject({
 export const options = z
   .strictObject({
     title: short.trim().min(1),
-    mode: z.enum(['round', 'manual', 'all', 'natural', 'pooled']),
+    mode: z.enum(replyModes),
     allowSelfReplies: z.boolean(),
     quickReplies,
     pinned: z.boolean(),

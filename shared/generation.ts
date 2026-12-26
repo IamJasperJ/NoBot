@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { hasContent, playerContent } from './images.ts'
 
 const id = z.number().int().positive()
 const key = z.string().uuid()
@@ -9,10 +10,14 @@ const otherOperations = [
   z.strictObject({ type: z.literal('follow'), target: key.optional() }),
   z.strictObject({ type: z.literal('continue') }),
   z.strictObject({ type: z.literal('summarize') }),
-  z.strictObject({ type: z.literal('auto'), count: z.number().int().min(1).max(8) }),
+  z.strictObject({
+    type: z.literal('auto'),
+    count: z.number().int().min(1).max(8),
+    delaySeconds: z.number().int().min(1).max(999).optional(),
+  }),
 ] as const
 export const operation = z.discriminatedUnion('type', [
-  ask.extend({ text: z.string().trim().min(1).max(40000) }),
+  ask.extend(playerContent).refine(hasContent),
   impersonate.extend({ hint: z.string().trim().max(4000).optional() }),
   ...otherOperations,
 ])

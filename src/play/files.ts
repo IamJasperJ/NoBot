@@ -1,7 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { Worker } from 'node:worker_threads'
 import type { NewRoster } from '../characters/persona.ts'
+import { type CardRemoval, type CardRemovalResult, publishCardRemoval, removeCard } from '../characters/removal.ts'
 import type { ChatOptions } from '../chats/group.ts'
+import { publishRemoval, type RemovalResult, type RemovalTarget } from '../chats/removal.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
 import type { ErrorCode } from '../i18n/en.ts'
 import { Conflict, DomainError, translator } from '../i18n/index.ts'
@@ -19,8 +21,13 @@ export interface NewChat {
   swipes?: boolean
 }
 
-export type HistoryJob = { kind: 'fork'; request: ForkRequest } | { kind: 'import'; worldId: number; request: NewChat }
-type Result = { cursor: ChatCursor } | { code: ErrorCode; conflict: boolean }
+type ChatJob =
+  | { kind: 'fork'; request: ForkRequest }
+  | { kind: 'import'; worldId: number; request: NewChat }
+  | { kind: 'remove'; chat: ChatCursor; target: RemovalTarget }
+export type HistoryJob = ChatJob | { kind: 'card'; request: CardRemoval }
+type WriteResult = RemovalResult | CardRemovalResult
+type Result = WriteResult | { code: ErrorCode; conflict: boolean }
 
 export function createAndSelect(store: ChatStore, worldId: number, data: NewChat) {
   const history =
@@ -37,9 +44,9 @@ export function createAndSelect(store: ChatStore, worldId: number, data: NewChat
   })
 }
 
-// Only the committed cursor or a known error code returns to the server. A bulk copy never replays messages.
+// Workers return committed changes or known error codes without copying chat text to the server.
 function background(file: string, job: HistoryJob) {
-  return new Promise<ChatCursor>((resolve, reject) => {
+  return new Promise<WriteResult>((resolve, reject) => {
     const worker = new Worker(new URL('./history-worker.ts', import.meta.url), {
       workerData: { file, job },
       execArgv: [],
@@ -52,7 +59,7 @@ function background(file: string, job: HistoryJob) {
     worker.once('error', reject)
     worker.once('exit', (status) => {
       if (status !== 0 || !result) reject(new DomainError('HISTORY_WRITE_FAILED'))
-      else if ('cursor' in result) resolve(result.cursor)
+      else if (!('code' in result)) resolve(result)
       else reject(result.conflict ? new Conflict(result.code) : new DomainError(result.code))
     })
   })
@@ -61,7 +68,8 @@ function background(file: string, job: HistoryJob) {
 export class ChatFiles {
   private readonly store: ChatStore
   private readonly db: DatabaseSync
-  private pending?: Promise<ChatCursor>
+  private pending?: Promise<WriteResult>
+  private readonly removingIds = new Set<number>()
 
   constructor(store: ChatStore, db: DatabaseSync) {
     this.store = store
@@ -93,33 +101,68 @@ export class ChatFiles {
     return this.run({ kind: 'fork', request: { chat, messageId, title: name } }, large ? file : null)
   }
 
+  removing(chat: ChatCursor) {
+    return this.removingIds.has(chat.id)
+  }
+
+  async remove(chat: ChatCursor, target: RemovalTarget) {
+    const file = this.db.location()
+    const from = target.mode === 'chat' ? 0 : target.mode === 'messages' ? Math.min(...target.ids) : target.id
+    if (
+      !file ||
+      !this.db.prepare('SELECT 1 FROM messages WHERE chat_id=? AND id>=? LIMIT 1 OFFSET 1000').get(chat.id, from)
+    )
+      return this.store.remove(chat, target)
+    return this.run({ kind: 'remove', chat, target }, file)
+  }
+
+  async removeCard(request: CardRemoval, chatIds: number[]) {
+    const result = await this.write({ kind: 'card', request }, this.db.location(), chatIds)
+    if (!('deleted' in result)) throw new DomainError('HISTORY_WRITE_FAILED')
+    publishCardRemoval(this.store.hooks, result)
+    return result
+  }
+
   // SQLite serializes writes. Keep one bulk job per store and never wait for a worker inside a transaction.
-  private async run(job: HistoryJob, file: string | null) {
+  private async write(job: HistoryJob, file: string | null, ids: number[]) {
     if (this.db.isTransaction || this.pending) throw new Conflict('HISTORY_WRITE_BUSY')
     try {
+      for (const id of ids) this.removingIds.add(id)
       if (file) this.pending = background(file, job)
-      else if (job.kind === 'fork') this.pending = Promise.resolve(forkChat(this.db, job.request))
+      else if (job.kind === 'card') this.pending = Promise.resolve(removeCard(this.db, job.request))
+      else if (job.kind === 'fork') this.pending = Promise.resolve({ cursor: forkChat(this.db, job.request) })
       else throw new DomainError('HISTORY_WRITE_FAILED')
-      const cursor = await this.pending
-      const { worldId, id: chatId, revision, leaf } = cursor
-      this.store.hooks.emit('chat.selected', { worldId, chatId })
-      this.store.hooks.emit('chat.changed', {
-        worldId,
-        chatId,
-        revision,
-        leaf,
-        ...(job.kind === 'fork'
-          ? { change: 'forked', sourceChatId: job.request.chat.id, sourceMessageId: job.request.messageId }
-          : { change: 'imported' }),
-      })
-      if (job.kind === 'import') {
-        if (job.request.options.promptPreset !== undefined)
-          this.store.hooks.emit('preset.bound', { worldId, chatId, presetId: job.request.options.promptPreset })
-        if (job.request.location) this.store.hooks.emit('atlas.changed', { worldId, chatId, change: 'location' })
-      }
-      return cursor
+      return await this.pending
     } finally {
       this.pending = undefined
+      this.removingIds.clear()
     }
+  }
+
+  private async run(job: ChatJob, file: string | null) {
+    const result = await this.write(job, file, job.kind === 'remove' ? [job.chat.id] : [])
+    if (!('cursor' in result)) throw new DomainError('HISTORY_WRITE_FAILED')
+    const { cursor } = result
+    if (job.kind === 'remove') {
+      publishRemoval(this.store.hooks, job.target, result)
+      return cursor
+    }
+    const { worldId, id: chatId, revision, leaf } = cursor
+    this.store.hooks.emit('chat.selected', { worldId, chatId })
+    this.store.hooks.emit('chat.changed', {
+      worldId,
+      chatId,
+      revision,
+      leaf,
+      ...(job.kind === 'fork'
+        ? { change: 'forked', sourceChatId: job.request.chat.id, sourceMessageId: job.request.messageId }
+        : { change: 'imported' }),
+    })
+    if (job.kind === 'import') {
+      if (job.request.options.promptPreset !== undefined)
+        this.store.hooks.emit('preset.bound', { worldId, chatId, presetId: job.request.options.promptPreset })
+      if (job.request.location) this.store.hooks.emit('atlas.changed', { worldId, chatId, change: 'location' })
+    }
+    return cursor
   }
 }

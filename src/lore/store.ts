@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
+import { bookData } from '../../shared/lorebook.ts'
 import type { ChatCursor } from '../chats/store.ts'
 import type { HookBus } from '../hooks/bus.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { promptRole } from '../prompt/preset.ts'
 import { transaction } from '../storage/database.ts'
 import { DEFAULT_WORLD_ID } from '../worlds/world.ts'
+import { promptEntries } from './book-view.ts'
 import type { LoreVectorIndex } from './vectors.ts'
 
 const words = z
@@ -36,6 +38,7 @@ export const entrySchema = z.strictObject({
   characterIds: z.array(z.string().min(1).max(128)).max(100).default([]),
   priority: z.number().int().min(-1000000).max(1000000).default(100),
   insertionOrder: z.number().int().min(-1000000).max(1000000).optional(),
+  useRegex: z.boolean().optional(),
   caseSensitive: z.boolean().nullish(),
   matchWholeWords: z.boolean().nullish(),
   group: z.string().trim().max(1000).default(''),
@@ -92,6 +95,7 @@ const foreignEntry = z.looseObject({
   priority: z.number().optional(),
   insertion_order: z.number().optional(),
   order: z.number().optional(),
+  use_regex: z.boolean().optional(),
   case_sensitive: z.boolean().optional(),
   caseSensitive: z.boolean().nullable().optional(),
   selective: z.boolean().optional(),
@@ -99,11 +103,12 @@ const foreignEntry = z.looseObject({
   extensions: z.record(z.string(), z.unknown()).nullish(),
 })
 
-function restricted(data: Record<string, unknown> | null | undefined) {
+export function restricted(data: Record<string, unknown> | null | undefined) {
   if (!data) return false
-  if (data.personaId) return true
+  if (data.personaId || data.persona_id) return true
   for (const filter of [
     data.characterIds,
+    data.character_ids,
     data.characterFilter,
     data.character_filter,
     data.characterFilterNames,
@@ -112,7 +117,10 @@ function restricted(data: Record<string, unknown> | null | undefined) {
     if (!filter) continue
     if (Array.isArray(filter)) {
       if (filter.length) return true
-    } else if (typeof filter !== 'object' || Object.values(filter).some((v) => Array.isArray(v) && v.length))
+    } else if (
+      typeof filter !== 'object' ||
+      Object.values(filter).some((v) => (Array.isArray(v) ? v.length : v !== false && v !== '' && v != null))
+    )
       return true
   }
   return false
@@ -120,7 +128,9 @@ function restricted(data: Record<string, unknown> | null | undefined) {
 
 // Read standalone and embedded lorebooks. Accept declarative fields only and ignore scripts.
 export function readBook(raw: unknown) {
-  const result = bookSchema.safeParse(raw)
+  const source = bookData(raw)
+  if (source && restricted(source)) return []
+  const result = bookSchema.safeParse(source)
   if (!result.success) return []
   const { scan_depth, recursive_scanning } = result.data
   const entries: LoreEntry[] = []
@@ -155,7 +165,8 @@ export function readBook(raw: unknown) {
       title: data.name || data.comment,
       keys: data.keys ?? data.key,
       content: data.content,
-      secondary: (data.selective ?? !embedded) ? (data.secondary_keys ?? data.keysecondary) : [],
+      useRegex: data.use_regex,
+      secondary: !data.use_regex && (data.selective ?? !embedded) ? (data.secondary_keys ?? data.keysecondary) : [],
       constant: data.constant,
       enabled: data.enabled ?? !data.disable,
       priority: data.priority ?? data.insertion_order ?? data.order,
@@ -201,15 +212,19 @@ export class LoreStore {
   }
 
   list(worldId: number, chat?: ChatCursor): StoredEntry[] {
-    // Sort a copy for the editor to preserve the scan order of entries with equal priority.
-    return structuredClone(this.forPrompt(worldId, chat)).sort((a, b) => b.updatedAt - a.updatedAt)
+    if (chat && chat.worldId !== worldId) throw new DomainError('CHAT_WORLD_MISMATCH')
+    return this.read(worldId, chat, false).sort((a, b) => b.updatedAt - a.updatedAt)
   }
 
-  private read(worldId: number, chat?: ChatCursor): StoredEntry[] {
+  private read(worldId: number, chat?: ChatCursor, includeBooks = true): StoredEntry[] {
     const rows = this.db
       .prepare(`SELECT * FROM lore WHERE world_id=? AND (chat_id IS NULL OR chat_id=?)
       ORDER BY rowid`)
       .all(worldId, chat?.id ?? null)
+    if (includeBooks && chat) {
+      const linked = this.db.prepare(promptEntries).all({ world: worldId, chat: chat.id })
+      for (const row of linked) rows.push(row)
+    }
     return rows.map((row) => ({
       id: String(row.id),
       worldId,
@@ -239,7 +254,12 @@ export class LoreStore {
   }
 
   // Limit character references to the current world. In the default tavern, entries belong to a single chat.
-  private encode(worldId: number, raw: z.input<typeof entrySchema>) {
+  bookChanged(worldId: number, bookId: string, chatId: number | null = null) {
+    lastRead.delete(this.db)
+    this.hooks?.emit('lorebook.changed', { worldId, chatId, bookId })
+  }
+
+  encode(worldId: number, raw: z.input<typeof entrySchema>) {
     const entry = entrySchema.parse(raw)
     const ids = entry.personaId ? [...entry.characterIds, entry.personaId] : entry.characterIds
     for (const id of ids) {

@@ -1,5 +1,6 @@
 import type { Message } from '@earendil-works/pi-ai'
 import type { Operation } from '../../shared/generation.ts'
+import { hasContent } from '../../shared/images.ts'
 import { groupRandom, planSpeakers } from '../chats/group.ts'
 import type { ChatParticipant, Speakers } from '../chats/participant.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
@@ -28,7 +29,7 @@ export function planTurn(
   flow?: HookFlow,
   preview = false,
 ): Plan {
-  if (input.type === 'ask' && !input.text.trim()) throw new DomainError('EMPTY_MESSAGE')
+  if (input.type === 'ask' && !hasContent(input)) throw new DomainError('EMPTY_MESSAGE')
   if (!chat) {
     if (input.type === 'ask') return { speakers: [{}] }
     if (input.type === 'retry') throw new DomainError('NO_REPLY_TO_RETRY')
@@ -55,16 +56,18 @@ export function planTurn(
   const auto = input.type === 'auto'
   if (auto && (mode === 'manual' || members.filter((p) => p.controller === 'ai' && !p.muted).length < 2))
     throw new DomainError('INVALID_AUTO_CHAT')
-  const question = input.type === 'ask' ? input.text : ''
-  const recent = store.play.conversation(chat, !question && mode === 'pooled')
-  if (!question && !recent?.hasMessage) throw new DomainError('FIRST_MESSAGE_REQUIRED')
+  const fresh = input.type === 'ask'
+  const question = fresh ? input.text : ''
+  const recent = store.play.conversation(chat, !fresh && mode === 'pooled')
+  if (!fresh && !recent?.hasMessage) throw new DomainError('FIRST_MESSAGE_REQUIRED')
   const target = auto ? undefined : input.target
   const scope = { worldId: chat.worldId, chatId: chat.id }
   const selectors = !target && flow?.has('speakers') ? flow.matching('speakers', scope) : []
   let speakers = planSpeakers(members, auto && mode === 'all' ? 'round' : mode, recent.speaker, target, question, {
     last: recent.text,
     deferManualSelection: selectors.length > 0,
-    spoken: question ? undefined : recent.spoken,
+    fresh,
+    spoken: fresh ? undefined : recent.spoken,
     allowSelfReplies,
     random: groupRandom(`${chat.id}/${chat.leaf}/${chat.revision}/${question}`),
   })

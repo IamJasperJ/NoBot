@@ -20,10 +20,21 @@ function copyRoster(db: DatabaseSync, from: number, to: number) {
     SELECT ?,?,character_id,controller,overrides,position,muted FROM chat_participants WHERE chat_id=? AND id=?`)
   for (const { id } of db.prepare('SELECT id FROM chat_participants WHERE chat_id=? ORDER BY rowid').all(from))
     insert.run(randomUUID(), to, from, String(id))
+  db.prepare('INSERT INTO group_chats(chat_id) SELECT ? FROM group_chats WHERE chat_id=?').run(to, from)
+  // Preserve only the chat-local byline ID for former speakers. Never recreate deleted characters.
+  db.prepare('INSERT INTO retired_speakers(chat_id,id) SELECT ?,id FROM retired_speakers WHERE chat_id=?').run(to, from)
 }
 
 // A copied lore entry receives a new ID. Rebind its activation history without touching embedded card keys.
 function copyLore(db: DatabaseSync, chat: ChatCursor, to: number, base: number) {
+  // Stable entry IDs preserve activation history while the new chat owns its overrides.
+  db.prepare(`INSERT INTO lorebook_links(world_id,chat_id,book_id)
+    SELECT world_id,?,book_id FROM lorebook_links WHERE chat_id=? ORDER BY rowid`).run(to, chat.id)
+  db.prepare(`INSERT INTO lorebook_overrides(world_id,chat_id,book_id,entry_id,kind,patch,updated_at)
+    SELECT world_id,?,book_id,entry_id,kind,patch,updated_at FROM lorebook_overrides WHERE chat_id=? ORDER BY rowid`).run(
+    to,
+    chat.id,
+  )
   const entries = db.prepare('SELECT id,definition,updated_at FROM lore WHERE world_id=? AND chat_id=? ORDER BY rowid')
   const insert = db.prepare('INSERT INTO lore(id,world_id,chat_id,definition,updated_at) VALUES(?,?,?,?,?)')
   const remap = new Map<string, string>()
@@ -61,11 +72,18 @@ function copyStory(db: DatabaseSync, chat: ChatCursor, to: number, target: numbe
   const base = Number(db.prepare("SELECT seq FROM sqlite_sequence WHERE name='messages'").get()?.seq ?? 0)
   db.prepare(`INSERT INTO messages(id,chat_id,parent_id,role,kind,speaker_id,speaker_name,content,starred,excluded,created_at,edited_at)
     SELECT $base+f.ordinal,$dest,CASE WHEN f.ordinal>1 THEN $base+f.ordinal-1 END,
-      m.role,m.kind,p.id,m.speaker_name,m.content,m.starred,m.excluded,m.created_at,m.edited_at
+      m.role,m.kind,coalesce(p.id,m.speaker_id),m.speaker_name,m.content,m.starred,m.excluded,m.created_at,m.edited_at
     FROM temp.fork_path f CROSS JOIN messages m ON m.id=f.source
     LEFT JOIN chat_participants old ON old.chat_id=m.chat_id AND old.id=m.speaker_id
     LEFT JOIN chat_participants p ON p.chat_id=$dest AND p.character_id=old.character_id
     ORDER BY f.ordinal`).run({ base, dest: to })
+  db.prepare(`INSERT INTO message_sources(message_id,original)
+    SELECT ?+f.ordinal,s.original FROM temp.fork_path f CROSS JOIN message_sources s ON s.message_id=f.source`).run(
+    base,
+  )
+  db.prepare(`INSERT INTO message_images(message_id,position,image_id)
+    SELECT ?+f.ordinal,i.position,i.image_id FROM temp.fork_path f
+    CROSS JOIN message_images i ON i.message_id=f.source`).run(base)
   db.prepare(`INSERT INTO reply_steps(message_id,transcript,info)
     SELECT ?+f.ordinal,s.transcript,s.info FROM temp.fork_path f CROSS JOIN reply_steps s ON s.message_id=f.source`).run(
     base,
@@ -80,6 +98,11 @@ function copyStory(db: DatabaseSync, chat: ChatCursor, to: number, target: numbe
   const copy = db.prepare('INSERT INTO checkpoints(id,chat_id,message_id,name,updated_at) VALUES(?,?,?,?,?)')
   for (const c of checkpoints)
     copy.run(randomUUID(), to, base + Number(c.ordinal), String(c.name), Number(c.updated_at))
+  // Copy values on the selected path with the same character IDs. The new chat controls its own write permissions.
+  db.prepare(`INSERT INTO variable_changes(chat_id,message_id,character_id,name,value,generated)
+    SELECT ?,?+f.ordinal,v.character_id,v.name,v.value,v.generated FROM variable_changes v
+    LEFT JOIN temp.fork_path f ON f.source=v.message_id
+    WHERE v.chat_id=? AND (v.message_id IS NULL OR f.ordinal IS NOT NULL)`).run(to, base, chat.id)
   copyLore(db, chat, to, base)
   db.exec('DROP TABLE temp.fork_path')
   return base + count
@@ -105,6 +128,12 @@ export function forkChat(db: DatabaseSync, { chat, messageId, title }: ForkReque
       .run(title, Date.now(), chat.id, chat.worldId)
     const id = Number(row.lastInsertRowid)
     copyRoster(db, chat.id, id)
+    // A fork starts with independent copies of the original rules and grants.
+    db.prepare(
+      'INSERT INTO regex_rules(chat_id,revision,rules) SELECT ?,revision,rules FROM regex_rules WHERE chat_id=?',
+    ).run(id, chat.id)
+    db.prepare(`INSERT INTO card_regex(chat_id,character_id,fingerprint,enabled)
+      SELECT ?,character_id,fingerprint,enabled FROM card_regex WHERE chat_id=?`).run(id, chat.id)
     const leaf = copyStory(db, chat, id, messageId)
     db.prepare('UPDATE chats SET active_leaf_id=? WHERE id=?').run(leaf, id)
     selectWorld(db, chat.worldId)

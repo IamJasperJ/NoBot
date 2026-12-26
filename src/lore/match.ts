@@ -16,7 +16,7 @@ type BufferText = { raw: string; lower?: string }
 
 // Pass patterns as data to a fixed script. Bound complex regexes per match and per scan.
 const testPattern = new Script('pattern.lastIndex = 0; pattern.test(input)')
-function patternFor(key: string) {
+export function patternFor(key: string) {
   const parts = /^\/(.+)\/([gimsuy]*)$/s.exec(key)
   if (!parts || /(^|[^\\])\//.test(parts[1]!)) return null
   try {
@@ -31,11 +31,19 @@ class PatternMatcher {
   private context?: Context
   private remaining = 40
   private failed = new Set<string>()
-  test(key: string, input: string) {
-    let pattern = this.compiled.get(key)
+  test(key: string, input: string, explicit: boolean, sensitive: boolean) {
+    const cacheKey = explicit ? `${sensitive ? 'case' : 'fold'}/${key}` : key
+    let pattern = this.compiled.get(cacheKey)
     if (pattern === undefined) {
       pattern = patternFor(key)
-      this.compiled.set(key, pattern)
+      if (!pattern && explicit && !key.startsWith('/')) {
+        try {
+          pattern = new RegExp(key, sensitive ? '' : 'i')
+        } catch {
+          pattern = null
+        }
+      }
+      this.compiled.set(cacheKey, pattern)
     }
     if (!pattern) return undefined
     // Short patterns without repetition, alternatives, or backreferences can skip the VM timer.
@@ -134,11 +142,16 @@ export class LoreMatcher {
     const sensitive = entry.caseSensitive ?? this.settings.caseSensitive
     const whole = entry.matchWholeWords ?? this.settings.matchWholeWords
     let timedOut = false
+    let invalid = false
     const has = (key: string) => {
       const raw = key.includes('{{') || key.includes('<') ? this.expand(key).trim() : key
       if (!raw) return false
-      if (raw.startsWith('/')) {
-        const result = this.patterns.test(raw, buffer.raw)
+      if (entry.useRegex === true || (entry.useRegex === undefined && raw.startsWith('/'))) {
+        const result = this.patterns.test(raw, buffer.raw, entry.useRegex === true, sensitive)
+        if (result === undefined && entry.useRegex) {
+          invalid = true
+          return false
+        }
         if (result === null) timedOut = true
         if (result !== undefined) return !!result
       }
@@ -157,10 +170,11 @@ export class LoreMatcher {
     for (const key of entry.keys)
       if (has(key)) {
         primary++
-        if (!scoring) break
+        if (!scoring && !entry.useRegex) break
       }
     if (timedOut) return -1
-    if (!primary || !entry.secondary.length) return primary
+    if (invalid) return 0
+    if (!primary || !entry.secondary.length || entry.useRegex) return primary
     let secondary = 0
     for (const key of entry.secondary) if (has(key)) secondary++
     if (timedOut) return -1

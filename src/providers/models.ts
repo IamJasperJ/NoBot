@@ -7,6 +7,7 @@ import { openaiProvider } from '@earendil-works/pi-ai/providers/openai'
 import { openaiCodexProvider } from '@earendil-works/pi-ai/providers/openai-codex'
 import { DomainError } from '../i18n/index.ts'
 import { credentials, readProviderKey, setProviderKey } from './credentials.ts'
+import { endpoint, endpointKey, redactEndpointKeys } from './endpoints.ts'
 
 // Restore Node's default TLS certificate checks before sending credentials.
 if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') delete process.env.NODE_TLS_REJECT_UNAUTHORIZED
@@ -97,7 +98,10 @@ export function resolveModel(name: string): Model<Api> {
     throw new DomainError('INVALID_MODEL_NAME')
   }
 
-  const providerId = name.slice(0, slash)
+  const route = name.slice(0, slash)
+  // Route by connection ID so renaming a connection cannot change Pi's adapter or the remote model ID.
+  const profile = route.startsWith('endpoint-') ? endpoint(route) : undefined
+  const providerId = profile ? 'compatible' : route
   const modelId = name.slice(slash + 1)
   if (!models.getProvider(providerId)) throw new DomainError('UNKNOWN_PROVIDER', { name: providerId })
   const model = models.getModel(providerId, modelId)
@@ -105,14 +109,15 @@ export function resolveModel(name: string): Model<Api> {
     return {
       id: modelId,
       provider: providerId,
-      name: modelId,
+      name: profile ? `${profile.name} · ${modelId}` : modelId,
       api: 'openai-completions',
       baseUrl: '',
       reasoning: false,
-      input: ['text'],
+      // Custom endpoints lack standard capability metadata. Send OpenAI requests and surface any rejection to the user.
+      input: ['text', 'image'],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: 65536,
-      maxTokens: 8192,
+      contextWindow: profile?.contextWindow ?? 65536,
+      maxTokens: profile?.maxTokens ?? 8192,
       compat: {
         supportsStore: false,
         supportsDeveloperRole: false,
@@ -132,7 +137,7 @@ export function redactKeys(message: string) {
     const apiKey = prefix && process.env[`${prefix}_API_KEY`]?.trim()
     if (apiKey) message = message.replaceAll(apiKey, '***')
   }
-  return message
+  return redactEndpointKeys(message)
 }
 export async function saveKey(provider: string, key?: { apiKey: string; baseUrl?: string }) {
   if (!providers.find((p) => p.provider.id === provider)?.prefix) throw new DomainError('API_KEY_UNSUPPORTED')
@@ -155,6 +160,10 @@ export function defaultModel() {
 
 export async function modelRequest(name: string) {
   const model = resolveModel(name)
+  if (name.startsWith('endpoint-')) {
+    const { apiKey, baseUrl } = endpointKey(name.slice(0, name.indexOf('/')))
+    return { oauth: false, apiKey, model: { ...model, baseUrl } }
+  }
   const { oauth, apiKey, baseUrl } = await providerConfig(model.provider)
   if (!oauth && !apiKey) throw new DomainError('MODEL_NOT_CONFIGURED')
   if (model.provider === 'compatible' && !baseUrl) throw new DomainError('MODEL_ENDPOINT_REQUIRED')

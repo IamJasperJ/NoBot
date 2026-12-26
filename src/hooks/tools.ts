@@ -29,11 +29,12 @@ export function defineTool({ name, description, parameters, execute }: HookTool)
 }
 
 // The declaration and executable set must agree or Pi inserts a tool-change message into the transcript.
-export function speakerTools(flow: HookFlow, context: SpeakerContext, system: SystemMessage) {
-  if (!flow.has('toolDefinition') || context.operation === 'impersonate' || context.operation === 'summarize') return
+export function speakerTools(flow: HookFlow, context: SpeakerContext, system: SystemMessage, builtin?: HookTool) {
+  if (context.operation === 'impersonate' || context.operation === 'summarize') return
   const providers = flow.matching('toolDefinition', context)
-  if (!providers.length) return
+  if (!providers.length && !builtin) return
   const definitions = providers.map((p) => ({ ...p.callback(), timeout: p.scope.timeoutMs }))
+  if (builtin) definitions.push({ ...defineTool(builtin)(), timeout: undefined })
   const toolsAdded = [...(system.toolsAdded ?? []), ...definitions.map((d) => d.declaration)]
   if (new Set(toolsAdded.map((d) => d.name)).size !== toolsAdded.length) throw new DomainError('INVALID_HOOK_NAME')
   return {

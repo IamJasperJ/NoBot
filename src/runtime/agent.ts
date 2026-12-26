@@ -4,6 +4,7 @@ import { DomainError } from '../i18n/index.ts'
 import type { GenerationPlan } from '../prompt/generation.ts'
 import { modelRequest, models, redactKeys } from '../providers/models.ts'
 import { usageLink } from '../providers/oauth.ts'
+import { applyMessageNames, type PromptPolicy } from '../providers/prompt.ts'
 
 // Each chat reuses one agent. Pi handles provider protocols and OAuth token refresh.
 export function createChatAgent() {
@@ -23,11 +24,18 @@ export async function configureAgent(agent: Agent, modelName: string) {
   return oauth
 }
 
-export function configureGeneration(agent: Agent, plan: GenerationPlan) {
+export function configureGeneration(agent: Agent, plan: GenerationPlan, policy: PromptPolicy) {
   agent.state.thinkingLevel = agent.state.model.reasoning ? plan.thinking : 'off'
   // NoBot already budgets compatible requests. Pi's simplified API would reserve another 4096 tokens.
   agent.streamFunction = (selected, context, options) => {
     const request = { ...options, ...plan.options }
+    if (policy.structured) {
+      selected = { ...selected, compat: { ...selected.compat, supportsMidConvoSystemMessages: true } }
+      request.onPayload = (payload, model) => {
+        applyMessageNames(payload, context.messages)
+        return options?.onPayload?.(payload, model)
+      }
+    }
     return selected.provider === 'compatible'
       ? models.stream(selected, context, { ...request, maxTokens: plan.budget.output })
       : models.streamSimple(selected, context, request)

@@ -9,5 +9,5 @@ const localImage = /^\/api\/images\/[a-f0-9]{64}$/
 export const isImageUrl = (url: string) => localImage.test(url)
 export const imageUrl = z.string().regex(localImage)
 export const messageImages = z.array(imageUrl).min(1).max(maxImages)
-export const playerContent = { text: z.string().trim().max(40000), images: messageImages.optional() }
+export const playerContent = { text: z.string().max(40000), images: messageImages.optional() }
 export const hasContent = ({ text, images }: { text: string; images?: string[] }) => !!text.trim() || !!images?.length

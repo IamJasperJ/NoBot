@@ -1,4 +1,3 @@
-import type { Message } from '@earendil-works/pi-ai'
 import type { Operation } from '../../shared/generation.ts'
 import { hasContent } from '../../shared/images.ts'
 import { groupRandom, planSpeakers } from '../chats/group.ts'
@@ -11,7 +10,6 @@ import { Conflict, DomainError } from '../i18n/index.ts'
 export interface Plan {
   speakers: Speakers[]
   parent?: number
-  path?: Message[]
 }
 export function isDraft(op: Operation) {
   return op.type === 'impersonate' || op.type === 'summarize'
@@ -24,8 +22,6 @@ export function planTurn(
   chat: ChatCursor | undefined,
   input: Operation,
   members: ChatParticipant[],
-  historyLimit: number,
-  historyMode: 'full' | 'visible',
   flow?: HookFlow,
   preview = false,
 ): Plan {
@@ -49,8 +45,7 @@ export function planTurn(
   if (input.type === 'retry') {
     if (!input.id) throw new DomainError('NO_REPLY_TO_RETRY')
     const parent = store.questionFor(chat, input.id)
-    const path = store.transcript(chat, parent, historyLimit, historyMode)
-    return { speakers: [store.participants.speakers(chat, input.id, members)], parent, path }
+    return { speakers: [store.participants.speakers(chat, input.id, members)], parent }
   }
   const { mode, allowSelfReplies } = store.options(chat)
   const auto = input.type === 'auto'

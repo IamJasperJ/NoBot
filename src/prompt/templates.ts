@@ -130,13 +130,17 @@ export function macros(
     const template = field === 'worldInfo' ? pattern.replaceAll('{0}', '{{worldInfo}}') : pattern
     return expand(template, '', actor, { [field.toLowerCase()]: value })
   }
-  const example = (part: string) =>
-    [expand(round.selected.preset.formats.newExampleChat), part].filter(Boolean).join('\n')
+  let marker: string | undefined
+  const exampleMarker = () => {
+    marker ??= expand(round.selected.preset.formats.newExampleChat)
+    return marker
+  }
+  const example = (part: string) => [exampleMarker(), part].filter(Boolean).join('\n')
   const presetText = (id: string, text: string, fields?: Record<string, string>) => {
     const result = expand(text, '', assistant, fields, id)
     if (!result.trim() || ['main', 'jailbreak', 'groupNudge', 'continueNudge', 'follow'].includes(id))
       options?.variables?.finishBlock?.(id)
     return result
   }
-  return { persona, expand, presetText, format, example, unsupported }
+  return { persona, expand, presetText, format, example, exampleMarker, unsupported }
 }

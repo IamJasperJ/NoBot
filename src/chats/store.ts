@@ -34,11 +34,12 @@ import type { ChatOptions, Roster } from './group.ts'
 import { attachments, imageColumn, imageRefs, type PlayerMessage } from './images.ts'
 import { localReply, type Reply, readSteps } from './message.ts'
 import { MessageWriter } from './message-writer.ts'
-import { type ChatParticipant, type ParticipantChange, withSpeaker } from './participant.ts'
+import type { ChatParticipant, ParticipantChange } from './participant.ts'
 import { ParticipantStore } from './participant-store.ts'
 import { applyRemoval, publishRemoval, type RemovalTarget, removalPreview } from './removal.ts'
 import { advanceChat, selectChat, selectWorld } from './selection.ts'
 import { Timeline } from './timeline.ts'
+import { finish, type HistoryWindow, transcriptPages } from './transcript.ts'
 
 export interface ChatCursor {
   id: number
@@ -411,41 +412,11 @@ export class ChatStore {
   // Restore only the selected path. The agent supplies current instructions and tools.
   // Read previous tool results from storage without repeating the calls.
   transcript(chat: ChatCursor, leaf = chat.leaf, limit = -1, mode: 'full' | 'visible' = 'full'): Message[] {
-    const rows = this.db
-      .prepare(`${ancestors()}, included(id) AS MATERIALIZED (
-        SELECT p.id FROM path p CROSS JOIN messages m ON p.id=m.id
-        WHERE m.chat_id=$chat AND m.excluded=0 LIMIT $limit
-      )
-      SELECT m.role, m.content, m.created_at, m.speaker_id, m.speaker_name, ${imageColumn} ${mode === 'full' ? ',s.transcript' : ''}
-      FROM included CROSS JOIN messages m ON m.id = included.id
-      ${mode === 'full' ? 'LEFT JOIN reply_steps s ON s.message_id = m.id' : ''}
-      WHERE m.chat_id = $chat ORDER BY m.id
-    `)
-      .all({ chat: chat.id, world: chat.worldId, leaf, limit })
-    const result: Message[] = []
-    for (const row of rows) {
-      const speakerId = typeof row.speaker_id === 'string' ? row.speaker_id : undefined
-      const name = typeof row.speaker_name === 'string' ? row.speaker_name : undefined
-      if (row.role === 'user') {
-        result.push(
-          withSpeaker(
-            {
-              role: 'user',
-              content: String(row.content),
-              timestamp: Number(row.created_at),
-              ...attachments(row.image_ids),
-            },
-            name,
-          ),
-        )
-      } else if (mode === 'visible') {
-        result.push(withSpeaker(localReply(String(row.content), Number(row.created_at)), name, speakerId))
-      } else {
-        const steps = readSteps(row.transcript)
-        result.push(...steps.map((step) => withSpeaker(step, name, speakerId)))
-      }
-    }
-    return result
+    return finish(transcriptPages(this.db, { ...chat, leaf }, limit, mode)).messages
+  }
+
+  promptHistory(chat: ChatCursor, limit: number | null, mode: 'full' | 'visible', window: HistoryWindow) {
+    return transcriptPages(this.db, chat, limit, mode, window)
   }
 
   // Reject stale requests so one client cannot overwrite another client's branch selection.

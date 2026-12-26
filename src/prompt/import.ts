@@ -45,6 +45,7 @@ const stPreset = z.object({
   scenario_format: z.string().optional(),
   wi_format: z.string().optional(),
   names_behavior: z.number().int().optional(),
+  squash_system_messages: z.boolean().optional(),
   world_info_settings: z.record(z.string(), z.unknown()).optional(),
 })
 
@@ -56,8 +57,8 @@ const triggers = new Map<string, Trigger>([
   ['impersonate', 'impersonate'],
 ])
 
-// Sampling is opt-in. Ignore endpoints, credentials, tools and scripts even when it is enabled.
-export function importPreset(source: unknown, name?: string, orderId?: string, includeGeneration = false) {
+// Import only known generation settings. Endpoints, credentials, tools and scripts stay local.
+export function importPreset(source: unknown, name?: string, orderId?: string, includeGeneration = true) {
   const data = stPreset.parse(source)
   // Legacy presets store three prompts at the top level. Mixed presets use the same import path.
   const flat = { main: data.main_prompt, nsfw: data.nsfw_prompt, jailbreak: data.jailbreak_prompt }
@@ -107,8 +108,8 @@ export function importPreset(source: unknown, name?: string, orderId?: string, i
     if (content !== undefined) definitions.set(id, { ...definitions.get(id)!, content })
   }
   if (data.assistant_prefill) unsupported.add('assistant_prefill')
-  if (data.names_behavior === 1 || (data.names_behavior === undefined && data.names_in_completion))
-    unsupported.add('names_behavior:completion')
+  const names = data.names_behavior ?? (data.names_in_completion ? 1 : 0)
+  if (![-1, 0, 1, 2].includes(names)) unsupported.add('names_behavior')
   const selected =
     orderId === undefined
       ? (data.prompt_order?.find((o) => String(o.character_id) === '100001') ?? data.prompt_order?.[0])
@@ -133,12 +134,14 @@ export function importPreset(source: unknown, name?: string, orderId?: string, i
   }
   insert(['worldDefinition', 'groupMembers', 'location', 'authorsNote', 'charDepth', 'summary'], 'chatHistory')
   insert(['storyTime', 'follow', 'groupNudge', 'continueNudge'], 'jailbreak')
+  const generation = includeGeneration ? importGeneration(source) : undefined
   const preset = presetSchema.parse({
     ...base,
     ...importLoreSettings(data.world_info_settings ?? {}),
-    ...(includeGeneration ? { generation: importGeneration(source) } : {}),
+    ...(generation && Object.keys(generation).length ? { generation } : {}),
     name: name ?? data.name ?? 'Imported',
-    names: data.names_behavior === -1 ? 'none' : data.names_behavior === 2 ? 'content' : 'default',
+    names: names === -1 ? 'none' : names === 1 ? 'completion' : names === 2 ? 'content' : 'default',
+    squashSystemMessages: data.squash_system_messages,
     formats: {
       newChat: data.new_chat_prompt ?? base.formats.newChat,
       newGroupChat: data.new_group_chat_prompt ?? base.formats.newGroupChat,

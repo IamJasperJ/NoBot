@@ -20,7 +20,8 @@ export function textCost(text: string, meter?: TokenMeter) {
 export function messageCost(message: Message, meter?: TokenMeter) {
   if (meter && message.role !== 'system' && !isDialogue(message)) meter = undefined
   const content = message.content
-  let count = 8 + 1600 * (imageRefs(message)?.length ?? 0)
+  let count = (meter?.chatCompletion ? 5 : 8) + 1600 * (imageRefs(message)?.length ?? 0)
+  if ('name' in message && typeof message.name === 'string') count += 1 + textCost(message.name, meter)
   if (typeof content === 'string') count += textCost(content, meter)
   else
     for (const block of content) {
@@ -39,16 +40,19 @@ function outputLimit(model: Model<Api>, window: number, requested?: number | nul
   return Math.min(model.maxTokens, requested ?? Math.ceil(window / 4))
 }
 
-export function limits(model: Model<Api>, maxTokens?: number | null, window = model.contextWindow) {
+export function limits(model: Model<Api>, maxTokens?: number | null, window = model.contextWindow, structured = false) {
   const output = outputLimit(model, window, maxTokens)
-  const margin = Math.ceil(window * 0.05)
+  // Chat Completions reserves the assistant preamble. Estimated protocols retain the safety margin.
+  const margin = structured ? 3 : Math.ceil(window * 0.05)
   const compat = model.compat
   return {
     window,
     output,
     margin,
     available: window - output - margin,
-    midSystem: Boolean(compat && 'supportsMidConvoSystemMessages' in compat && compat.supportsMidConvoSystemMessages),
+    midSystem:
+      structured ||
+      Boolean(compat && 'supportsMidConvoSystemMessages' in compat && compat.supportsMidConvoSystemMessages),
   }
 }
 export type Limits = ReturnType<typeof limits>

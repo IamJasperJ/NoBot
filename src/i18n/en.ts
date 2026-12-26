@@ -210,6 +210,10 @@ export const errors = {
     '请为角色选择同一世界中的其他可用人设。',
     'Select a different active persona in this world.',
   ],
+  INVALID_PROMPT_PAYLOAD: [
+    '无法匹配提示词与模型消息，已停止发送。',
+    'The provider message layout does not match the prompt. The request was stopped.',
+  ],
   INVALID_REPLY_STEPS: ['回复步骤无效。', 'Invalid response steps.'],
   INVALID_REPLY_TRANSCRIPT: ['角色回复的执行记录格式无效。', 'Invalid execution history for this reply.'],
   INVALID_RETRY: ['重生成请求无效。', 'Invalid request to regenerate.'],

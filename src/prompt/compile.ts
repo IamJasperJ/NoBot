@@ -2,24 +2,26 @@ import { type Api, contentText, type Message, type Model, type SystemMessage } f
 import { imageRefs } from '../chats/images.ts'
 import type { ChatParticipant } from '../chats/participant.ts'
 import { DomainError } from '../i18n/index.ts'
+import { type PromptPolicy, requestParams, toolHeader } from '../providers/prompt.ts'
 import type { MacroRenderer } from '../regex/apply.ts'
-import { defaultPreferences } from '../storage/preferences.ts'
 import type { SpeakerVariables } from '../variables/runtime.ts'
 import { buildBlocks } from './blocks.ts'
 import type { Round } from './context.ts'
 import { type Customization, customize, requirePrepared } from './customize.ts'
 import { draftPrompt } from './drafts.ts'
-import { type GenerationPlan, planGeneration } from './generation.ts'
+import type { GenerationPlan } from './generation.ts'
 import { contextMessages, playerMessage, visibleHistory } from './history.ts'
-import { layout } from './layout.ts'
+import { prepareLayout } from './layout.ts'
 import type { Trigger } from './preset.ts'
 import type { LoreEffects } from './store.ts'
+import type { TokenMeter } from './token-counter.ts'
 import { prepareWorldInfo } from './world-info.ts'
 
 export interface PromptInput {
   system: SystemMessage
   previous: Message[]
   scanMessages?: Message[]
+  historyTruncated?: boolean
   retryMode?: 'swipe' | 'regenerate'
   text?: string
   images?: string[]
@@ -27,7 +29,9 @@ export interface PromptInput {
   hint?: string
   player?: ChatParticipant
   model: Model<Api>
-  generation?: GenerationPlan
+  generation: GenerationPlan
+  policy: PromptPolicy
+  meter?: TokenMeter
   hooks?: Customization
   variables?: SpeakerVariables
   renderRegex?: MacroRenderer
@@ -47,19 +51,21 @@ export function compilePrompt(round: Round, index: number, input: PromptInput) {
     input.scanMessages,
     input.renderRegex,
   )
-  const history = visibleHistory(previous, round.selected.preset.names, speakers, round.actors.length > 1)
+  const preset = round.selected.preset
+  const { generation, policy, meter } = input
+  const names = !policy.structured && preset.names === 'completion' ? 'content' : preset.names
+  const history = visibleHistory(previous, names, speakers, round.actors.length > 1)
   if (text !== undefined)
     history.push(
       playerMessage(
         text,
-        round.selected.preset.names === 'content' ? speakers.user?.data.name : undefined,
+        names === 'content' || names === 'completion' ? (speakers.user?.data.name ?? 'User') : undefined,
         input.images,
+        names === 'completion',
       ),
     )
   if (operation === 'summarize' && !history.length) throw new DomainError('NOTHING_TO_SUMMARIZE')
-  const { budget, unsupported, createMeter } =
-    input.generation ?? planGeneration(model, defaultPreferences, round.selected.preset.generation)
-  const meter = createMeter()
+  const { budget, unsupported } = generation
   const trigger = {
     ask: 'normal',
     follow: 'normal',
@@ -68,7 +74,6 @@ export function compilePrompt(round: Round, index: number, input: PromptInput) {
     impersonate: 'impersonate',
     summarize: 'quiet',
   }[operation]
-  const preset = round.selected.preset
   const info = prepareWorldInfo(round, index, {
     variables: input.variables,
     now: input.now ?? Date.now(),
@@ -97,15 +102,17 @@ export function compilePrompt(round: Round, index: number, input: PromptInput) {
     operation === 'impersonate' || operation === 'summarize'
       ? draftPrompt(round, operation, info, input.player, input.hint)
       : null
-  const result = draft ?? buildBlocks(round, index, history, operation, info)
+  const result = draft ?? buildBlocks(round, index, history, operation, info, policy.structured)
   // Providers run once per speaker. Tool rounds reuse their blocks, including asynchronous contributions.
   let pendingHooks =
     hooks && !draft && (hooks.flow.has('prompt') || hooks.flow.has('asyncPrompt') || hooks.flow.has('blocks'))
       ? customize(hooks, history, result)
       : undefined
+  let pack: ReturnType<typeof prepareLayout> | undefined
   function render(pending: Message[]) {
     requirePrepared(pendingHooks)
-    const packed = layout(draft?.system ?? system, history, pending, result.blocks, budget, meter)
+    pack ??= prepareLayout(draft?.system ?? system, history, result.blocks, budget, meter, policy)
+    const packed = pack(pending)
     if (!model.input.includes('image') && packed.messages.some((m) => imageRefs(m)?.length))
       throw new DomainError('VISION_UNSUPPORTED')
     input.variables?.accept(packed.placements, [...result.excluded, ...packed.excluded])
@@ -131,9 +138,11 @@ export function compilePrompt(round: Round, index: number, input: PromptInput) {
         operation,
         estimated: true,
         tokenSource: meter?.source ?? 'estimate',
+        encoding: meter?.encoding,
         budget,
         tokens: packed.tokens,
         omittedMessages: packed.omittedMessages,
+        ...(input.historyTruncated && { historyTruncated: true }),
         placements: packed.placements,
         excluded: [...result.excluded, ...packed.excluded],
         unsupportedMacros: [...new Set([...(input.unresolved ?? []), ...result.unsupported])],
@@ -143,6 +152,7 @@ export function compilePrompt(round: Round, index: number, input: PromptInput) {
   }
   return {
     render,
+    policy,
     loreKeys: info.loreKeys,
     prepare: pendingHooks
       ? async (signal: AbortSignal) => {
@@ -154,8 +164,13 @@ export function compilePrompt(round: Round, index: number, input: PromptInput) {
       const { messages, report } = render([])
       return {
         ...report,
-        messages: messages.map((m) => ({
+        requestParams: requestParams(model, generation, draft?.system ?? system),
+        messages: (toolHeader(messages[0]) ? messages.slice(1) : messages).map((m) => ({
           role: m.role,
+          ...(m.name && { name: m.name }),
+          ...(m.role === 'user' && Array.isArray(m.content)
+            ? { parts: m.content.flatMap((c) => (c.type === 'text' ? [c.text] : [])) }
+            : {}),
           content: contentText(m.content),
           ...(imageRefs(m) && { images: imageRefs(m) }),
         })),

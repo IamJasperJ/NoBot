@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto'
+import { setImmediate as yieldToServer } from 'node:timers/promises'
 import { type AssistantMessage, contentText, type Message, type UserMessage } from '@earendil-works/pi-ai'
 import type { Operation } from '../../shared/generation.ts'
 import type { PlayerMessage } from '../chats/images.ts'
 import type { Reply } from '../chats/message.ts'
 import { type ParticipantChange, withSpeaker } from '../chats/participant.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
+import { finish, historyPageSize, type Transcript } from '../chats/transcript.ts'
 import type { GenerationOutcome, SpeakerContext } from '../hooks/bus.ts'
 import type { HookFlow } from '../hooks/flow.ts'
 import { speakerTools } from '../hooks/tools.ts'
@@ -17,12 +19,30 @@ import { planGeneration } from '../prompt/generation.ts'
 import { retainHistory } from '../prompt/history.ts'
 import { macroHistory } from '../prompt/world-info.ts'
 import { resolveModel } from '../providers/models.ts'
+import { promptPolicy } from '../providers/prompt.ts'
 import { worldRules } from '../worlds/world.ts'
 import { configureAgent, configureGeneration, createChatAgent, readReply } from './agent.ts'
 
 import { imageInput } from './image-input.ts'
 
 type GenerationStep = Exclude<Operation, { type: 'auto' }> | { type: 'auto'; count: 1 }
+
+// Release the event loop only between complete SQLite pages, never while an iterator holds a read lock.
+async function loadPages<T>(pages: Generator<void, T>, signal: AbortSignal, check: () => void) {
+  signal.throwIfAborted()
+  check()
+  let start = performance.now()
+  let page = pages.next()
+  while (!page.done) {
+    if (performance.now() - start >= 4) {
+      await yieldToServer(undefined, { signal })
+      check()
+      start = performance.now()
+    }
+    page = pages.next()
+  }
+  return page.value
+}
 
 interface Generation {
   model: string
@@ -55,7 +75,8 @@ export class ChatSession {
   private readonly store: ChatStore
   private chat?: ChatCursor
   private worldId: number
-  private readonly historyLimit: number
+  private readonly historyLimit: number | null
+  private readonly restoreLimit: number
   private readonly replyListeners = new Set<(text: string) => void>()
   private readonly textListeners = new Set<(text: string) => void>()
   private buffering = false
@@ -76,10 +97,12 @@ export class ChatSession {
     this.historyMode = historyMode
     this.store = store
     this.historyLimit = historyLimit
+    // HTTP requests wait for a model budget. Idle SDK sessions expose a small, tool-complete page.
+    this.restoreLimit = historyMode === 'visible' ? 0 : (historyLimit ?? historyPageSize)
     this.worldId = cursor?.worldId ?? store.worlds.selectedId()
     const saved = cursor
-      ? { cursor, messages: store.transcript(cursor, cursor.leaf, historyLimit, historyMode) }
-      : store.resume(this.worldId, historyLimit)
+      ? { cursor, messages: store.transcript(cursor, cursor.leaf, this.restoreLimit, historyMode) }
+      : store.resume(this.worldId, this.restoreLimit)
     if (saved) this.restore(saved.cursor, saved.messages)
     let block = ''
     this.agent.subscribe((event) => {
@@ -230,7 +253,7 @@ export class ChatSession {
 
   useWorld(id: number) {
     if (this.busy) throw new DomainError('SESSION_BUSY')
-    const saved = this.store.resume(id, this.historyLimit)
+    const saved = this.store.resume(id, this.restoreLimit)
     this.store.selectWorld(id)
     this.worldId = id
     // Clear the previous world's context even if the destination has no chats.
@@ -252,21 +275,21 @@ export class ChatSession {
 
   open(id: number) {
     if (this.busy) throw new DomainError('SESSION_BUSY')
-    const { cursor, messages } = this.store.open(id, this.worldId, this.historyLimit)
+    const { cursor, messages } = this.store.open(id, this.worldId, this.restoreLimit)
     this.restore(cursor, messages)
   }
 
   switchTo(id: number) {
     if (this.busy) throw new DomainError('SESSION_BUSY')
     if (!this.chat) throw new DomainError('CHAT_EMPTY')
-    const { cursor, messages } = this.store.switchTo(this.chat, id, true, this.historyLimit)
+    const { cursor, messages } = this.store.switchTo(this.chat, id, true, this.restoreLimit)
     this.restore(cursor, messages)
   }
 
   edit(id: number, text: string) {
     if (this.busy) throw new DomainError('SESSION_BUSY')
     if (!this.chat) throw new DomainError('CHAT_EMPTY')
-    const { cursor, messages } = this.store.edit(this.chat, id, text, true, this.historyLimit)
+    const { cursor, messages } = this.store.edit(this.chat, id, text, true, this.restoreLimit)
     this.restore(cursor, messages)
   }
 
@@ -327,7 +350,7 @@ export class ChatSession {
     // Regeneration may need former participants. Other requests use only the active roster.
     // Select speakers and build prompts from the same snapshot.
     const members = this.chat ? this.store.participants.list(this.chat, input.type !== 'retry') : []
-    const plan = planTurn(this.store, this.chat, input, members, this.historyLimit, this.historyMode, flow, preview)
+    const plan = planTurn(this.store, this.chat, input, members, flow, preview)
     const chat = plan.parent && this.chat ? { ...this.chat, leaf: plan.parent } : this.chat
     const preferences = this.store.preferences.read()
     const selected = resolveModel(model)
@@ -336,13 +359,11 @@ export class ChatSession {
     const { round, check } = prepareRound(this.store, this.worldId, chat, plan.speakers, input.type === 'ask', members)
     const variableTurn = chat && !isDraft(input) ? this.store.variables.begin(chat) : undefined
     const counter = this.store.hooks.counters.resolve(selected)
-    const initial = plan.path ? [system, ...plan.path] : this.agent.state.messages
-    // Fetch extra visible lines for deep scans only. Keep the model's history window unchanged.
-    const depth = round.historyDepth
-    const scan =
-      chat && this.historyLimit > 0 && depth > this.historyLimit
-        ? this.store.transcript(chat, chat.leaf, depth, 'visible')
-        : undefined
+    const policy = promptPolicy(selected, round.shared, round.selected.preset)
+    const { store, historyLimit, historyMode } = this
+    const initial = [system]
+    let loaded: Transcript | undefined
+    let window = 0
     const speakerContext = (index: number): SpeakerContext => {
       const pair = plan.speakers[index]!
       const speaker = input.type === 'impersonate' ? pair.user : pair.assistant
@@ -354,16 +375,36 @@ export class ChatSession {
         participantId: speaker?.id ?? null,
       }
     }
-    const compile = (index: number, previous: Message[], context = speakerContext(index)) => {
+    const compile = function* (index: number, previous: Message[], context = speakerContext(index)) {
       const settings = flow.settings(context, preview, model, round.selected.preset.generation)
-      const generation = planGeneration(selected, preferences, settings, counter)
+      const generation = planGeneration(
+        selected,
+        preferences,
+        settings,
+        counter,
+        round.selected.preset.samplingMode ?? (round.shared ? 'extended' : 'standard'),
+        policy.structured,
+      )
+      const meter = generation.createMeter()
+      const { available } = generation.budget
+      // Restore only the persisted prefix. Preserve the current group's uncommitted player and replies.
+      const staged = previous.slice(1 + (loaded?.messages.length ?? 0))
+      if (chat && (!loaded || (loaded.truncated && historyLimit === null && available > window))) {
+        window = available
+        loaded = yield* store.promptHistory(chat, historyLimit, historyMode, {
+          available,
+          scanDepth: round.historyDepth,
+          meter: flow.has('history') || round.regex.length ? undefined : meter,
+        })
+        previous = [previous[0]!, ...loaded.messages, ...staged]
+      }
       const variables = variableTurn?.speaker(context.characterId)
       const extensions = speakerTools(flow, context, system, variables?.tool)
       const hooks = { flow, context, preview }
       const visible = flow.has('history') ? selectHistory(hooks, previous) : previous
       let text: string | undefined
       let originalQuestion: string | undefined
-      const renderer = this.store.macros(chat, {
+      const renderer = store.macros(chat, {
         speaker: context.participantId ?? undefined,
         speakers: plan.speakers[index],
         variables,
@@ -380,7 +421,10 @@ export class ChatSession {
         if (text !== input.text) originalQuestion = input.text
       }
       const prompt = compilePrompt(round, index, {
+        policy,
         now,
+        meter,
+        historyTruncated: loaded?.truncated,
         locale: preferences.language,
         seed: `${scope.worldId}/${scope.chatId ?? 0}/${chat?.leaf ?? 0}/${chat?.revision ?? 0}/${index}`,
         renderRegex: renderer.regex,
@@ -388,7 +432,7 @@ export class ChatSession {
         system: extensions?.system ?? system,
         previous: visible,
         retryMode: input.type === 'retry' ? input.mode : undefined,
-        scanMessages: scan && visible === previous ? scan.concat(previous.slice(initial.length)) : undefined,
+        scanMessages: visible === previous ? loaded?.scan?.concat(staged) : undefined,
         model: selected,
         generation,
         operation: context.operation,
@@ -399,7 +443,7 @@ export class ChatSession {
         hint: input.type === 'impersonate' ? input.hint : undefined,
         player: input.type === 'impersonate' ? plan.speakers[0]?.user : undefined,
       })
-      return { generation, prompt, extensions, variables, renderer, text, originalQuestion }
+      return { generation, prompt, extensions, variables, renderer, text, originalQuestion, previous }
     }
     return {
       input,
@@ -420,11 +464,10 @@ export class ChatSession {
   private previewPlan(model: string, op: Operation) {
     if (this.busy) throw new DomainError('SESSION_BUSY')
     const { plan, initial, compile, check, modelLabel } = this.prepare(op, model, true)
-    const { prompt } = compile(0, initial)
     return {
-      prompt,
+      pages: compile(0, initial),
       check,
-      read: () => ({
+      read: (prompt: ReturnType<typeof compilePrompt>) => ({
         model,
         modelLabel,
         speakers: plan.speakers.map((s) => s.assistant?.id ?? null),
@@ -434,18 +477,20 @@ export class ChatSession {
   }
 
   preview(model: string, op: Operation) {
-    return this.previewPlan(model, op).read()
+    const { pages, read } = this.previewPlan(model, op)
+    return read(finish(pages).prompt)
   }
 
   async previewAsync(model: string, op: Operation, signal = AbortSignal.timeout(60000)) {
     signal.throwIfAborted()
-    const { prompt, check, read } = this.previewPlan(model, op)
+    const { pages, check, read } = this.previewPlan(model, op)
+    const { prompt } = await loadPages(pages, signal, check)
     if (prompt.prepare) {
       await prompt.prepare(signal)
       signal.throwIfAborted()
       check()
     }
-    return read()
+    return read(prompt)
   }
 
   private checkOutcome(run: Generation) {
@@ -487,19 +532,20 @@ export class ChatSession {
       for (const listener of this.speakerListeners)
         listener({ id: run.speakerId, name: run.speakerName, index, count: run.count })
       this.checkOutcome(run)
-      const start = this.agent.state.messages.length
-      const continuing = plan.parent !== undefined && this.agent.state.messages.at(-1)?.role === 'user'
       const fresh = index === 0 && input.type === 'ask'
       const filter = draft ? undefined : flow.reply(run.speaker)
       const gated = !draft && flow.matching('commit', target).length > 0
-      const { prompt, generation, extensions, variables, renderer, text, originalQuestion } = compile(
-        index,
-        this.agent.state.messages,
-        run.speaker,
+      const { prompt, generation, extensions, variables, renderer, text, originalQuestion, previous } = await loadPages(
+        compile(index, this.agent.state.messages, run.speaker),
+        signal,
+        check,
       )
+      this.agent.state.messages = previous
+      const start = previous.length
+      const continuing = plan.parent !== undefined && previous.at(-1)?.role === 'user'
       // Pi may stream prose before a tool call. Only the final answer belongs in the visible transcript.
       this.buffering = !draft && (!!filter || gated || !!extensions || tools.length > 0)
-      configureGeneration(this.agent, generation)
+      configureGeneration(this.agent, generation, prompt.policy)
       if (prompt.prepare) {
         await prompt.prepare(signal)
         check()
@@ -686,7 +732,7 @@ export class ChatSession {
             const system = previous[0]!
             this.agent.state.messages = [
               system,
-              ...store.transcript(next, next.leaf, this.historyLimit, this.historyMode),
+              ...store.transcript(next, next.leaf, this.restoreLimit, this.historyMode),
             ]
             return next
           }
@@ -700,7 +746,8 @@ export class ChatSession {
             originalQuestion,
           )
         })
-      if (!draft) this.agent.state.messages = retainHistory(this.agent.state.messages, this.historyLimit)
+      if (!draft && this.historyLimit !== null)
+        this.agent.state.messages = retainHistory(this.agent.state.messages, this.historyLimit)
       run.outcome = 'completed'
       return reply
     } catch (error) {

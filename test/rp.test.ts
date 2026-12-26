@@ -220,7 +220,7 @@ test('Flat chat presets, structured prompt overrides and unordered custom blocks
     temperature: 1.75,
     top_k: 60,
   }
-  const { preset } = importPreset(source, 'Flat', undefined, true)
+  const { preset } = importPreset(source, 'Flat')
   assert.equal(preset.generation?.temperature, 1.75)
   assert.equal(preset.generation?.topK, 60)
   assert.equal(preset.formats.impersonation, source.impersonation_prompt)

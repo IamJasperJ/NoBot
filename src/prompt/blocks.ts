@@ -18,10 +18,18 @@ export interface Block {
   lorePriority?: number
   required: boolean
   locked?: boolean
+  example?: { marker: string; user: string; actors: string[]; grouped: boolean }
   lore?: Activated[]
   outlets?: Activated[]
 }
-export function buildBlocks(round: Round, index: number, history: Message[], operation: Trigger, info: WorldInfo) {
+export function buildBlocks(
+  round: Round,
+  index: number,
+  history: Message[],
+  operation: Trigger,
+  info: WorldInfo,
+  structured = false,
+) {
   const { preset } = round.selected
   const person = round.participants[index]!
   const { speakers } = person
@@ -52,12 +60,12 @@ export function buildBlocks(round: Round, index: number, history: Message[], ope
   for (const [id, p] of enabled) {
     references.clear()
     function add(text: string, options: Partial<Block> = {}) {
-      if (!text.trim()) return
+      if (!text || (!structured && !text.trim())) return
       blocks.push({
         id,
         source: id,
         role: p.role,
-        text: text.trim(),
+        text: structured ? text : text.trim(),
         placement: p.depth ?? (after ? 'after' : 'before'),
         order: p.order,
         priority: 70,
@@ -131,7 +139,15 @@ export function buildBlocks(round: Round, index: number, history: Message[], ope
         info.emitLore('exampleBefore', p, add)
         for (const actor of profiles)
           for (const part of dialogueExamples(actor.data.exampleDialogue, (t) => expand(t, '', actor)))
-            add(example(part), { priority: preset.pinExamples ? 100 : 25 })
+            add(example(part), {
+              priority: preset.pinExamples ? 100 : 25,
+              example: {
+                marker: info.exampleMarker(),
+                user: user?.data.name ?? 'User',
+                actors: cast.map((a) => a.data.name),
+                grouped,
+              },
+            })
         info.emitLore('exampleAfter', p, add)
         break
       case 'authorsNote': {

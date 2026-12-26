@@ -2,6 +2,7 @@ import { contentText, type Message } from '@earendil-works/pi-ai'
 import type { PlayerMessage } from '../chats/images.ts'
 import { localReply } from '../chats/message.ts'
 import { labelMessage, type Speakers, withSpeaker } from '../chats/participant.ts'
+import type { OutgoingMessage } from '../providers/prompt.ts'
 import { applyRules, type MacroRenderer } from '../regex/apply.ts'
 import type { Round } from './context.ts'
 import type { Preset } from './preset.ts'
@@ -65,20 +66,25 @@ export function visibleHistory(messages: Message[], names: Preset['names'], spea
   // By default, add names only when a group or an identity change makes the speaker ambiguous.
   function format(message: Message & { speakerName?: string }) {
     const { speakerName, ...original } = message
-    const current = message.role === 'user' ? speakers.user : speakers.assistant
+    const current = message.role === 'user' ? (speakers.user?.data.name ?? 'User') : speakers.assistant?.data.name
     const show =
       names === 'content' ||
-      (names === 'default' && ((grouped && message.role === 'assistant') || speakerName !== current?.data.name))
-    return show ? labelMessage(message) : original
+      (names === 'default' &&
+        ((grouped && message.role === 'assistant') || (speakerName !== undefined && speakerName !== current)))
+    return show ? labelMessage({ ...message, speakerName: speakerName ?? current }) : original
   }
-  const result: Message[] = []
+  const result: OutgoingMessage[] = []
   for (const m of messages) {
     if (!isDialogue(m)) continue
-    if (m.role === 'user') result.push(format(m))
-    else {
-      const text = contentText(format(m).content)
-      if (text) result.push(localReply(text, m.timestamp))
-    }
+    const visible = format(m)
+    const body = contentText(visible.content)
+    if (m.role === 'assistant' && !body) continue
+    const next: OutgoingMessage = m.role === 'assistant' ? localReply(body, m.timestamp) : visible
+    const speaker =
+      (m as Message & { speakerName?: string }).speakerName ??
+      (m.role === 'user' ? (speakers.user?.data.name ?? 'User') : speakers.assistant?.data.name)
+    if (names === 'completion' && speaker) next.name = apiName(speaker)
+    result.push(next)
   }
   return result
 }
@@ -113,7 +119,11 @@ export function retainHistory(messages: Message[], limit: number) {
   return messages
 }
 
-export function playerMessage(text: string, name?: string, images?: string[]) {
+function apiName(name: string) {
+  return name.replace(/[^A-Za-z0-9_]/g, '_').slice(0, 64)
+}
+
+export function playerMessage(text: string, name?: string, images?: string[], completion = false): OutgoingMessage {
   const player: PlayerMessage = { role: 'user', content: text, timestamp: 0, ...(images && { images }) }
-  return labelMessage(withSpeaker(player, name))
+  return completion ? { ...player, name: apiName(name ?? 'User') } : labelMessage(withSpeaker(player, name))
 }

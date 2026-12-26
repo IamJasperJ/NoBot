@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { DomainError } from '../i18n/index.ts'
 import type { Preferences } from '../storage/preferences.ts'
 import { limits } from './budget.ts'
+import { completionCounter } from './encoding.ts'
 import { type TokenCounter, TokenMeter } from './token-counter.ts'
 
 const probability = z.number().min(0).max(1)
@@ -54,25 +55,29 @@ export function importGeneration(source: unknown) {
   for (const [field, key] of Object.entries(imports)) {
     const value = raw[key]
     if (value == null || (field === 'seed' && value === -1)) continue
-    if ((field === 'topK' || field === 'topA' || field === 'minP') && value === 0) continue
-    if (field === 'repetitionPenalty' && value === 1) continue
     values[field] = value
   }
   return generationSchema.parse(values)
 }
 
-function accepts(model: Model<Api>, field: keyof typeof samplingFields) {
+type SamplingMode = 'standard' | 'extended'
+const extendedFields = new Set<keyof typeof samplingFields>(['topK', 'topA', 'minP', 'repetitionPenalty'])
+
+function accepts(model: Model<Api>, field: keyof typeof samplingFields, mode: SamplingMode) {
   if (model.api === 'openai-responses' || model.api === 'azure-openai-responses')
     return field === 'topP' && !model.reasoning
   if (model.api !== 'openai-completions') return false
-  if (model.provider === 'compatible') return true
+  if (model.provider === 'compatible') return mode === 'extended' || !extendedFields.has(field)
   return field === 'topP' || field === 'frequencyPenalty' || field === 'presencePenalty' || field === 'stop'
 }
 
 export function generationCapabilities(model: Model<Api>) {
-  const optional = (Object.keys(samplingFields) as (keyof typeof samplingFields)[]).filter((key) => accepts(model, key))
+  const optional = (Object.keys(samplingFields) as (keyof typeof samplingFields)[]).filter((key) =>
+    accepts(model, key, 'extended'),
+  )
   return {
     supported: ['contextWindow', 'maxTokens', 'temperature', ...optional],
+    extendedSampling: optional.some((key) => extendedFields.has(key)),
     contextWindow: model.contextWindow,
     maxTokens: model.maxTokens,
     reasoning: model.reasoning,
@@ -85,10 +90,12 @@ export function planGeneration(
   preferences: Pick<Preferences, 'temperature' | 'maxTokens' | 'thinking'>,
   settings: GenerationSettings = {},
   counter?: TokenCounter,
+  mode: SamplingMode = 'standard',
+  structured = false,
 ) {
   const window = Math.min(model.contextWindow, settings.contextWindow ?? model.contextWindow)
   const output = settings.maxTokens ?? preferences.maxTokens
-  const budget = limits(model, output, window)
+  const budget = limits(model, output, window, structured)
   if (budget.available <= 0) throw new DomainError('INVALID_GENERATION_BUDGET')
   const options: Pick<SimpleStreamOptions, 'temperature' | 'maxTokens' | 'samplingParams'> = {}
   const temperature = settings.temperature ?? preferences.temperature
@@ -98,14 +105,19 @@ export function planGeneration(
   for (const field of Object.keys(samplingFields) as (keyof typeof samplingFields)[]) {
     const value = settings[field]
     if (value === undefined || (Array.isArray(value) && !value.length)) continue
-    if (!accepts(model, field)) {
+    if (!accepts(model, field, mode)) {
       unsupported.push(field)
       continue
     }
     options.samplingParams ??= {}
     options.samplingParams[samplingFields[field]] = value
   }
-  const createMeter = () => (counter ? new TokenMeter(counter) : undefined)
+  const createMeter = () =>
+    counter
+      ? new TokenMeter(counter, structured)
+      : structured
+        ? new TokenMeter(completionCounter(model.id), true)
+        : undefined
   return { budget, options, unsupported, thinking: preferences.thinking, createMeter }
 }
 

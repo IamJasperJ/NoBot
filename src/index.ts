@@ -61,9 +61,7 @@ export function openNoBot() {
     prompts: store.prompts,
     play: store.play,
     createSession: (at?: { worldId: number; chatId: number }) =>
-      at
-        ? new ChatSession(store, store.cursor(at.chatId, at.worldId), store.preferences.read().historyLimit)
-        : new ChatSession(store),
+      at ? new ChatSession(store, store.cursor(at.chatId, at.worldId)) : new ChatSession(store),
     close: () => store.close(),
   }
 }

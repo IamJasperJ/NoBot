@@ -15,7 +15,7 @@ export const preferencesSchema = z.strictObject({
   language: z.enum(['zh', 'en']),
   temperature: z.number().min(0).max(2).nullable(),
   maxTokens: z.number().int().min(128).max(65536).nullable(),
-  historyLimit: z.number().int().min(4).max(500),
+  historyLimit: z.number().int().min(4).max(500).nullable(),
   thinking: z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh']),
   defaultPersona: z.string().min(1).nullable(),
 })
@@ -26,7 +26,7 @@ export const defaultPreferences: Preferences = {
   language: 'zh',
   temperature: null,
   maxTokens: null,
-  historyLimit: 96,
+  historyLimit: null,
   thinking: 'off',
   defaultPersona: null,
 }

@@ -19,7 +19,7 @@ import type { Block } from '../src/prompt/blocks.ts'
 import { estimate, limits, messageCost, textCost } from '../src/prompt/budget.ts'
 import type { PromptReport } from '../src/prompt/compile.ts'
 import { planGeneration } from '../src/prompt/generation.ts'
-import { layout } from '../src/prompt/layout.ts'
+import { prepareLayout } from '../src/prompt/layout.ts'
 import { TokenCounters, TokenMeter } from '../src/prompt/token-counter.ts'
 import { models, resolveModel } from '../src/providers/models.ts'
 import { ChatSession } from '../src/runtime/session.ts'
@@ -75,7 +75,8 @@ test('A meter counts each fragment once across tool rounds, then resets for the 
     required: true,
   }
   const history: Message[] = [{ role: 'user', content: '你好', timestamp: 1 }]
-  const show = (pending: Message[], meter = first) => layout(system, history, pending, [block], plan.budget, meter)
+  const show = (pending: Message[], meter = first) =>
+    prepareLayout(system, history, [block], plan.budget, meter)(pending)
   const preview = show([])
   assert.equal(preview.tokens, 8 + 7 + 8 + 2)
   assert.equal(preview.placements[0]?.tokens, 7)
@@ -119,11 +120,13 @@ test('Only visible plain text reaches a counter and the result determines whole-
     { role: 'user', content: 'latest', timestamp: 2 },
   ]
   const budget = { ...limits(model), available: 90 }
-  assert.equal(layout(system, history, [], [], budget).omittedMessages, 0)
-  const result = layout(system, history, [], [], budget, meter)
+  assert.equal(prepareLayout(system, history, [], budget)([]).omittedMessages, 0)
+  const result = prepareLayout(system, history, [], budget, meter)([])
   assert.equal(result.omittedMessages, 2)
   assert.equal(result.messages.at(-1)?.content, 'latest')
-  assert.throws(() => layout(system, history.slice(0, 1), [], [], budget, meter), { code: 'CONTEXT_BUDGET_EXCEEDED' })
+  assert.throws(() => prepareLayout(system, history.slice(0, 1), [], budget, meter)([]), {
+    code: 'CONTEXT_BUDGET_EXCEEDED',
+  })
 })
 
 test('Invalid, failing, and asynchronous token counters fall back without disrupting generation', async () => {

@@ -1,5 +1,6 @@
 import type { Api, Model } from '@earendil-works/pi-ai'
 import { DomainError } from '../i18n/index.ts'
+import type { CompletionCounter } from './encoding.ts'
 
 /** Count one plain-text fragment locally. Registration never passes a model object or credentials. */
 export type TokenCounter = (text: string) => number
@@ -45,13 +46,24 @@ export class TokenMeter {
   #failed = false
   #measured = false
 
-  constructor(count: TokenCounter) {
-    this.#count = count
+  #segmented = false
+  readonly chatCompletion: boolean
+  readonly encoding?: string
+  constructor(counter: TokenCounter | CompletionCounter, chatCompletion = false) {
+    this.chatCompletion = chatCompletion
+    if (typeof counter === 'function') this.#count = counter
+    else {
+      this.encoding = counter.encoding
+      this.#count = (text) =>
+        counter.measure(text, () => {
+          this.#segmented = true
+        })
+    }
   }
 
   get source(): 'local' | 'mixed' | 'estimate' {
     if (!this.#measured) return 'estimate'
-    return this.#failed ? 'mixed' : 'local'
+    return this.#failed || this.#segmented ? 'mixed' : 'local'
   }
 
   // Undefined tells the caller to use the UTF-8 estimator. Stop calling a failing counter for this speaker.

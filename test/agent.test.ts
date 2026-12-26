@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
-import { contentText, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai'
+import {
+  contentText,
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxText,
+  fauxThinking,
+  fauxToolCall,
+} from '@earendil-works/pi-ai'
 import { ChatStore } from '../src/chats/store.ts'
 import { models } from '../src/providers/models.ts'
 import { ChatSession } from '../src/runtime/session.ts'
@@ -138,10 +145,51 @@ test('Sessions reject concurrent prompts and cancel independently', async (t) =>
   assert.equal(fake.state.callCount, 1)
 })
 
+function mockIdleClock(t: TestContext) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  t.mock.method(performance, 'now', () => Date.now())
+}
+
+test('Active streams survive multiple idle windows even when text and thinking are buffered', async (t) => {
+  const { session, agent, fake } = setup(t)
+  mockIdleClock(t)
+  installFixture(session)
+  fake.setResponses([
+    fauxAssistantMessage([fauxThinking('plan'), fauxToolCall('fixture', {})], { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxText('long '), fauxText('answer')]),
+  ])
+  agent.subscribe((event) => {
+    if (event.type === 'message_update' && 'delta' in event.assistantMessageEvent) t.mock.timers.tick(45_000)
+    if (event.type === 'tool_execution_start' || event.type === 'tool_execution_end') t.mock.timers.tick(45_000)
+  })
+  const result = await session.ask('deepseek/demo', 'Go')
+  assert.equal(contentText(result.content).replaceAll('\n', ''), 'long answer')
+  assert.ok(session.status!.elapsedMs > 180_000)
+  assert.equal(session.status?.outcome, 'completed')
+})
+
+test('A stalled stream times out one minute after its last progress and discards the draft', async (t) => {
+  const { session, agent, fake } = setup(t)
+  mockIdleClock(t)
+  const baseline = agent.state.messages.slice()
+  fake.setResponses([fauxAssistantMessage('x')])
+  agent.subscribe((event) => {
+    if (event.type !== 'message_update') return
+    if (event.assistantMessageEvent.type === 'text_start') t.mock.timers.tick(40_000)
+    if (event.assistantMessageEvent.type !== 'text_delta') return
+    t.mock.timers.tick(59_999)
+    assert.equal(session.status?.outcome, undefined)
+    t.mock.timers.tick(1)
+  })
+  await assert.rejects(session.ask('deepseek/demo', 'Go'), { code: 'GENERATION_TIMEOUT' })
+  assert.equal(session.status?.elapsedMs, 100_000)
+  assert.deepEqual(agent.state.messages, baseline)
+})
+
 test('A timeout rolls back the turn and resets the timer for the next one', async (t) => {
   const { session, agent, fake } = setup(t)
   const baseline = agent.state.messages.slice()
-  t.mock.timers.enable({ apis: ['setTimeout'] })
+  mockIdleClock(t)
   const unsubscribe = agent.subscribe((event) => {
     if (event.type === 'turn_start') t.mock.timers.tick(60_000)
   })

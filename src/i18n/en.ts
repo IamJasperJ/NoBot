@@ -157,7 +157,10 @@ export const errors = {
   FIELD_OVERRIDE_FORBIDDEN: ['不能覆盖字段：{key}', 'Cannot override {key}.'],
   FIRST_MESSAGE_REQUIRED: ['请先发送第一条消息。', 'Send a message before requesting a reply.'],
   GENERATION_CANCELLED: ['生成已取消。', 'Generation cancelled.'],
-  GENERATION_TIMEOUT: ['生成超时。', 'Generation timed out.'],
+  GENERATION_TIMEOUT: [
+    '连续 60 秒没有生成进展，已停止本次生成。',
+    'Generation stopped after 60 seconds without progress.',
+  ],
   CHAT_IMAGE_NOT_FOUND: ['消息图片不存在，请重新上传。', 'A message image is missing. Upload it again.'],
   CHAT_IMAGE_INVALID: [
     '聊天图片仅支持不超过 3 MB 的 PNG、JPEG 和 WebP。',

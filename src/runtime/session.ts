@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { setImmediate as yieldToServer } from 'node:timers/promises'
+import type { AgentEvent } from '@earendil-works/pi-agent-core'
 import { type AssistantMessage, contentText, type Message, type UserMessage } from '@earendil-works/pi-ai'
 import type { Operation } from '../../shared/generation.ts'
 import type { PlayerMessage } from '../chats/images.ts'
@@ -26,6 +27,19 @@ import { configureAgent, configureGeneration, createChatAgent, readReply } from 
 import { imageInput } from './image-input.ts'
 
 type GenerationStep = Exclude<Operation, { type: 'auto' }> | { type: 'auto'; count: 1 }
+
+const speakerIdleMs = 60_000
+
+// Count model progress even when hooks buffer the visible reply. Empty stream updates do not count.
+function advancesGeneration(event: AgentEvent) {
+  if (event.type === 'tool_execution_start' || event.type === 'tool_execution_end') return true
+  if (event.type === 'tool_execution_update') return event.partialResult != null
+  if (event.type !== 'message_update') return false
+  const part = event.assistantMessageEvent
+  if ('delta' in part) return part.delta.length > 0
+  if ('content' in part) return part.content.length > 0
+  return part.type === 'toolcall_end'
+}
 
 // Release the event loop only between complete SQLite pages, never while an iterator holds a read lock.
 async function loadPages<T>(pages: Generator<void, T>, signal: AbortSignal, check: () => void) {
@@ -80,6 +94,7 @@ export class ChatSession {
   private readonly replyListeners = new Set<(text: string) => void>()
   private readonly textListeners = new Set<(text: string) => void>()
   private buffering = false
+  private lastProgressAt = 0
   private runningAbort?: AbortController
   private activeReport?: PromptReport
   private readonly promptListeners = new Set<(report: PromptReport) => void>()
@@ -108,6 +123,7 @@ export class ChatSession {
     this.agent.subscribe((event) => {
       const run = this.generation
       if (!run || run.finishedAt !== undefined) return
+      if (advancesGeneration(event)) this.lastProgressAt = performance.now()
       if (event.type === 'message_end' && event.message.role === 'assistant' && run.speaker && this.activeReport) {
         const { input: inputTokens, output: outputTokens, cacheRead, cacheWrite } = event.message.usage
         const usage = { inputTokens, outputTokens, cacheRead, cacheWrite }
@@ -525,7 +541,14 @@ export class ChatSession {
     const toolStart = run.toolCalls
     run.speaker = Object.freeze(speakerContext(index))
     const target = { ...run.speaker, runId }
-    const timer = setTimeout(() => this.stop('timeout'), 60_000)
+    // Check the moving deadline only when the timer fires, without allocating a timer per token.
+    this.lastProgressAt = performance.now()
+    const checkIdle = () => {
+      const remaining = this.lastProgressAt + speakerIdleMs - performance.now()
+      if (remaining <= 0) this.stop('timeout')
+      else timer = setTimeout(checkIdle, Math.ceil(remaining))
+    }
+    let timer = setTimeout(checkIdle, speakerIdleMs)
     let completed = false
     try {
       if (hooks.has('speaker.started')) hooks.emit('speaker.started', { ...run.speaker, runId, count: run.count })
@@ -585,6 +608,7 @@ export class ChatSession {
             check()
           }
           this.checkOutcome(run)
+          this.lastProgressAt = performance.now()
           run.requests++
           loreEffects = effects
           this.activeReport = { ...report, speakerId: run.speakerId }

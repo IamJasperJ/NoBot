@@ -1,16 +1,22 @@
-import type { Hono } from 'hono'
+import type { Context, Hono } from 'hono'
 import { z } from 'zod'
 import { exportCard } from '../characters/cards.ts'
 import { editableV3 } from '../characters/character.ts'
 import { Conflict } from '../i18n/index.ts'
-import { card, flag, id, input, key, pageSize, type Services, sendPage, uuid } from './input.ts'
+import { card, flag, id, importSource, input, key, pageSize, rev, type Services, sendPage, uuid } from './input.ts'
 
 // Expose only V3 roleplay fields for editing. Preserve the card's original provenance and asset metadata.
 const editableCard = card.extend({ v3: editableV3.optional() })
 const version = z.enum(['2', '3']).optional()
+const variant = z
+  .string()
+  .regex(/^(0|[1-9]\d*)$/)
+  .transform(Number)
+  .pipe(rev)
+  .optional()
 const download = z.object({ version, format: z.enum(['json', 'png']).default('json') })
 
-export function characterRoutes(app: Hono, { store, jobs }: Services) {
+export function characterRoutes(app: Hono, { store, jobs, cardImports }: Services) {
   const { characters, images } = store
   const filters = z.object({
     limit: pageSize,
@@ -24,13 +30,20 @@ export function characterRoutes(app: Hono, { store, jobs }: Services) {
     return sendPage(c, characters.catalog({ ...query, limit: query.limit + 1 }), query.limit)
   })
   app.post('/api/characters', async (c) => c.json(characters.create(await input(c, editableCard)), 201))
-  app.post('/api/characters/import', async (c) => {
-    const raw = Buffer.from(await c.req.arrayBuffer())
-    return c.json(
-      store.transaction(() => characters.create(images.import(raw))),
-      201,
-    )
-  })
+  const remoteInput = z.union([z.strictObject({ source: importSource }), z.strictObject({ ticket: key })])
+  async function importCard(c: Context, online: boolean) {
+    const index = variant.parse(c.req.query('variant'))
+    const target = c.req.param('id')
+      ? { id: uuid(c), updatedAt: id.parse(Number(c.req.query('updatedAt'))) }
+      : undefined
+    const file = online ? await input(c, remoteInput) : { bytes: Buffer.from(await c.req.arrayBuffer()) }
+    const result = await cardImports.importCard(file, c.req.raw.signal, target, index)
+    return c.json(result, target || 'variants' in result ? 200 : 201)
+  }
+  for (const base of ['/api/characters', '/api/characters/:id']) {
+    app.post(`${base}/import`, (c) => importCard(c, false))
+    app.post(`${base}/remote`, (c) => importCard(c, true))
+  }
   const duplicate = z.strictObject({ name: card.shape.name.optional(), updatedAt: id.optional() })
   app.post('/api/characters/:id/duplicate', async (c) => {
     const options = await input(c, duplicate)

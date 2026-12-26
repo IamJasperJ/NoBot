@@ -1,17 +1,27 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { Conflict, DomainError } from '../i18n/index.ts'
 
-// Merge only active scopes and return each book once even when both the world and the chat enable it.
-function layers(mode: 'catalog' | 'single' | 'prompt') {
-  const filter =
-    mode === 'single'
-      ? 'AND b.id=$book'
-      : mode === 'prompt'
-        ? `AND b.id IN (
-    SELECT book_id FROM world_lorebooks WHERE world_id=$world
-    UNION SELECT book_id FROM lorebook_links WHERE chat_id=$chat AND world_id=$world
+// A book can be linked at multiple scopes. Resolve its visibility once, before reading any entries.
+// World and chat links take precedence over private speaker links and carry their own overrides.
+const promptLayers = `WITH links AS (
+    SELECT book_id, rowid AS world_position, NULL AS chat_position, NULL AS actor
+      FROM world_lorebooks WHERE world_id=$world
+    UNION ALL
+    SELECT book_id, NULL, rowid, NULL FROM lorebook_links WHERE chat_id=$chat AND world_id=$world
+    UNION ALL
+    SELECT book_id, NULL, NULL, character_id FROM character_lorebooks
+      WHERE world_id=$world AND character_id IN (SELECT value FROM json_each($actors))
+  ), layers AS (
+    SELECT book_id,
+      CASE WHEN max(world_position) IS NOT NULL THEN book_id END AS world_book,
+      CASE WHEN max(chat_position) IS NOT NULL THEN $chat END AS chat_id,
+      coalesce(max(world_position), max(chat_position)) AS position,
+      CASE WHEN count(actor)=count(*) THEN json_group_array(actor) END AS actors
+    FROM links GROUP BY book_id
   )`
-        : ''
+
+function layers(mode: 'catalog' | 'single') {
+  const filter = mode === 'single' ? 'AND b.id=$book' : ''
   return `WITH layers AS (
     SELECT b.id AS book_id, w.book_id AS world_book, c.chat_id,
       coalesce(w.rowid,c.rowid) AS position
@@ -57,16 +67,18 @@ const single = layers('single') + entryKeys()
 export const bookEntries = single + definitions()
 export const pageEntries = single + definitions(true)
 export const promptEntries =
-  layers('prompt') +
+  promptLayers +
   entryKeys() +
   definitions() +
   `
-  SELECT id,definition,updated_at,chat_id FROM resolved
-  ORDER BY world_book IS NULL,position,book_id,depth,seq`
+  SELECT id,definition,updated_at,chat_id,actors FROM resolved
+  ORDER BY actors IS NOT NULL,world_book IS NULL,position,book_id,depth,seq`
 
 const header = `SELECT b.id,b.name,b.description,b.revision,b.updated_at AS updatedAt,
   l.world_book,l.chat_id,w.patch AS world_patch,c.patch AS chat_patch,
   (SELECT count(*) FROM lorebook_links WHERE book_id=b.id) AS links,
+  (SELECT json_group_array(character_id) FROM character_lorebooks WHERE book_id=b.id) AS actors,
+  (SELECT source FROM lorebook_sources WHERE book_id=b.id) AS origin,
   EXISTS(SELECT 1 FROM lorebook_overrides WHERE book_id=b.id) AS hasOverrides,
   EXISTS(SELECT 1 FROM lorebook_overrides WHERE book_id=b.id AND
     chat_id IS l.chat_id AND (l.chat_id IS NOT NULL OR l.world_book IS NOT NULL)) AS overridden
@@ -86,6 +98,8 @@ function describe(row: Record<string, unknown>) {
     revision: Number(row.revision),
     updatedAt: Number(row.updatedAt),
     links: Number(row.links),
+    actors: JSON.parse(String(row.actors)) as string[],
+    origin: row.origin == null ? null : String(row.origin),
     linked: scope === 'chat',
     worldLinked: row.world_book !== null,
     scope,

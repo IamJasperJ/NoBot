@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
 import { fauxProvider } from '@earendil-works/pi-ai'
 import { type ChatCursor, ChatStore } from '../src/chats/store.ts'
+import { entrySchema } from '../src/lore/store.ts'
 import { models } from '../src/providers/models.ts'
 import { ChatSession } from '../src/runtime/session.ts'
 import { createApp } from '../src/server/app.ts'
@@ -504,4 +505,118 @@ test('Disabling an added world entry suspends dependent chat overrides until rea
   await write('/overrides', 'DELETE')
   assert.doesNotMatch(preview(first), /WORLD_ONLY|LOCAL_EDIT/)
   assert.equal((await info(first)).hasOverrides, false)
+})
+test('Related sources are inert until selected, resolve once per world and respect speakers before recursion', async (t) => {
+  const { store, api, request, preview } = setup(t)
+  const data = { entries: [{ keys: ['hello'], content: 'REMOTE_SIGNAL' }] }
+  const actor = store.characters.create({
+    name: 'A',
+    extensions: {
+      world: 'Local',
+      chub: {
+        related_lorebooks: [
+          { path: 'lorebooks/demo/book', commit_ref: 'main', book: null },
+          { path: 'https://chub.ai/lorebooks/demo/book' },
+          { path: 'lorebooks/demo/inline', book: data },
+          { path: 'https://untrusted.example/secret' },
+          { path: 'lorebooks/demo/other', commit_ref: 'past' },
+        ],
+      },
+    },
+  })
+  const peer = store.characters.create({ name: 'B' })
+  const roster = { actors: [actor.id, peer.id], muted: [] }
+  const chat = store.start(1, roster)
+  const second = store.start(1, roster)
+  const other = store.worlds.create('Elsewhere')
+  store.cast.add(other.id, actor.id)
+  const isolated = store.start(other.id, { actors: [actor.id], muted: [] })
+  const root = '1/books'
+  const path = `${root}/cards/${actor.id}`
+  const local = store.books.create(1, { name: 'Local' }, { entries: [{ constant: true, content: 'LOCAL_SIGNAL' }] })
+  const info = async () => (await api<{ related: import('../shared/imports.ts').RelatedBook[] }>(path)).related
+  const initial = await info()
+  assert.deepEqual(
+    initial.map((r) => r.kind),
+    ['local', 'remote', 'inline', 'unsupported', 'unsupported'],
+  )
+  assert.ok(initial.every((r) => !r.linked))
+  assert.equal(initial[0]!.bookId, local.id)
+  assert.equal(initial[1]!.source, 'lorebooks/demo/book')
+  assert.equal(store.books.list(1).length, 1)
+  assert.doesNotMatch(preview(chat, actor.id), /SIGNAL/)
+  const update = (i: number, enabled = true) =>
+    api<Created>(`${path}/related`, 'POST', { key: initial[i]!.key, enabled })
+  for (const key of ['0'.repeat(64), initial[3]!.key, initial[4]!.key])
+    assert.equal((await request(`${path}/related`, 'POST', { key, enabled: true })).status, 409)
+  await update(0)
+  const created = await update(2)
+  assert.equal((await update(2)).id, created.id)
+  assert.equal(store.books.list(1).length, 2)
+  assert.match(preview(chat, actor.id), /LOCAL_SIGNAL/)
+  assert.match(preview(second, actor.id), /REMOTE_SIGNAL/)
+  assert.doesNotMatch(preview(chat, peer.id), /SIGNAL/)
+  assert.doesNotMatch(preview(isolated, actor.id), /SIGNAL/)
+  assert.equal((await info())[2]!.linked, true)
+  await update(2, false)
+  assert.doesNotMatch(preview(chat, actor.id), /REMOTE_SIGNAL/)
+  assert.equal((await update(2)).id, created.id)
+  assert.equal(store.books.list(1).length, 2)
+  const details = () => store.books.list(1).find((b) => b.id === created.id)!
+  assert.throws(() => store.books.remove(1, created.id, details().revision), { code: 'BOOK_HAS_CHARACTERS' })
+  store.books.link(1, created.id, details().revision, chat.id, true)
+  assert.equal(preview(chat, actor.id).split('REMOTE_SIGNAL').length, 2)
+  assert.match(preview(chat, peer.id), /REMOTE_SIGNAL/)
+  assert.doesNotMatch(preview(second, peer.id), /REMOTE_SIGNAL/)
+  store.books.link(1, created.id, details().revision, chat.id, false)
+  assert.doesNotMatch(preview(chat, peer.id), /REMOTE_SIGNAL/)
+  const existing = store.books.importSource(1, 'lorebooks/demo/book', 'Downloaded', {
+    entries: [{ constant: true, content: 'REUSE_EXISTING' }],
+  })
+  assert.equal((await update(1)).id, existing.id)
+  assert.match(preview(chat, actor.id), /REUSE_EXISTING/)
+  assert.throws(() => store.books.importSource(1, 'lorebooks/demo/book', 'Duplicate', data), {
+    code: 'BOOK_SOURCE_EXISTS',
+  })
+  assert.throws(() => store.books.importSource(1, 'lorebooks/demo/empty', 'Empty', { entries: [] }), {
+    code: 'EMPTY_LOREBOOK',
+  })
+  assert.equal(store.books.list(1).length, 3)
+  assert.equal(store.books.list(other.id).length, 0)
+})
+
+test('Actor-only links never widen entry restrictions, survive chat overrides and reject stale or foreign targets', async (t) => {
+  const { store, request, preview } = setup(t)
+  const actor = store.characters.create({ name: 'Actor' })
+  const other = store.characters.create({ name: 'Other' })
+  const world = store.worlds.create('Check')
+  store.cast.add(world.id, actor.id)
+  const { id } = store.books.create(world.id, { name: 'Source' })
+  const path = `${world.id}/books/${id}/characters/`
+  assert.equal((await request(path + other.id, 'PUT', { revision: 1, enabled: true })).status, 400)
+  assert.equal((await request(path + actor.id, 'PUT', { revision: 1, enabled: true })).status, 200)
+  assert.equal((await request(path + actor.id, 'PUT', { revision: 1, enabled: false })).status, 409)
+  store.cast.remove(world.id, actor.id)
+  assert.deepEqual(store.books.list(world.id)[0]?.actors, [])
+  store.cast.add(world.id, actor.id)
+  store.cast.add(world.id, other.id)
+  const info = () => store.books.list(world.id)[0]!
+  store.books.change(
+    world.id,
+    id,
+    info().revision,
+    undefined,
+    entrySchema.parse({
+      constant: true,
+      content: 'PRIVATE_KEY',
+      characterIds: [other.id],
+    }),
+  )
+  store.books.linkCharacter(world.id, id, info().revision, actor.id, true)
+  const chat = store.start(world.id, { actors: [actor.id, other.id], muted: [] })
+  assert.doesNotMatch(preview(chat, actor.id), /PRIVATE_KEY/)
+  assert.doesNotMatch(preview(chat, other.id), /PRIVATE_KEY/)
+  store.books.linkCharacter(world.id, id, info().revision, other.id, true)
+  assert.match(preview(chat, other.id), /PRIVATE_KEY/)
+  assert.doesNotMatch(preview(chat, actor.id), /PRIVATE_KEY/)
 })

@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { DomainError } from '../i18n/index.ts'
 import { bookDescription, bookDetails, bookName } from '../lore/books.ts'
 import { entrySchema } from '../lore/store.ts'
-import { id, input, key, pageSize, type Services, uuid, worldId } from './input.ts'
+import { id, importSource, input, key, pageSize, type Services, uuid, worldId } from './input.ts'
 
 const create = bookDetails
   .extend({ description: bookDescription.optional(), book: z.unknown().optional(), characterId: key.optional() })
@@ -16,16 +16,12 @@ const page = z.object({
 })
 const save = version.extend({ entry: entrySchema })
 
-export function bookRoutes(app: Hono, { store }: Services) {
+export function bookRoutes(app: Hono, { store, bookImports }: Services) {
   const { books } = store
   const base = '/api/worlds/:world/books'
   const path = `${base}/:id`
   const entries = `${path}/entries`
   const item = `${entries}/:entry`
-  function card(world: number, character: string) {
-    const { data } = store.cast.get(world, character)
-    return { name: data.name, book: data.characterBook ?? null }
-  }
   function scope(c: Context) {
     const chat = c.req.query('chat')
     return chat === undefined ? undefined : store.cursor(id.parse(Number(chat)), worldId(c)).id
@@ -35,12 +31,24 @@ export function bookRoutes(app: Hono, { store }: Services) {
     store.worlds.get(world)
     return c.json(books.list(world, scope(c)))
   })
-  app.get(`${base}/cards/:card`, (c) => c.json(card(worldId(c), key.parse(c.req.param('card')))))
+  app.get(`${base}/cards/:card`, (c) => c.json(bookImports.card(worldId(c), uuid(c, 'card'))))
+  app.post(`${base}/remote`, async (c) => {
+    const { source } = await input(c, z.strictObject({ source: importSource }))
+    return c.json(await bookImports.remote(worldId(c), source, c.req.raw.signal), 201)
+  })
+  app.put(`${path}/characters/:card`, async (c) => {
+    const { revision, enabled } = await input(c, version.extend({ enabled: z.boolean() }))
+    return c.json(books.linkCharacter(worldId(c), uuid(c), revision, uuid(c, 'card'), enabled))
+  })
+  app.post(`${base}/cards/:card/related`, async (c) => {
+    const { key, enabled } = await input(c, z.strictObject({ key: z.string().length(64), enabled: z.boolean() }))
+    return c.json(await bookImports.relate(worldId(c), uuid(c, 'card'), key, enabled, c.req.raw.signal))
+  })
   app.post(base, async (c) => {
     const world = worldId(c)
     const { name, description, book, characterId } = await input(c, create)
     store.worlds.get(world)
-    const source = characterId ? card(world, characterId).book : book
+    const source = characterId ? store.cast.get(world, characterId).data.characterBook : book
     if (source === null) throw new DomainError('NO_EMBEDDED_BOOK')
     return c.json(books.create(world, { name, description }, source), 201)
   })

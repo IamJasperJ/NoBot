@@ -70,6 +70,7 @@ export const entrySchema = z.strictObject({
 })
 export type LoreEntry = z.infer<typeof entrySchema>
 export interface StoredEntry extends LoreEntry {
+  bookActors?: readonly string[]
   id: string
   worldId: number
   chatId: number | null
@@ -198,7 +199,7 @@ export { matchLore } from './activation.ts'
 // Stores sharing a connection must invalidate the same cache on write.
 const lastRead = new WeakMap<
   DatabaseSync,
-  { worldId: number; chatId?: number; version: number; entries: StoredEntry[] }
+  { worldId: number; chatId?: number; actors: string; version: number; entries: StoredEntry[] }
 >()
 
 export class LoreStore {
@@ -213,16 +214,16 @@ export class LoreStore {
 
   list(worldId: number, chat?: ChatCursor): StoredEntry[] {
     if (chat && chat.worldId !== worldId) throw new DomainError('CHAT_WORLD_MISMATCH')
-    return this.read(worldId, chat, false).sort((a, b) => b.updatedAt - a.updatedAt)
+    return this.read(worldId, chat).sort((a, b) => b.updatedAt - a.updatedAt)
   }
 
-  private read(worldId: number, chat?: ChatCursor, includeBooks = true): StoredEntry[] {
+  private read(worldId: number, chat?: ChatCursor, actors?: string): StoredEntry[] {
     const rows = this.db
       .prepare(`SELECT * FROM lore WHERE world_id=? AND (chat_id IS NULL OR chat_id=?)
       ORDER BY rowid`)
       .all(worldId, chat?.id ?? null)
-    if (includeBooks && chat) {
-      const linked = this.db.prepare(promptEntries).all({ world: worldId, chat: chat.id })
+    if (actors !== undefined && chat) {
+      const linked = this.db.prepare(promptEntries).iterate({ world: worldId, chat: chat.id, actors })
       for (const row of linked) rows.push(row)
     }
     return rows.map((row) => ({
@@ -230,26 +231,34 @@ export class LoreStore {
       worldId,
       chatId: row.chat_id === null ? null : Number(row.chat_id),
       updatedAt: Number(row.updated_at),
+      ...(row.actors && { bookActors: JSON.parse(String(row.actors)) as string[] }),
       ...entrySchema.parse(JSON.parse(String(row.definition))),
     }))
   }
 
   // Cache the last chat's validated entries. SQLite changes data_version when another connection commits.
   // Uncommitted rows must never enter the cache.
-  forPrompt(worldId: number, chat?: ChatCursor) {
+  forPrompt(worldId: number, chat?: ChatCursor, speakers: string[] = []) {
+    const actors = JSON.stringify(speakers)
     if (chat && chat.worldId !== worldId) throw new DomainError('CHAT_WORLD_MISMATCH')
-    if (this.db.isTransaction) return this.read(worldId, chat)
+    if (this.db.isTransaction) return this.read(worldId, chat, actors)
     const version = Number(this.db.prepare('PRAGMA data_version').get()?.data_version)
     const cache = lastRead.get(this.db)
-    if (cache && cache.worldId === worldId && cache.chatId === chat?.id && cache.version === version)
+    if (
+      cache &&
+      cache.worldId === worldId &&
+      cache.chatId === chat?.id &&
+      cache.version === version &&
+      cache.actors === actors
+    )
       return cache.entries
-    const entries = this.read(worldId, chat)
+    const entries = this.read(worldId, chat, actors)
     for (const entry of entries) {
       for (const value of Object.values(entry)) if (Array.isArray(value)) Object.freeze(value)
       Object.freeze(entry)
     }
     Object.freeze(entries)
-    lastRead.set(this.db, { worldId, chatId: chat?.id, version, entries })
+    lastRead.set(this.db, { worldId, chatId: chat?.id, actors, version, entries })
     return entries
   }
 

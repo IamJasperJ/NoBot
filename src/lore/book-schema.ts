@@ -10,6 +10,26 @@ export const bookSchema = `
     UNIQUE(id,world_id)
   ) STRICT;
   CREATE INDEX IF NOT EXISTS books_by_world ON lorebooks(world_id,updated_at DESC,id);
+  CREATE INDEX IF NOT EXISTS books_by_name ON lorebooks(world_id,name);
+  CREATE TABLE IF NOT EXISTS character_lorebooks (
+    world_id INTEGER NOT NULL,
+    character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+    book_id TEXT NOT NULL,
+    PRIMARY KEY(world_id,character_id,book_id),
+    FOREIGN KEY(book_id,world_id) REFERENCES lorebooks(id,world_id) ON DELETE CASCADE
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS characters_by_book ON character_lorebooks(book_id);
+  CREATE TRIGGER IF NOT EXISTS unlink_character_books AFTER DELETE ON world_characters
+  BEGIN
+    DELETE FROM character_lorebooks WHERE world_id=OLD.world_id AND character_id=OLD.character_id;
+  END;
+  CREATE TABLE IF NOT EXISTS lorebook_sources (
+    world_id INTEGER NOT NULL,
+    book_id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    UNIQUE(world_id,source),
+    FOREIGN KEY(book_id,world_id) REFERENCES lorebooks(id,world_id) ON DELETE CASCADE
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS book_entries (
     id TEXT PRIMARY KEY,
     book_id TEXT NOT NULL REFERENCES lorebooks(id) ON DELETE CASCADE,

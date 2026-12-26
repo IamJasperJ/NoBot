@@ -1,5 +1,37 @@
 // The first value is the Chinese translation key. The second is the English diagnostic.
 export const errors = {
+  INVALID_IMPORT_CONFIG: [
+    '外部导入的域名或虚拟 DNS 地址池配置无效。',
+    'Invalid import domain list or virtual DNS address pool.',
+  ],
+  IMPORT_PREVIEW_EXPIRED: [
+    '导入预览已失效，请重新读取角色卡。',
+    'The import preview has expired. Load the card again.',
+  ],
+  REMOTE_HOST_BLOCKED: ['此地址不在允许的公开 HTTPS 来源中。', 'This URL is not an allowed public HTTPS source.'],
+  REMOTE_FETCH_FAILED: [
+    '无法下载外部资料，请检查链接及来源是否公开。',
+    'Could not download the file. Check the link and its public availability.',
+  ],
+  REMOTE_REDIRECT_LIMIT: ['来源重定向次数过多。', 'Too many redirects from the external source.'],
+  REMOTE_FILE_TOO_LARGE: ['外部文件超过 12 MB。', 'The external file exceeds 12 MB.'],
+  INVALID_IMPORT_SOURCE: ['无法识别导入链接或 ID。', 'Unrecognized import link or ID.'],
+  INVALID_IMPORT_PAYLOAD: ['外部来源返回的文件格式无效。', 'The external source returned an invalid file.'],
+  IMPORT_HOST_DENIED: ['此来源未在导入域名白名单中。', 'This host is not on the import allowlist.'],
+  IMPORT_TIMEOUT: ['下载超时，请稍后重试。', 'The download timed out. Please try again later.'],
+  IMPORT_KIND_MISMATCH: [
+    '请在角色管理中导入角色卡，在世界书库中导入世界书。',
+    'Import characters in the character library and lorebooks in the worldbook library.',
+  ],
+  BOOK_REFERENCE_CHANGED: [
+    '外部关联已变化，请刷新后重新选择。',
+    'This book reference has changed. Refresh and select it again.',
+  ],
+  BOOK_SOURCE_EXISTS: [
+    '本世界已经导入过这本书，请在书库中选择。',
+    'This source already exists in this world. Select it in the library.',
+  ],
+  BOOK_HAS_CHARACTERS: ['请先解除世界书与角色的关联。', 'Unlink the characters before deleting this book.'],
   REGEX_MACRO: ['正则中包含无效或不支持的宏。', 'A regex rule contains an invalid or unsupported macro.'],
   REGEX_INVALID: ['正则表达式或标志无效。', 'Invalid regular expression or flags.'],
   REGEX_TIMEOUT: ['正则处理超时，请简化规则。', 'Regular expression timed out. Simplify the rule.'],
@@ -183,6 +215,7 @@ export const errors = {
     '自动接话需要至少两位未静音的 AI 角色和非手动发言模式。',
     'Automatic replies require at least two unmuted AI characters and a non-manual reply mode.',
   ],
+  INVALID_CARD_VARIANT: ['请选择图片中要导入的角色卡版本。', 'Select a valid character card variant in the image.'],
   INVALID_CARD_PNG: ['不是有效的 PNG 角色卡。', 'This is not a valid PNG character card.'],
   INVALID_CHARACTER_CARD: ['角色卡数据格式无效。', 'Invalid character card.'],
   INVALID_CHARACTER_DATA: ['角色资料必须是对象。', 'Character data must be an object.'],

@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { crc32 } from 'node:zlib'
 import { z } from 'zod'
 import { imagePrefix, maxUploadBytes as maxBytes } from '../../shared/images.ts'
+import type { CardVariant } from '../../shared/imports.ts'
 import { DomainError } from '../i18n/index.ts'
 import { patternFor } from '../lore/match.ts'
 import { type Character, type CharacterData, parseCharacter } from './character.ts'
@@ -25,8 +26,8 @@ export function imageType(buffer: Buffer) {
 function pngParts(buffer: Buffer) {
   if (imageType(buffer) !== 'image/png') throw new DomainError('INVALID_CARD_PNG')
   let cursor = 8
-  let v2: string | undefined
-  let v3: string | undefined
+  const v2 = new Set<string>()
+  const v3 = new Set<string>()
   const assets = new Map<string, string>()
   const parts: Buffer[] = [png]
   let count = 0
@@ -42,8 +43,8 @@ function pngParts(buffer: Buffer) {
       const index = data.indexOf(0)
       const key = data.toString('utf8', 0, Math.max(0, index))
       const value = data.toString('utf8', index + (type === 'tEXt' ? 1 : 5))
-      if (key.toLowerCase() === 'chara') v2 = value
-      if (key.toLowerCase() === 'ccv3') v3 = value
+      if (key.toLowerCase() === 'chara') v2.add(value)
+      if (key.toLowerCase() === 'ccv3') v3.add(value)
       if (key.startsWith(assetKey)) assets.set(key.slice(assetKey.length), value)
     } else if (!['zTXt', 'eXIf', 'tIME'].includes(type)) parts.push(buffer.subarray(cursor, end))
     cursor = end
@@ -88,6 +89,8 @@ export function parseCard(raw: unknown): CharacterData {
   const talkativeness = ext.talkativeness ?? data.talkativeness ?? outer.talkativeness
   return parseCharacter({
     name: data.name,
+    // Preserve the source reference for export only. Never fetch it or use it as a local image.
+    ...(typeof data.avatar === 'string' && { sourceAvatar: data.avatar }),
     description: data.description,
     publicDescription,
     personality: data.personality,
@@ -131,6 +134,7 @@ export function exportCard(card: CharacterData, version: CardVersion = card.v3 ?
     spec_version: v3 ? '3.0' : '2.0',
     data: {
       name: card.name,
+      ...(card.sourceAvatar !== undefined && { avatar: card.sourceAvatar }),
       description: card.description,
       personality: card.personality,
       scenario: card.scenario,
@@ -148,6 +152,52 @@ export function exportCard(card: CharacterData, version: CardVersion = card.v3 ?
       extensions,
     },
   }
+}
+
+// A PNG may contain independent revisions under the same keyword. Never combine their lore or instructions.
+export function cardSource(input: Buffer) {
+  if (input.length > maxBytes) throw new DomainError('IMAGE_TOO_LARGE')
+  const image = input.subarray(0, 8).equals(png) ? pngParts(input) : undefined
+  const records = image ? [...(image.v3.size ? image.v3 : image.v2)] : [input.toString('utf8')]
+  if (!records.length) throw new DomainError('CARD_DATA_MISSING')
+
+  function read(index: number) {
+    const record = records[index]
+    if (record === undefined) throw new DomainError('INVALID_CARD_VARIANT')
+    const text = image ? Buffer.from(record, 'base64').toString('utf8') : record
+    let raw: unknown
+    try {
+      raw = JSON.parse(text.replace(/^\uFEFF/, ''))
+    } catch {
+      throw new DomainError('CARD_READ_FAILED')
+    }
+    const card = parseCard(raw)
+    if (image?.v3.size && !card.v3) throw new DomainError('INVALID_CHARACTER_CARD')
+    return { card, size: Buffer.byteLength(text) }
+  }
+
+  function summaries(): CardVariant[] {
+    return records.map((_, index) => {
+      try {
+        const { card } = read(index)
+        return {
+          index,
+          name: card.name.slice(0, 120),
+          version: card.v3 ? 3 : 2,
+          description: card.description.length,
+          opening: card.greeting.trim().slice(0, 100),
+          alternates: card.alternateGreetings.length,
+          notes: card.creatorNotes.length,
+          tags: card.tags.length,
+          entries: card.characterBook?.entries.length ?? 0,
+        }
+      } catch (error) {
+        if (!(error instanceof DomainError || error instanceof z.ZodError)) throw error
+        return { index, invalid: true as const }
+      }
+    })
+  }
+  return { image, count: records.length, read, summaries }
 }
 
 export class ImageStore {
@@ -179,25 +229,13 @@ export class ImageStore {
     return { type: String(row.type), body: Buffer.from(row.data.buffer, row.data.byteOffset, row.data.byteLength) }
   }
 
-  import(input: Buffer) {
-    if (input.length > maxBytes) throw new DomainError('IMAGE_TOO_LARGE')
-    let text: string
-    const image = input.subarray(0, 8).equals(png) ? pngParts(input) : undefined
+  import(input: Buffer | ReturnType<typeof cardSource>, index?: number) {
+    const source = Buffer.isBuffer(input) ? cardSource(input) : input
+    if (index === undefined && source.count > 1) throw new DomainError('INVALID_CARD_VARIANT')
+    const { image } = source
+    const { card, size } = source.read(index ?? 0)
     if (image) {
-      const metadata = image.v3 ?? image.v2
-      if (!metadata) throw new DomainError('CARD_DATA_MISSING')
-      text = Buffer.from(metadata, 'base64').toString('utf8')
-    } else text = input.toString('utf8').replace(/^\uFEFF/, '')
-    let data: unknown
-    try {
-      data = JSON.parse(text)
-    } catch {
-      throw new DomainError('CARD_READ_FAILED')
-    }
-    const card = parseCard(data)
-    if (image) {
-      if (image.v3 !== undefined && !card.v3) throw new DomainError('INVALID_CHARACTER_CARD')
-      embedAssets(card, image.assets, Buffer.byteLength(text))
+      embedAssets(card, image.assets, size)
       card.avatar = this.save('image/png', Buffer.concat([...image.parts, image.end]))
     }
     return card

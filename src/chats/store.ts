@@ -10,6 +10,7 @@ import { DomainError } from '../i18n/index.ts'
 import { BookLibrary } from '../lore/books.ts'
 import { LoreStore } from '../lore/store.ts'
 import { chatMacros } from '../macros/chat.ts'
+import { hasMacros } from '../macros/engine.ts'
 import { type ImportedMessage, importMessages } from '../play/exchange.ts'
 import { ChatFiles } from '../play/files.ts'
 import { quickReplies } from '../play/schema.ts'
@@ -29,7 +30,7 @@ import { WorldCharacterStore } from '../worlds/cast.ts'
 import { WorldStore } from '../worlds/store.ts'
 import { worldRules } from '../worlds/world.ts'
 import { ancestors } from './branch-path.ts'
-import { type GreetingChoice, greetingsFor } from './greetings.ts'
+import { type GreetingChoice, type GreetingMember, greetingsFor } from './greetings.ts'
 import type { ChatOptions, Roster } from './group.ts'
 import { attachments, imageColumn, imageRefs, type PlayerMessage } from './images.ts'
 import { localReply, type Reply, readSteps } from './message.ts'
@@ -164,6 +165,37 @@ export class ChatStore {
     return { id, worldId, syncWorldTime, revision: 0, leaf: null }
   }
 
+  private playerFor(worldId: number, actors: string[], player?: string | null) {
+    return player === undefined
+      ? this.personas.resolve(worldId, actors, this.preferences.read().defaultPersona)
+      : player
+  }
+
+  private greetingContext<T extends GreetingMember>(worldId: number, members: T[], scene = '') {
+    return greetingsFor(members, !worldRules(worldId).isDefault, scene, { flow: this.hooks.snapshot(), worldId })
+  }
+
+  // Preview an uncommitted roster using world overrides. No chat or participant IDs exist yet.
+  previewGreetings(worldId: number, actor: string, selected?: string | null) {
+    const player = this.playerFor(worldId, [actor], selected)
+    if (player === actor) throw new DomainError('DUPLICATE_CHAT_ROLE')
+    const member = (id: string, controller: 'human' | 'ai') => ({
+      data: this.cast.get(worldId, id).data,
+      characterId: id,
+      id,
+      controller,
+      muted: false,
+      chatId: null,
+    })
+    const assistant = member(actor, 'ai')
+    const members = player ? [member(player, 'human'), assistant] : [assistant]
+    const { greeting, alternateGreetings } = assistant.data
+    const selectable = alternateGreetings.length > 0 || hasMacros(greeting)
+    if (!selectable) return { player, selectable, lines: [] }
+    const { forSpeaker } = this.greetingContext(worldId, members)
+    return { player, selectable, lines: forSpeaker(assistant).preview() }
+  }
+
   start(
     worldId: number,
     roster: NewRoster,
@@ -173,16 +205,10 @@ export class ChatStore {
   ) {
     return this.transaction(() => {
       const chat = this.createChat(worldId, '新会话')
-      const player =
-        roster.player === undefined
-          ? this.personas.resolve(worldId, roster.actors, this.preferences.read().defaultPersona)
-          : roster.player
+      const player = this.playerFor(worldId, roster.actors, roster.player)
       this.participants.setRoster(chat, { ...roster, player })
       const members = this.participants.list(chat, true)
-      const { actors, opening } = greetingsFor(members, !worldRules(worldId).isDefault, options.scene ?? '', {
-        flow: this.hooks.snapshot(),
-        worldId,
-      })
+      const { actors, opening } = this.greetingContext(worldId, members, options.scene)
       const names = actors.map((actor) => actor.data.name)
       const title = options.title?.trim() || names.join('、').slice(0, 80) || '新会话'
       this.writeOptions(chat, { ...options, title })
@@ -207,34 +233,21 @@ export class ChatStore {
   private opening(chat: ChatCursor, target?: string) {
     this.requireBranches(chat)
     const members = this.participants.list(chat, true)
-    const { actors, lines, render } = greetingsFor(
-      members,
-      !worldRules(chat.worldId).isDefault,
-      this.options(chat).scene,
-      {
-        flow: this.hooks.snapshot(),
-        worldId: chat.worldId,
-      },
-    )
+    const { actors, forSpeaker } = this.greetingContext(chat.worldId, members, this.options(chat).scene)
     const assistant = target ? actors.find((p) => p.id === target) : actors[0]
     if (!assistant) throw new DomainError('INVALID_ACTOR')
-    return { assistant, lines: lines(assistant), render }
+    return { assistant, ...forSpeaker(assistant) }
   }
 
   greetings(chat: ChatCursor, target?: string) {
-    const { assistant, lines, render } = this.opening(chat, target)
-    return {
-      speakerId: assistant.id,
-      lines: lines.map((text, index) => ({ index, text: render(assistant, text, true) })),
-    }
+    const { assistant, preview } = this.opening(chat, target)
+    return { speakerId: assistant.id, lines: preview() }
   }
 
   chooseGreeting(chat: ChatCursor, index: number, target?: string) {
     return this.transaction(() => {
-      const { assistant, lines, render } = this.opening(chat, target)
-      const choice = lines[index]
-      if (!choice) throw new DomainError('INVALID_GREETING')
-      const text = render(assistant, choice, false)
+      const { assistant, select } = this.opening(chat, target)
+      const text = select(index)
       const existing = this.db
         .prepare(`SELECT id FROM messages WHERE chat_id=? AND parent_id IS NULL
         AND role='assistant' AND speaker_id=? AND content=? AND kind='dialogue' AND excluded=0 LIMIT 1`)

@@ -48,6 +48,10 @@ export function worldRoutes(app: Hono, services: Services) {
     return c.json({ ok: true })
   })
   const path = '/api/worlds/:world/cast/:id'
+  app.get(`${path}/greetings`, (c) => {
+    const player = c.req.query('player')
+    return c.json(store.previewGreetings(worldId(c), uuid(c), player === 'none' ? null : key.optional().parse(player)))
+  })
   app.get(`${path}/persona`, (c) => c.json(store.personas.get(worldId(c), uuid(c))))
   app.put(`${path}/persona`, async (c) => {
     const body = await input(c, z.strictObject({ player: key.nullable(), revision: rev }))

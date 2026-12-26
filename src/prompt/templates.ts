@@ -17,7 +17,9 @@ export function dialogueExamples(text: string, expand: (value: string) => string
 }
 
 // Greetings, presets, and cards share the same names. In groups, {{char}} always means the current speaker.
-function speakerNames({ user, assistant }: Speakers, actors: ChatParticipant[]) {
+type CardMember = Pick<ChatParticipant, 'id' | 'data' | 'muted'>
+type CardSpeakers = { user?: CardMember; assistant?: CardMember }
+function speakerNames({ user, assistant }: CardSpeakers, actors: CardMember[]) {
   const player = user?.data.name || 'User'
   const char = assistant?.data.v3?.nickname || assistant?.data.name || 'NoBot'
   return participantNames(
@@ -28,7 +30,7 @@ function speakerNames({ user, assistant }: Speakers, actors: ChatParticipant[]) 
   )
 }
 
-export function personaText(user: ChatParticipant | undefined, shared: boolean) {
+export function personaText(user: CardMember | undefined, shared: boolean) {
   if (!user) return ''
   if (shared) return user.data.publicDescription
   return [user.data.description, user.data.personality, user.data.scenario].filter(Boolean).join('\n')
@@ -36,8 +38,8 @@ export function personaText(user: ChatParticipant | undefined, shared: boolean) 
 
 // Resolve names inside each field on demand to skip unused examples and prevent recursive references.
 export function cardVariables(
-  speakers: Speakers,
-  actors: ChatParticipant[],
+  speakers: CardSpeakers,
+  actors: CardMember[],
   persona: string,
   scene = '',
   publicOnly = false,

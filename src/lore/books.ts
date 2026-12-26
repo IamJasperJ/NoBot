@@ -133,6 +133,76 @@ export class BookLibrary {
     })
   }
 
+  // Resolve only the requested names or canonical source identifiers. Ambiguous names require manual selection.
+  references(world: number, character: string, targets: { key: string; name?: string; source?: string }[]) {
+    const result = new Map<string, { id: string; revision: number; linked: boolean; count: number }>()
+    if (!targets.length) return result
+    // Drive indexed lookups from the small reference list, independent of the catalog size.
+    const rows = this.db.prepare(`WITH lookup AS (
+      SELECT value->>'key' AS key,value->>'name' AS name,value->>'source' AS source FROM json_each($targets)
+    ), matches AS (
+      SELECT l.key,b.id FROM lookup l CROSS JOIN lorebooks b ON b.world_id=$world AND b.name=l.name
+      UNION ALL
+      SELECT l.key,s.book_id FROM lookup l CROSS JOIN lorebook_sources s ON s.world_id=$world AND s.source=l.source
+    ), unique_books AS (SELECT key,min(id) AS id FROM matches GROUP BY key HAVING count(*)=1)
+    SELECT u.key,b.id,b.revision,
+      EXISTS(SELECT 1 FROM character_lorebooks WHERE world_id=$world AND character_id=$character AND book_id=b.id) AS linked,
+      (SELECT count(*) FROM book_entries WHERE book_id=b.id) AS n
+    FROM unique_books u JOIN lorebooks b ON b.id=u.id`)
+    for (const row of rows.iterate({ world, character, targets: JSON.stringify(targets) })) {
+      result.set(String(row.key), {
+        id: String(row.id),
+        revision: Number(row.revision),
+        linked: !!row.linked,
+        count: Number(row.n),
+      })
+    }
+    return result
+  }
+
+  hasSource(world: number, source: string) {
+    return !!this.db.prepare('SELECT 1 FROM lorebook_sources WHERE world_id=? AND source=?').get(world, source)
+  }
+
+  importSource(world: number, source: string, name: string, raw: unknown) {
+    return transaction(this.db, () => {
+      if (this.hasSource(world, source)) throw new Conflict('BOOK_SOURCE_EXISTS')
+      const saved = this.create(world, { name }, raw)
+      if (!saved.count) throw new DomainError('EMPTY_LOREBOOK')
+      this.db
+        .prepare('INSERT INTO lorebook_sources(world_id,book_id,source) VALUES(?,?,?)')
+        .run(world, saved.id, source)
+      return saved
+    })
+  }
+
+  linkCharacter(world: number, id: string, revision: number, character: string, enabled: boolean) {
+    return this.modify(
+      world,
+      id,
+      revision,
+      undefined,
+      () => {
+        if (enabled) {
+          const actor = this.db
+            .prepare(`SELECT 1 FROM characters c WHERE c.id=? AND c.archived_at IS NULL
+          AND (?=? OR EXISTS(SELECT 1 FROM world_characters w WHERE w.character_id=c.id AND w.world_id=?))`)
+            .get(character, world, DEFAULT_WORLD_ID, world)
+          if (!actor) throw new DomainError('WORLD_CHARACTER_UNAVAILABLE')
+          this.db
+            .prepare(
+              'INSERT INTO character_lorebooks(world_id,character_id,book_id) VALUES(?,?,?) ON CONFLICT DO NOTHING',
+            )
+            .run(world, character, id)
+        } else
+          this.db
+            .prepare('DELETE FROM character_lorebooks WHERE world_id=? AND character_id=? AND book_id=?')
+            .run(world, character, id)
+      },
+      true,
+    )
+  }
+
   link(world: number, id: string, revision: number, chat: number | null, enabled: boolean) {
     if (chat === null && world === DEFAULT_WORLD_ID) throw new DomainError('BOOK_WORLD_DISABLED')
     return this.modify(
@@ -186,6 +256,7 @@ export class BookLibrary {
     transaction(this.db, () => {
       const { info } = bookView(this.db, world, id, undefined, revision)
       if (info.worldLinked || info.links) throw new Conflict('BOOK_IN_USE')
+      if (info.actors.length) throw new Conflict('BOOK_HAS_CHARACTERS')
       this.db.prepare('DELETE FROM lorebooks WHERE id=?').run(id)
       this.lore.bookChanged(world, id)
     })

@@ -5,9 +5,13 @@ import type { ChatParticipant } from './participant.ts'
 
 export type GreetingChoice = number | string | null
 
+export type GreetingMember = Pick<ChatParticipant, 'id' | 'characterId' | 'controller' | 'muted' | 'data'> & {
+  chatId: number | null
+}
+
 // Resolve the persona and speaker before rendering public greetings to protect private card fields.
-export function greetingsFor(
-  members: ChatParticipant[],
+export function greetingsFor<T extends GreetingMember>(
+  members: T[],
   shared: boolean,
   scene: string,
   hooks?: { flow: HookFlow; worldId: number },
@@ -15,30 +19,55 @@ export function greetingsFor(
   const user = members.find((p) => p.controller === 'human')
   const actors = members.filter((p) => p.controller === 'ai')
   const persona = personaText(user, shared)
-  function lines(assistant: ChatParticipant, custom?: string) {
-    const { data } = assistant
-    const options = custom !== undefined ? [custom] : [data.greeting, ...data.alternateGreetings]
-    if (custom === undefined && actors.length > 1 && data.v3) options.push(...data.v3.group_only_greetings)
-    const target = { worldId: hooks?.worldId ?? null, chatId: assistant.chatId, characterId: assistant.characterId }
+
+  function forSpeaker(assistant: T) {
+    const { data, chatId, characterId } = assistant
+    const lines = [data.greeting, ...data.alternateGreetings]
+    if (actors.length > 1 && data.v3) lines.push(...data.v3.group_only_greetings)
+    // A macro can expand to nothing for one persona. Assign indices before that expansion.
+    const templates = lines.filter((line) => line.trim())
+    const target = { worldId: hooks?.worldId ?? null, chatId, characterId }
     const macros = {
-      seed: `${target.worldId}/${target.chatId}/${target.characterId}`,
+      seed: `${target.worldId}/${chatId}/${characterId}`,
       now: Date.now(),
       resolve: hooks?.flow.macros(target),
     }
     const vars = cardVariables({ user, assistant }, actors, persona, scene, shared, macros)
-    return options.map((line) => expandTemplate(line, vars, undefined, undefined, macros).trim()).filter(Boolean)
-  }
-  function render(speaker: ChatParticipant, text: string, preview: boolean) {
-    return hooks
-      ? hooks.flow.message({
-          worldId: hooks.worldId,
-          chatId: speaker.chatId,
-          characterId: speaker.characterId,
-          preview,
-          kind: 'greeting',
-          text,
-        })
-      : text
+    function render(template: string, preview: boolean) {
+      const text = expandTemplate(template, vars, undefined, undefined, macros).trim()
+      return text && hooks
+        ? hooks.flow.message({ ...target, worldId: hooks.worldId, preview, kind: 'greeting', text })
+        : text
+    }
+
+    function preview() {
+      return templates.flatMap((line, index) => {
+        const text = render(line, true)
+        return text ? [{ index, text }] : []
+      })
+    }
+
+    function select(choice?: number | string, random?: () => number) {
+      if (typeof choice === 'string') return render(choice, false)
+      if (choice !== undefined) {
+        const line = templates[choice]
+        const text = line && render(line, false)
+        if (!text) throw new DomainError('INVALID_GREETING')
+        return text
+      }
+
+      // Stop at the first usable line. For a group, sample without replacement when a macro resolves to empty.
+      const remaining = random ? templates.slice() : templates
+      for (let i = 0; i < remaining.length; i++) {
+        const index = random ? i + Math.floor(random() * (remaining.length - i)) : i
+        const text = render(remaining[index]!, false)
+        if (text) return text
+        if (random) remaining[index] = remaining[i]!
+      }
+      return ''
+    }
+
+    return { preview, select }
   }
 
   function opening(choice?: GreetingChoice, random = Math.random) {
@@ -46,14 +75,10 @@ export function greetingsFor(
     // An explicit choice selects only the first speaker. By default, group members greet in roster order.
     const speakers = choice === undefined ? actors : actors.slice(0, 1)
     return speakers.flatMap((speaker) => {
-      const options = lines(speaker, typeof choice === 'string' ? choice : undefined)
-      const index =
-        typeof choice === 'number' ? choice : speakers.length > 1 ? Math.floor(random() * options.length) : 0
-      const line = options[index]
-      if (!line && typeof choice === 'number') throw new DomainError('INVALID_GREETING')
-      return line ? [{ speaker, text: render(speaker, line, false) }] : []
+      const text = forSpeaker(speaker).select(choice, speakers.length > 1 ? random : undefined)
+      return text ? [{ speaker, text }] : []
     })
   }
 
-  return { actors, lines, opening, render }
+  return { actors, forSpeaker, opening }
 }

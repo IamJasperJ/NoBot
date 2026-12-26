@@ -1,10 +1,8 @@
-import { createHash } from 'node:crypto'
 import { parseCharacter } from '../characters/character.ts'
 import type { ChatParticipant, Speakers } from '../chats/participant.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
 import { Conflict } from '../i18n/index.ts'
-import type { Candidate } from '../lore/activation.ts'
-import { readBook } from '../lore/store.ts'
+import { speakerLore } from '../lore/candidates.ts'
 import { worldRules } from '../worlds/world.ts'
 
 // Pass only public fields across speakers so macros and lorebooks never see another character's private data.
@@ -30,32 +28,17 @@ function readRound(
   // Share only public location details. Keep the player's private discoveries on the map.
   const place = chat && shared ? store.atlas.get(worldId, chat.id) : undefined
   const location = place ? { name: place.name, description: place.description, revision: place.revision } : undefined
-  const common = chat ? store.lore.forPrompt(worldId, chat) : []
+  const common = chat
+    ? store.lore.forPrompt(
+        worldId,
+        chat,
+        people.flatMap(({ assistant }) => (assistant ? [assistant.characterId] : [])),
+      )
+    : []
   const participants = people.map((pair) => {
     const user = members.find((p) => p.id === pair.user?.id)
     const assistant = members.find((p) => p.id === pair.assistant?.id)
-    const characterId = assistant?.characterId
-    const book = assistant?.data.characterBook
-    const embedded = book ? readBook(book) : []
-    // Private lore can trigger public entries. Scope timed effects to the speaker to avoid leaks.
-    const books: Candidate[] = common
-      .filter(
-        (e) =>
-          (!e.personaId || e.personaId === user?.characterId) &&
-          (!e.characterIds.length || (characterId && e.characterIds.includes(characterId))),
-      )
-      .map((entry) => ({
-        source: entry.chatId !== null ? 'chat' : entry.personaId ? 'persona' : 'world',
-        key: `lore/${characterId ?? 'none'}/${entry.id}/${entry.updatedAt}`,
-        entry,
-      }))
-    for (const [index, entry] of embedded.entries()) {
-      const version =
-        entry.sticky || entry.cooldown
-          ? createHash('sha256').update(JSON.stringify(entry)).digest('hex').slice(0, 16)
-          : ''
-      books.push({ key: `card/${characterId}/${index}/${version}`, entry, source: 'character' })
-    }
+    const books = speakerLore(common, assistant, user?.characterId)
     return {
       speakers: { user: shared && user ? publicView(user) : user, assistant },
       books,

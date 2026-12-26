@@ -117,6 +117,68 @@ test('A dual PNG prefers ccv3 and never falls back to chara if ccv3 is invalid',
   assert.equal(store.characters.list().length, 1)
 })
 
+test('Conflicting PNG records require an explicit choice before any card is created', async (t) => {
+  const { request, store } = setup(t)
+  const first = store.characters.create({
+    name: 'Journal',
+    greeting: 'Opening',
+    alternateGreetings: ['One', 'Two'],
+    tags: ['A'],
+    creatorNotes: 'Notes',
+  })
+  const second = {
+    ...exportCard(first).data,
+    first_mes: '.',
+    alternate_greetings: ['Three'],
+    tags: [],
+    creator_notes: '',
+    avatar: 'https://example.invalid/old.png',
+  }
+  const png = store.images.exportPng(first)
+  const file = textChunk(png, 'chara', JSON.stringify({ spec: 'chara_card_v2', spec_version: '2.0', data: second }))
+  const response = await request('/import', 'POST', file)
+  assert.equal(response.status, 200)
+  const { variants } = (await response.json()) as {
+    variants: { index: number; opening: string; alternates: number; tags: number }[]
+  }
+  assert.deepEqual(
+    variants.map((v) => [v.index, v.opening, v.alternates, v.tags]),
+    [
+      [0, 'Opening', 2, 1],
+      [1, '.', 1, 0],
+    ],
+  )
+  assert.throws(() => store.images.import(file), { code: 'INVALID_CARD_VARIANT' })
+  for (const index of ['-1', 'invalid', '2', ''])
+    assert.equal((await request(`/import?variant=${index}`, 'POST', file)).status, 400)
+  assert.equal(store.characters.list().length, 1)
+  for (const [index, expected] of [exportCard(first).data, second].entries()) {
+    const chosen = await request(`/import?variant=${index}`, 'POST', file)
+    assert.equal(chosen.status, 201)
+    const item = (await chosen.json()) as Character
+    assert.deepEqual(exportCard(item).data, expected)
+    assert.match(item.avatar!, /^\/api\/images\//)
+    assert.ok(!store.images.get(item.avatar!.split('/').at(-1)!).body.includes('chara'))
+  }
+  const repeat = textChunk(png, 'chara', JSON.stringify(exportCard(first)))
+  assert.equal((await request('/import', 'POST', repeat)).status, 201)
+})
+
+test('Multiple V3 records take priority over V2 and invalid choices cannot overwrite valid cards', async (t) => {
+  const { request, store } = setup(t)
+  const png = store.images.exportPng(store.characters.create({ name: 'Legacy' }))
+  const file = textChunk(textChunk(png, 'ccv3', 'not JSON'), 'ccv3', JSON.stringify(envelope))
+  const { variants } = (await (await request('/import', 'POST', file)).json()) as {
+    variants: { invalid?: boolean; version?: number }[]
+  }
+  assert.equal(variants.length, 2)
+  assert.equal(variants[0]?.invalid, true)
+  assert.equal(variants[1]?.version, 3)
+  assert.equal((await request('/import?variant=0', 'POST', file)).status, 400)
+  const result = await request('/import?variant=1', 'POST', file)
+  assert.deepEqual(exportCard((await result.json()) as Character), envelope)
+})
+
 test('Embedded PNG assets stay portable without leaking card metadata into the avatar', (t) => {
   const { store } = setup(t)
   const png = store.images.exportPng(store.characters.create({ name: '云' }))
@@ -193,4 +255,37 @@ test('Explicit conversion to V3 derives use_regex without mutating a V2 card', (
   assert.deepEqual(exportCard(store.images.import(store.images.exportPng(card, undefined, '3'))), upgraded)
   assert.equal(exportCard(card).spec, 'chara_card_v2')
   assert.ok(!Object.hasOwn(card.characterBook!.entries[0]!, 'use_regex'))
+})
+test('Replacing a card keeps its ID, portrait and branches while dropping superseded V3 assets and extensions', async (t) => {
+  const { request, store } = setup(t)
+  const first = store.characters.create(parseCard(envelope))
+  const original = store.images.exportPng(first)
+  const card = (await (await request('/import', 'POST', original)).json()) as Character
+  const chat = store.start(1, { actors: [card.id], muted: [] })
+  const history = store.history(chat)
+  const path = `/${card.id}/import?updatedAt=${card.updatedAt}`
+  const next = { name: 'Next', first_mes: 'Welcome', extensions: { new: true } }
+  assert.equal((await request(`/${card.id}/import`, 'POST', next)).status, 400)
+  const saved = await request(path, 'POST', next)
+  assert.equal(saved.status, 200)
+  const updated = (await saved.json()) as Character
+  assert.equal(updated.id, card.id)
+  assert.equal(updated.avatar, card.avatar)
+  assert.deepEqual(updated.extensions, next.extensions)
+  assert.equal(updated.v3, undefined)
+  assert.equal(updated.greeting, 'Welcome')
+  assert.equal((await request(path, 'POST', envelope)).status, 409)
+  assert.equal(store.characters.get(card.id).name, 'Next')
+  assert.deepEqual(store.history(chat), history)
+  assert.equal(store.participants.list(chat)[0]?.characterId, card.id)
+  assert.equal(store.characters.list().length, 2)
+})
+
+test('Remote import rejects wrong resource kinds and untrusted addresses without writing a card', async (t) => {
+  const { request, store } = setup(t)
+  for (const source of ['lorebooks/author/path', 'http://127.0.0.1/file.png', 'https://private.example/unsafe']) {
+    const res = await request('/remote', 'POST', { source })
+    assert.equal(res.status, 400)
+  }
+  assert.equal(store.characters.list().length, 0)
 })

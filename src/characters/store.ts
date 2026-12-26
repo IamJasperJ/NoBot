@@ -156,7 +156,24 @@ export class CharacterStore {
 
   update(id: string, patch: CharacterPatch) {
     const { data, updatedAt } = this.read(id)
-    const { name, avatar, definition, assets } = encodeCard(patchCharacter(data, patch))
+    return this.write(id, updatedAt, patchCharacter(data, patch), patch.v3?.assets !== undefined)
+  }
+
+  assertCurrent(id: string, updatedAt: number) {
+    const row = this.db.prepare('SELECT avatar FROM characters WHERE id=? AND updated_at=?').get(id, updatedAt)
+    if (!row) throw new Conflict('CHARACTER_CONFLICT')
+    return row
+  }
+
+  // Replacements keep the character identity, local chat overrides and any portrait absent from the source.
+  replace(id: string, updatedAt: number, input: CharacterData) {
+    const current = this.assertCurrent(id, updatedAt)
+    const avatar = input.avatar ?? (current.avatar === null ? null : String(current.avatar))
+    return this.write(id, updatedAt, { ...input, avatar }, true)
+  }
+
+  private write(id: string, updatedAt: number, data: CharacterData, replaceAssets: boolean) {
+    const { name, avatar, definition, assets } = encodeCard(data)
     // Reject stale writes if another client has updated the card.
     return transaction(this.db, () => {
       const result = this.db
@@ -166,7 +183,10 @@ export class CharacterStore {
       `)
         .run(name, avatar, definition, Date.now(), id, updatedAt)
       if (!result.changes) throw new Conflict('CHARACTER_CONFLICT')
-      if (patch.v3?.assets) this.saveAssets(id, assets)
+      if (replaceAssets) {
+        if (assets) this.saveAssets(id, assets)
+        else this.db.prepare('DELETE FROM character_assets WHERE character_id=?').run(id)
+      }
       const card = this.get(id)
       this.hooks?.emit('character.changed', { worldId: null, characterId: id, change: 'updated' })
       return card

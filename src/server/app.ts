@@ -4,6 +4,9 @@ import { routePath } from 'hono/route'
 import { z } from 'zod'
 import { ChatStore } from '../chats/store.ts'
 import { Conflict, DomainError, translator } from '../i18n/index.ts'
+import { createBookImports } from '../imports/books.ts'
+import { createCardImports } from '../imports/cards.ts'
+import { createDownloader } from '../imports/remote.ts'
 import { PluginHost } from '../plugins/host.ts'
 import { redactKeys } from '../providers/models.ts'
 import { Generations } from '../runtime/generations.ts'
@@ -35,13 +38,15 @@ export function bootstrap(store: ChatStore, protectedSite: boolean) {
   }
 }
 
-export function createApp(store = new ChatStore(), access: Access = {}) {
+export function createApp(store = new ChatStore(), access: Access = {}, downloader = createDownloader()) {
   const app = new Hono()
   const t = translator(() => store.preferences.read().language)
   const jobs = new Generations(store, t)
   const auth = new LoginManager(t)
   const plugins = new PluginHost(store, t, () => jobs.pendingRuns())
-  const services = { store, jobs, auth, t }
+  const cardImports = createCardImports(store, downloader)
+  const bookImports = createBookImports(store, downloader)
+  const services = { store, jobs, auth, t, cardImports, bookImports }
   installAccess(app, access, t)
   // The Node adapter can supply a stream even for an empty DELETE. Count bytes when the length is unknown.
   // Rebuild the request from its URL and headers because the original stream has already been consumed.
@@ -108,6 +113,7 @@ export function createApp(store = new ChatStore(), access: Access = {}) {
     plugins,
     async close() {
       await Promise.all([jobs.close(), auth.stop(), store.files.drain()])
+      cardImports.close()
       await plugins.close()
       store.close()
     },

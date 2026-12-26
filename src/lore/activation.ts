@@ -9,6 +9,7 @@ import type { LoreEntry } from './store.ts'
 export interface Candidate {
   key: string
   entry: LoreEntry
+  linked?: boolean
   source: 'chat' | 'persona' | 'character' | 'world'
 }
 interface Scan {
@@ -186,7 +187,7 @@ export function activateLore(input: Candidate[], scan: Scan) {
       const directive = directives.get(candidate)
       const text = scan.expand(directive?.text ?? entry.content)
       if (!text) continue
-      if (candidate.source === 'character' && cardLeft !== Infinity && !entry.ignoreBudget) {
+      if (candidate.source === 'character' && !candidate.linked && cardLeft !== Infinity && !entry.ignoreBudget) {
         const size = textCost(text, scan.meter)
         if (size > cardLeft) {
           excluded.push({ key, reason: 'cardBudget' })

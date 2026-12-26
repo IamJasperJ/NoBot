@@ -52,6 +52,7 @@ export const characterBook = z.looseObject({
 export interface CharacterData {
   name: string
   avatar: string | null
+  sourceAvatar?: string
   description: string
   // Other participants see only the name and any description the author explicitly made public.
   publicDescription: string
@@ -129,6 +130,7 @@ function normalizeCharacter(value: unknown, base?: CharacterData): CharacterData
     name,
     talkativeness,
     avatar: text(value.avatar ?? '', 'avatar').trim() || null,
+    ...(value.sourceAvatar !== undefined && { sourceAvatar: text(value.sourceAvatar, 'sourceAvatar') }),
     description: text(value.description, 'description'),
     publicDescription: text(value.publicDescription, 'publicDescription'),
     tags: [...new Set(tags)],

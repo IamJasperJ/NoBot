@@ -1,7 +1,8 @@
 import { z } from 'zod'
 import { DomainError } from '../i18n/index.ts'
-import { endpointKey, protectedValues } from './endpoints.ts'
-import { providerConfig } from './models.ts'
+import { protectedValues } from './endpoints.ts'
+import type { ModelCatalog } from './models.ts'
+import { publicFetch } from './network.ts'
 
 const modelList = z.object({ data: z.array(z.unknown()) })
 const byteLimit = 2 * 1024 * 1024
@@ -27,15 +28,16 @@ async function readList(response: Response) {
 }
 
 // Read only the selected connection. Keep its address, credentials and raw response on the server.
-export async function discoverModels(id: string, parent: AbortSignal) {
+export async function discoverModels(catalog: ModelCatalog, id: string, parent: AbortSignal) {
   if (!id.startsWith('endpoint-') && id !== 'compatible') throw new DomainError('MODEL_LIST_UNAVAILABLE')
-  const connection = id === 'compatible' ? undefined : endpointKey(id)
-  const { apiKey, baseUrl } = connection ?? (await providerConfig(id))
+  const connection = id === 'compatible' ? undefined : catalog.endpoints.endpointKey(id)
+  const { apiKey, baseUrl } = connection ?? (await catalog.providerConfig(id))
   if (!baseUrl || (!connection && !apiKey)) throw new DomainError('MODEL_NOT_CONFIGURED')
   const secrets = protectedValues([apiKey ?? '', ...Object.values(connection?.headers ?? {})])
   const timeout = AbortSignal.timeout(12000)
   try {
-    const response = await fetch(`${baseUrl.replace(/\/+$/, '')}/models`, {
+    const send = catalog.restricted ? publicFetch : fetch
+    const response = await send(`${baseUrl.replace(/\/+$/, '')}/models`, {
       headers: {
         ...(apiKey && { Authorization: `Bearer ${apiKey}` }),
         Accept: 'application/json',

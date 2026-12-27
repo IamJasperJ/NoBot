@@ -7,7 +7,7 @@ import { type Endpoint, endpointBase } from '../shared/endpoints.ts'
 import { ChatStore } from '../src/chats/store.ts'
 import { modelRequest, redactKeys } from '../src/providers/models.ts'
 import { ChatSession } from '../src/runtime/session.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 
 async function fixture(t: TestContext) {
   const mock = createServer()
@@ -15,7 +15,7 @@ async function fixture(t: TestContext) {
   await once(mock, 'listening')
   const address = mock.address()
   assert.ok(address && typeof address !== 'string')
-  const service = createApp(new ChatStore(new DatabaseSync(':memory:')))
+  const service = createWorkspace(new ChatStore(new DatabaseSync(':memory:')))
   t.after(async () => {
     mock.close()
     mock.closeAllConnections()

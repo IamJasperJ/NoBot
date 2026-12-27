@@ -1,8 +1,7 @@
 import { once } from 'node:events'
 import type { AuthInteraction } from '@earendil-works/pi-ai'
 import { DomainError } from '../i18n/index.ts'
-import { getDeviceId } from './credentials.ts'
-import { models, supportsLogin } from './models.ts'
+import { localCatalog, type ModelCatalog, supportsLogin } from './models.ts'
 
 export const usageLink = 'https://chatgpt.com/settings/usage'
 
@@ -27,7 +26,12 @@ function interaction(signal: AbortSignal, notify: AuthInteraction['notify']): Au
   }
 }
 
-export async function login(provider: string, notify: AuthInteraction['notify'], cancel?: AbortSignal) {
+export async function login(
+  provider: string,
+  notify: AuthInteraction['notify'],
+  cancel?: AbortSignal,
+  catalog: ModelCatalog = localCatalog,
+) {
   if (!supportsLogin(provider)) throw new DomainError('UNSUPPORTED_LOGIN_PROVIDER')
   const host = process.env.PI_OAUTH_CALLBACK_HOST
   if (provider === 'openai' && host && host !== '127.0.0.1') {
@@ -37,7 +41,10 @@ export async function login(provider: string, notify: AuthInteraction['notify'],
   const timeout = AbortSignal.timeout(15 * 60_000)
   const signal = cancel ? AbortSignal.any([cancel, timeout]) : timeout
   try {
-    await models.login(provider, 'oauth', interaction(signal, notify), { agentName: 'NoBot', getDeviceId })
+    await catalog.models.login(provider, 'oauth', interaction(signal, notify), {
+      agentName: 'NoBot',
+      getDeviceId: catalog.vault.getDeviceId,
+    })
   } catch (error) {
     // Provider errors may include callback parameters or tokens. Never print the raw error.
     if (signal.aborted) throw new DomainError('LOGIN_CANCELLED')
@@ -48,7 +55,7 @@ export async function login(provider: string, notify: AuthInteraction['notify'],
   }
 }
 
-export async function logout(provider: string) {
+export async function logout(provider: string, catalog: ModelCatalog = localCatalog) {
   if (!supportsLogin(provider)) throw new DomainError('UNSUPPORTED_LOGOUT_PROVIDER')
-  await models.logout(provider)
+  await catalog.models.logout(provider)
 }

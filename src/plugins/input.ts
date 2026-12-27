@@ -4,7 +4,7 @@ import { type InputSource, maxActionInput } from '../../shared/plugins.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
 import { DomainError } from '../i18n/index.ts'
 import { completionOptions } from '../providers/completions.ts'
-import { defaultModel, modelRequest, models } from '../providers/models.ts'
+import { defaultModel } from '../providers/models.ts'
 import { worldRules } from '../worlds/world.ts'
 
 export function actionCast(store: ChatStore, chat: ChatCursor, actor?: string) {
@@ -71,8 +71,9 @@ export async function rewriteInput(
   signal: AbortSignal,
 ) {
   const name = store.options(chat).model || store.preferences.read().model || defaultModel
-  const { model, apiKey, connection } = await modelRequest(name)
-  const options = { apiKey, signal, maxTokens: Math.min(1024, model.maxTokens) }
+  const { models, modelRequest } = store.catalog
+  const { model, apiKey, connection, transport } = await modelRequest(name)
+  const options = { apiKey, signal, fetch: transport, maxTokens: Math.min(1024, model.maxTokens) }
   const context = {
     messages: [
       { role: 'system' as const, content: instruction, timestamp: 0 },
@@ -82,7 +83,10 @@ export async function rewriteInput(
   try {
     const reply =
       model.provider === 'compatible'
-        ? await models.complete(model, context, { ...options, ...completionOptions(connection, model) })
+        ? await models.complete(model, context, {
+            ...options,
+            ...completionOptions(model, { connection, transport }),
+          })
         : await models.completeSimple(model, context, options)
     const result = contentText(reply.content).trim()
     if ((reply.stopReason === 'stop' || reply.stopReason === 'length') && result && result.length <= maxActionInput)

@@ -1,24 +1,36 @@
-import { closeSync, constants, fchmodSync, mkdirSync, openSync } from 'node:fs'
+import { closeSync, constants, fchmodSync, lstatSync, mkdirSync, openSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Conflict } from '../i18n/index.ts'
 
-type DatabaseName = 'auth' | 'nobot'
+type DatabaseName = 'auth' | 'nobot' | 'system'
 
-// Both databases and attached transactions must use the same root for the life of the process.
+// The SDK has one local directory. HTTP workspaces always pass their own directory explicitly.
 let directory: string | undefined
 export function setDataDirectory(path: string) {
   if (directory !== undefined) throw new Error('The data directory is already in use.')
   directory = resolve(path)
 }
 
-export function databasePath(name: DatabaseName) {
+export function dataRoot() {
   directory ??= join(import.meta.dirname, '..', '..', 'data')
-  return join(directory, `${name}.sqlite`)
+  return directory
 }
 
-export function openLocalDatabase(name: DatabaseName) {
-  const path = databasePath(name)
+export function privateDirectory(parent: string, child: string) {
+  if (!/^[a-z0-9][a-z0-9._-]*$/i.test(child)) throw new Error('Invalid private directory.')
+  const path = join(parent, child)
+  mkdirSync(path, { recursive: true, mode: 0o700 })
+  if (!lstatSync(path).isDirectory()) throw new Error('Private directory must not be a link.')
+  return path
+}
+
+export function databasePath(name: DatabaseName, root = dataRoot()) {
+  return join(root, `${name}.sqlite`)
+}
+
+export function openLocalDatabase(name: DatabaseName, root?: string) {
+  const path = databasePath(name, root)
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
   const fd = openSync(path, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600)
   try {

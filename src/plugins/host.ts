@@ -254,6 +254,7 @@ export class PluginHost {
       if (next) retire(next)
       if (e instanceof Conflict) throw e
       logFailure({ event: 'plugin.failed', stage: 'activate', pluginId: id }, e)
+      if (e instanceof DomainError && e.code === 'PLUGIN_CAPABILITY_DENIED') throw e
       throw new DomainError('PLUGIN_FAILED')
     }
     if (old) retire(old, this.pendingRuns())

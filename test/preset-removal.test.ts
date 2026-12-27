@@ -4,14 +4,14 @@ import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
 import { ChatStore } from '../src/chats/store.ts'
 import { preparePresetImport } from '../src/prompt/import.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 
 const roster = { actors: [], muted: [] }
 
 function fixture(t: TestContext) {
   const db = new DatabaseSync(':memory:')
   const store = new ChatStore(db)
-  const service = createApp(store)
+  const service = createWorkspace(store)
   t.after(() => service.close())
   const { preset, scripts } = preparePresetImport({
     name: 'Source',

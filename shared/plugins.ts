@@ -42,6 +42,7 @@ const setting = z.discriminatedUnion('type', [
     type: z.literal('secret'),
     placeholder: z.string().max(200).optional(),
     urlKey: key.optional(),
+    allowHttp: z.boolean().optional(),
   }),
   z.strictObject({
     ...field,
@@ -138,6 +139,7 @@ const menuAction = z.strictObject({
       rewrite: z.string().trim().min(1).max(4000).optional(),
       rewriteField: key.optional(),
       avatars: z.boolean().optional(),
+      images: z.boolean().optional(),
       overrides: z.array(key).max(30).optional(),
     })
     .optional(),
@@ -150,10 +152,20 @@ export const pluginManifest = z
     id: pluginId,
     name: text,
     version: z.string().trim().min(1).max(64),
+    assets: z
+      .array(
+        z
+          .string()
+          .max(120)
+          .regex(/^[a-zA-Z0-9_-][a-zA-Z0-9._-]*\.(?:js|html|css)$/),
+      )
+      .max(32)
+      .optional(),
     description: z.string().max(1000).default(''),
     resources: z
       .strictObject({
         document: key.optional(),
+        ownerFiles: key.optional(),
         discover: text.optional(),
         inspect: text.optional(),
         hint: z.string().max(2000).optional(),

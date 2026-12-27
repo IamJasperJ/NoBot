@@ -3,8 +3,8 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { z } from 'zod'
 import { pluginChange } from '../../shared/plugins.ts'
 import { Conflict } from '../i18n/index.ts'
-import { openDatabase } from '../providers/credentials.ts'
-import { databasePath, transaction } from './database.ts'
+import type { Vault } from '../providers/credentials.ts'
+import { transaction } from './database.ts'
 
 const settings = pluginChange.omit({ revision: true })
 
@@ -15,7 +15,9 @@ export type SecretUpdate = { name: string; secret: string | null; baseUrl?: stri
 export class PluginSettingsStore {
   private readonly db: DatabaseSync
 
-  constructor(db: DatabaseSync) {
+  private readonly vault: Vault
+  constructor(db: DatabaseSync, vault: Vault) {
+    this.vault = vault
     this.db = db
   }
 
@@ -26,9 +28,10 @@ export class PluginSettingsStore {
   }
 
   private secretRows(id: string, urls: Map<string, string | undefined>, includeValue: boolean) {
-    if (!urls.size || !existsSync(databasePath('auth'))) return []
+    if (!urls.size || !existsSync(this.vault.path())) return []
     const fields = includeValue ? 'name,base_url,secret' : 'name,base_url'
-    return openDatabase()
+    return this.vault
+      .openDatabase()
       .prepare(`SELECT ${fields} FROM plugin_secrets WHERE plugin=?`)
       .all(id)
       .filter((row) => {
@@ -52,8 +55,8 @@ export class PluginSettingsStore {
   ): PluginSettings {
     if (!secrets.length) return this.writeSettings(id, revision, input)
     // Attach only for a credential change. Ordinary chat writes must not acquire the auth database lock.
-    openDatabase()
-    this.db.prepare('ATTACH DATABASE ? AS credentials').run(databasePath('auth'))
+    this.vault.openDatabase()
+    this.db.prepare('ATTACH DATABASE ? AS credentials').run(this.vault.path())
     try {
       return transaction(this.db, () => {
         const result = this.writeSettings(id, revision, input)

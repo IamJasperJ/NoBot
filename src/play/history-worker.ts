@@ -1,3 +1,4 @@
+import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { parentPort, workerData } from 'node:worker_threads'
 import { removeCard } from '../characters/removal.ts'
@@ -19,7 +20,15 @@ try {
   } else {
     const { ChatStore } = await import('../chats/store.ts')
     const { createAndSelect } = await import('./files.ts')
-    parentPort!.postMessage({ cursor: createAndSelect(new ChatStore(db), job.worldId, job.request) })
+    const { createCatalog } = await import('../providers/models.ts')
+    const { createVault } = await import('../providers/credentials.ts')
+    const vault = createVault(dirname(file))
+    try {
+      const store = new ChatStore(db, createCatalog(vault, { restricted: true }))
+      parentPort!.postMessage({ cursor: createAndSelect(store, job.worldId, job.request) })
+    } finally {
+      await vault.close()
+    }
   }
 } catch (error) {
   if (!(error instanceof DomainError)) throw error

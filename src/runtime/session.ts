@@ -20,7 +20,6 @@ import { planGeneration } from '../prompt/generation.ts'
 import { isDialogue, retainHistory } from '../prompt/history.ts'
 import { generationType, type Preset } from '../prompt/preset.ts'
 import { macroHistory } from '../prompt/world-info.ts'
-import { resolveModel } from '../providers/models.ts'
 import { promptPolicy } from '../providers/prompt.ts'
 import { worldRules } from '../worlds/world.ts'
 import { configureAgent, configureGeneration, createChatAgent, readReply } from './agent.ts'
@@ -86,7 +85,7 @@ export interface TurnSpeaker {
 
 // Each chat owns one agent. A single question may require several model requests and tool calls.
 export class ChatSession {
-  readonly agent = createChatAgent()
+  readonly agent: ReturnType<typeof createChatAgent>
   readonly trace = new GenerationTrace()
   private generation?: Generation
   private readonly store: ChatStore
@@ -114,6 +113,7 @@ export class ChatSession {
     historyMode: 'full' | 'visible' = 'full',
     browser?: GenerationContext,
   ) {
+    this.agent = createChatAgent(store.catalog)
     this.historyMode = historyMode
     this.browser = browser
     this.store = store
@@ -383,7 +383,7 @@ export class ChatSession {
     const plan = planTurn(this.store, this.chat, input, members, flow, preview)
     const chat = plan.parent && this.chat ? { ...this.chat, leaf: plan.parent } : this.chat
     const preferences = this.store.preferences.read()
-    const selected = resolveModel(model)
+    const selected = this.store.catalog.resolveModel(model)
     const system = this.agent.state.messages[0]
     if (system?.role !== 'system') throw new DomainError('SYSTEM_PROMPT_MISSING')
     const { round, check } = prepareRound(
@@ -621,16 +621,10 @@ export class ChatSession {
       // Pi may stream prose before a tool call. Only the final answer belongs in the visible transcript.
       this.buffering = !draft && (!!filter || gated || !!extensions || tools.length > 0)
       let guardError: unknown
-      const alternatives = configureGeneration(
-        this.agent,
-        generation,
-        prompt.policy,
-        auth.connection,
-        (error, status) => {
-          this.trace.response(status)
-          guardError = error
-        },
-      )
+      const alternatives = configureGeneration(this.agent, generation, prompt.policy, auth, (error, status) => {
+        this.trace.response(status)
+        guardError = error
+      })
       if (prompt.prepare) {
         await prompt.prepare(signal)
         check()
@@ -809,10 +803,12 @@ export class ChatSession {
       this.checkOutcome(run)
       const turn = this.prepare(request, model, false, flow)
       const { input, plan, chat, initial, check } = turn
-      const auth = await configureAgent(this.agent, model)
+      const auth = await configureAgent(this.agent, model, this.store.catalog)
       if (draft) this.agent.state.tools = []
       this.agent.state.messages = draft ? [{ role: 'system', content: '', timestamp: 0 }, ...initial.slice(1)] : initial
-      this.agent.sessionId = chat ? `nobot-${chat.worldId}-${chat.id}` : undefined
+      this.agent.sessionId = chat
+        ? `nobot-${this.store.catalog.userId ?? 'local'}-${chat.worldId}-${chat.id}`
+        : undefined
       for (const index of plan.speakers.keys()) {
         this.checkOutcome(run)
         const result = await this.runSpeaker(run, turn, index, auth, signal)

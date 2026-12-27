@@ -6,7 +6,7 @@ import { externalFilter } from '../shared/lorebook.ts'
 import { type ChatCursor, ChatStore } from '../src/chats/store.ts'
 import { decodeBook } from '../src/lore/book-format.ts'
 import { ChatSession } from '../src/runtime/session.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 
 const novel = {
   lorebookVersion: 2,
@@ -27,7 +27,7 @@ function naiPng(data: unknown) {
   return Buffer.concat([png.subarray(0, -12), length, chunk, crc, png.subarray(-12)])
 }
 function setup(t: TestContext) {
-  const service = createApp(new ChatStore(new DatabaseSync(':memory:')))
+  const service = createWorkspace(new ChatStore(new DatabaseSync(':memory:')))
   t.after(() => service.close())
   const { store, app } = service
   const api = (path: string, body?: unknown, method = 'POST') =>

@@ -3,8 +3,8 @@ import { existsSync } from 'node:fs'
 import { z } from 'zod'
 import { type Endpoint, endpointBase } from '../../shared/endpoints.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
-import { databasePath } from '../storage/database.ts'
-import { openDatabase, write } from './credentials.ts'
+import type { Vault } from './credentials.ts'
+import { validateEndpoint } from './network.ts'
 
 const key = z
   .string()
@@ -85,83 +85,6 @@ function metadata(row: Record<string, unknown>): Endpoint {
     headerNames: JSON.parse(String(names)),
   } as Endpoint
 }
-export function listEndpoints(): Endpoint[] {
-  if (!existsSync(databasePath('auth'))) return []
-  return openDatabase().prepare(`SELECT ${columns} ORDER BY e.name`).all().map(metadata)
-}
-export function endpoint(id: string) {
-  const row = openDatabase().prepare(`SELECT ${columns} WHERE e.id = ?`).get(id)
-  if (!row) throw new DomainError('ENDPOINT_NOT_FOUND')
-  return metadata(row)
-}
-export function endpointKey(id: string) {
-  const row = openDatabase()
-    .prepare(`SELECT api_key,base_url,coalesce(headers,'{}') AS headers
-    FROM endpoints LEFT JOIN endpoint_options ON endpoint=id WHERE id=?`)
-    .get(id)
-  if (!row) throw new DomainError('ENDPOINT_NOT_FOUND')
-  return {
-    apiKey: String(row.api_key),
-    baseUrl: String(row.base_url),
-    headers: headers.parse(JSON.parse(String(row.headers))),
-  }
-}
-export type EndpointKey = ReturnType<typeof endpointKey>
-
-// Addresses, credentials and request policy form one revision. Never carry private headers across a URL change.
-export function saveEndpoint(input: z.infer<typeof endpointInput>, edit?: { id: string; revision: number }) {
-  if (input.maxTokens >= input.contextWindow) throw new DomainError('INVALID_GENERATION_BUDGET')
-  if (input.apiKey && /\s/.test(input.apiKey)) throw new DomainError('INVALID_API_KEY')
-  return write(undefined, (db) => {
-    const id = edit?.id ?? `endpoint-${randomUUID()}`
-    const prior = edit && endpoint(id)
-    const base = endpointBase(input.baseUrl, prior?.baseUrl)
-    if (!base) throw new DomainError('INVALID_API_ENDPOINT')
-    if (edit && edit.revision !== prior?.revision) throw new Conflict('ENDPOINT_CONFLICT')
-    const saved = prior?.baseUrl === base ? endpointKey(id) : undefined
-    const auth = input.auth ?? prior?.auth ?? 'bearer'
-    const apiKey = auth === 'none' ? '' : (input.apiKey ?? saved?.apiKey)
-    if (auth === 'bearer' && !apiKey) throw new DomainError('ENDPOINT_KEY_REQUIRED')
-    const custom = input.headers ?? saved?.headers ?? {}
-    const names = Object.keys(custom).map((k) => k.toLowerCase())
-    const settings = {
-      auth,
-      body: input.body ?? (saved ? prior?.body : undefined),
-      omit: input.omit ?? (saved ? prior?.omit : undefined),
-      reasoning: input.reasoning ?? (saved ? prior?.reasoning : undefined),
-    }
-    const secret = JSON.stringify(custom)
-    const params = JSON.stringify(settings)
-    if (
-      names.length > 32 ||
-      new Set(names).size !== names.length ||
-      secret.length > 32768 ||
-      params.length > 65536 ||
-      (auth === 'bearer' && names.includes('authorization')) ||
-      (auth === 'none' && input.apiKey) ||
-      settings.omit?.some((k) => Object.hasOwn(settings.body ?? {}, k))
-    )
-      throw new DomainError('INVALID_CUSTOM_REQUEST')
-    if (db.prepare('SELECT 1 FROM endpoints WHERE name=? AND id<>?').get(input.name, id))
-      throw new Conflict('ENDPOINT_NAME_TAKEN')
-    db.prepare(`INSERT INTO endpoints (id,name,base_url,api_key,context_window,max_tokens,revision)
-        VALUES (?,?,?,?,?,?,1) ON CONFLICT(id) DO UPDATE SET name=excluded.name,base_url=excluded.base_url,
-        api_key=excluded.api_key,context_window=excluded.context_window,max_tokens=excluded.max_tokens,
-        revision=endpoints.revision+1`).run(id, input.name, base, apiKey ?? '', input.contextWindow, input.maxTokens)
-    db.prepare(`INSERT INTO endpoint_options VALUES(?,?,?) ON CONFLICT(endpoint) DO UPDATE SET
-      headers=excluded.headers, settings=excluded.settings`).run(id, secret, params)
-    return endpoint(id)
-  })
-}
-export function removeEndpoint(id: string, revision: number, used: () => boolean) {
-  return write(undefined, (db) => {
-    if (used()) throw new Conflict('ENDPOINT_IN_USE')
-    if (!db.prepare('DELETE FROM endpoints WHERE id=? AND revision=?').run(id, revision).changes)
-      throw new Conflict('ENDPOINT_CONFLICT')
-    db.prepare('DELETE FROM endpoint_options WHERE endpoint=?').run(id)
-  })
-}
-
 // A provider may echo only the credential portion of an Authorization header.
 export function protectedValues(values: Iterable<string>) {
   const secrets = new Set<string>()
@@ -174,12 +97,100 @@ export function protectedValues(values: Iterable<string>) {
   return [...secrets].sort((a, b) => b.length - a.length)
 }
 
-export function redactEndpointKeys(message: string) {
-  if (!existsSync(databasePath('auth'))) return message
-  const rows = openDatabase()
-    .prepare(`SELECT api_key AS secret FROM endpoints WHERE api_key<>''
+export type Endpoints = ReturnType<typeof createEndpoints>
+export type EndpointKey = ReturnType<Endpoints['endpointKey']>
+export function createEndpoints(vault: Vault, restricted: boolean) {
+  const { openDatabase, write, path } = vault
+  function listEndpoints(): Endpoint[] {
+    if (!existsSync(path())) return []
+    return openDatabase().prepare(`SELECT ${columns} ORDER BY e.name`).all().map(metadata)
+  }
+  function endpoint(id: string) {
+    const row = openDatabase().prepare(`SELECT ${columns} WHERE e.id = ?`).get(id)
+    if (!row) throw new DomainError('ENDPOINT_NOT_FOUND')
+    return metadata(row)
+  }
+  function endpointKey(id: string) {
+    const row = openDatabase()
+      .prepare(`SELECT api_key,base_url,coalesce(headers,'{}') AS headers
+    FROM endpoints LEFT JOIN endpoint_options ON endpoint=id WHERE id=?`)
+      .get(id)
+    if (!row) throw new DomainError('ENDPOINT_NOT_FOUND')
+    return {
+      apiKey: String(row.api_key),
+      baseUrl: String(row.base_url),
+      headers: headers.parse(JSON.parse(String(row.headers))),
+    }
+  }
+
+  // Addresses, credentials and request policy form one revision. Never carry private headers across a URL change.
+  function saveEndpoint(input: z.infer<typeof endpointInput>, edit?: { id: string; revision: number }) {
+    if (input.maxTokens >= input.contextWindow) throw new DomainError('INVALID_GENERATION_BUDGET')
+    if (input.apiKey && /\s/.test(input.apiKey)) throw new DomainError('INVALID_API_KEY')
+    return write(undefined, (db) => {
+      const id = edit?.id ?? `endpoint-${randomUUID()}`
+      const prior = edit && endpoint(id)
+      const base = endpointBase(input.baseUrl, prior?.baseUrl)
+      if (!base) throw new DomainError('INVALID_API_ENDPOINT')
+      validateEndpoint(base, restricted)
+      if (edit && edit.revision !== prior?.revision) throw new Conflict('ENDPOINT_CONFLICT')
+      if (prior && prior.baseUrl !== base && db.prepare('SELECT 1 FROM shared_models WHERE endpoint_id=?').get(id))
+        throw new Conflict('SHARED_ENDPOINT_IN_USE')
+      const saved = prior?.baseUrl === base ? endpointKey(id) : undefined
+      const auth = input.auth ?? prior?.auth ?? 'bearer'
+      const apiKey = auth === 'none' ? '' : (input.apiKey ?? saved?.apiKey)
+      if (auth === 'bearer' && !apiKey) throw new DomainError('ENDPOINT_KEY_REQUIRED')
+      const custom = input.headers ?? saved?.headers ?? {}
+      const names = Object.keys(custom).map((k) => k.toLowerCase())
+      const settings = {
+        auth,
+        body: input.body ?? (saved ? prior?.body : undefined),
+        omit: input.omit ?? (saved ? prior?.omit : undefined),
+        reasoning: input.reasoning ?? (saved ? prior?.reasoning : undefined),
+      }
+      const secret = JSON.stringify(custom)
+      const params = JSON.stringify(settings)
+      if (
+        names.length > 32 ||
+        new Set(names).size !== names.length ||
+        secret.length > 32768 ||
+        params.length > 65536 ||
+        (auth === 'bearer' && names.includes('authorization')) ||
+        (auth === 'none' && input.apiKey) ||
+        settings.omit?.some((k) => Object.hasOwn(settings.body ?? {}, k))
+      )
+        throw new DomainError('INVALID_CUSTOM_REQUEST')
+      if (db.prepare('SELECT 1 FROM endpoints WHERE name=? AND id<>?').get(input.name, id))
+        throw new Conflict('ENDPOINT_NAME_TAKEN')
+      db.prepare(`INSERT INTO endpoints (id,name,base_url,api_key,context_window,max_tokens,revision)
+        VALUES (?,?,?,?,?,?,1) ON CONFLICT(id) DO UPDATE SET name=excluded.name,base_url=excluded.base_url,
+        api_key=excluded.api_key,context_window=excluded.context_window,max_tokens=excluded.max_tokens,
+        revision=endpoints.revision+1`).run(id, input.name, base, apiKey ?? '', input.contextWindow, input.maxTokens)
+      db.prepare(`INSERT INTO endpoint_options VALUES(?,?,?) ON CONFLICT(endpoint) DO UPDATE SET
+      headers=excluded.headers, settings=excluded.settings`).run(id, secret, params)
+      return endpoint(id)
+    })
+  }
+  function removeEndpoint(id: string, revision: number, used: () => boolean) {
+    return write(undefined, (db) => {
+      if (used() || db.prepare('SELECT 1 FROM shared_models WHERE endpoint_id=?').get(id))
+        throw new Conflict('ENDPOINT_IN_USE')
+      if (!db.prepare('DELETE FROM endpoints WHERE id=? AND revision=?').run(id, revision).changes)
+        throw new Conflict('ENDPOINT_CONFLICT')
+      db.prepare('DELETE FROM endpoint_options WHERE endpoint=?').run(id)
+    })
+  }
+
+  function redactEndpointKeys(message: string) {
+    if (!existsSync(path())) return message
+    const rows = openDatabase()
+      .prepare(`SELECT api_key AS secret FROM endpoints WHERE api_key<>''
     UNION SELECT value FROM endpoint_options,json_each(headers)`)
-    .all()
-  for (const value of protectedValues(rows.map((row) => String(row.secret)))) message = message.replaceAll(value, '***')
-  return message
+      .all()
+    for (const value of protectedValues(rows.map((row) => String(row.secret))))
+      message = message.replaceAll(value, '***')
+    return message
+  }
+
+  return { listEndpoints, endpoint, endpointKey, saveEndpoint, removeEndpoint, redactEndpointKeys }
 }

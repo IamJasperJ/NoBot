@@ -1,7 +1,4 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { test } from 'node:test'
 import { serverOptions } from '../scripts/options.ts'
 
@@ -9,7 +6,7 @@ test('The server defaults to local access and only accepts explicit startup opti
   const defaults = serverOptions([])!
   assert.equal(defaults.host, '127.0.0.1')
   assert.equal(defaults.port, 3210)
-  assert.equal(defaults.access.password, undefined)
+  assert.equal(defaults.origin, undefined)
   assert.equal(serverOptions(['--help']), undefined)
   assert.equal(serverOptions(['--port', '0'])!.port, 0)
   for (const invalid of ['', '0x10', '1e2', '2.5', '65536']) {
@@ -32,26 +29,13 @@ test('The server defaults to local access and only accepts explicit startup opti
   assert.deepEqual(options.imports, { domains: '', fakeIpCidr: '198.18.0.0/15' })
 })
 
-test('Remote listening requires a trusted origin and a readable single-line password file', (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'nobot-start-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  const file = join(root, 'password')
+test('Remote listening requires a trusted origin and never uses a shared password', () => {
   const remote = ['--host', '0.0.0.0', '--origin', 'https://nobot.example.org']
-  const flags = [...remote, '--password-file', file]
-  assert.throws(() => serverOptions(remote), { code: 'REMOTE_ACCESS_CONFIG_REQUIRED' })
-  assert.throws(() => serverOptions(['--origin', remote[3]!]), { code: 'REMOTE_PASSWORD_REQUIRED' })
-  assert.throws(() => serverOptions(flags), { code: 'INVALID_PASSWORD_FILE' })
-  for (const value of ['', '  ', 'one\ntwo', 'x'.repeat(1025)]) {
-    writeFileSync(file, value)
-    assert.throws(() => serverOptions(flags), { code: 'INVALID_PASSWORD_FILE' })
-  }
-  writeFileSync(file, 'test password\r\n')
-  assert.throws(() => serverOptions([...flags, '--dev']), { code: 'REMOTE_ACCESS_CONFIG_REQUIRED' })
-  assert.throws(() => serverOptions(['--host', '0.0.0.0', '--password-file', file]), {
-    code: 'REMOTE_ACCESS_CONFIG_REQUIRED',
-  })
+  assert.throws(() => serverOptions([...remote, '--dev']), { code: 'REMOTE_ACCESS_CONFIG_REQUIRED' })
+  assert.throws(() => serverOptions(['--host', '0.0.0.0']), { code: 'REMOTE_ACCESS_CONFIG_REQUIRED' })
+  assert.throws(() => serverOptions([...remote, '--password-file', 'unused']), { code: 'INVALID_SERVER_OPTIONS' })
   for (const origin of ['bad', 'file:///tmp', 'https://user:secret@example.org', 'https://example.org/private']) {
     assert.throws(() => serverOptions(['--origin', origin]), { code: 'INVALID_SERVER_ORIGIN' })
   }
-  assert.deepEqual(serverOptions(flags)!.access, { origin: 'https://nobot.example.org', password: 'test password' })
+  assert.equal(serverOptions(remote)!.origin, 'https://nobot.example.org')
 })

@@ -4,14 +4,16 @@ import { DomainError } from '../i18n/index.ts'
 import { generationCapabilities } from '../prompt/generation.ts'
 import { completionOptions } from '../providers/completions.ts'
 import { discoverModels } from '../providers/discover.ts'
-import { endpointInput, listEndpoints, removeEndpoint, saveEndpoint } from '../providers/endpoints.ts'
-import { defaultModel, listProviders, modelRequest, models, resolveModel, saveKey } from '../providers/models.ts'
+import { endpointInput } from '../providers/endpoints.ts'
+import { defaultModel } from '../providers/models.ts'
 import { modelSchema, preferencesSchema } from '../storage/preferences.ts'
 import { id, input, type Services, uuid } from './input.ts'
 
 const loginProvider = z.enum(['openai', 'openai-codex'])
 
 export function settingsRoutes(app: Hono, { store, auth }: Services) {
+  const { endpoints, models, resolveModel, listProviders, modelRequest, saveKey, shared } = store.catalog
+  const { listEndpoints, saveEndpoint, removeEndpoint } = endpoints
   app.get('/api/app-settings', (c) => c.json(store.preferences.read()))
   app.patch('/api/app-settings', async (c) => {
     const data = await input(c, preferencesSchema.partial())
@@ -22,6 +24,8 @@ export function settingsRoutes(app: Hono, { store, auth }: Services) {
     c.json({
       providers: await listProviders(),
       endpoints: listEndpoints(),
+      shared: shared?.list() ?? [],
+      restricted: store.catalog.restricted,
       defaultModel,
       pending: auth.get()?.status === 'waiting' ? auth.get()?.id : null,
     }),
@@ -31,7 +35,9 @@ export function settingsRoutes(app: Hono, { store, auth }: Services) {
     const selected = resolveModel(model)
     return c.json({ model, label: selected.name, ...generationCapabilities(selected) })
   })
-  app.post('/api/providers/:id/models', async (c) => c.json(await discoverModels(c.req.param('id'), c.req.raw.signal)))
+  app.post('/api/providers/:id/models', async (c) =>
+    c.json(await discoverModels(store.catalog, c.req.param('id'), c.req.raw.signal)),
+  )
   app.post('/api/endpoints', async (c) => c.json(await saveEndpoint(await input(c, endpointInput)), 201))
   app.put('/api/endpoints/:id', async (c) => {
     const { revision, ...values } = await input(c, endpointInput.extend({ revision: id }))
@@ -45,15 +51,18 @@ export function settingsRoutes(app: Hono, { store, auth }: Services) {
   })
   app.post('/api/providers/test', async (c) => {
     const data = await input(c, z.strictObject({ model: modelSchema }))
-    const { model, apiKey, connection } = await modelRequest(data.model)
+    const { model, apiKey, connection, transport } = await modelRequest(data.model)
     const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(20000)])
     try {
-      const options = { apiKey, signal, maxTokens: Math.min(128, model.maxTokens) }
+      const options = { apiKey, signal, fetch: transport, maxTokens: Math.min(128, model.maxTokens) }
       const message = { role: 'user' as const, content: 'Respond with OK.', timestamp: Date.now() }
       const context = { messages: [message] }
       const reply =
         model.provider === 'compatible'
-          ? await models.complete(model, context, { ...options, ...completionOptions(connection, model) })
+          ? await models.complete(model, context, {
+              ...options,
+              ...completionOptions(model, { connection, transport }),
+            })
           : await models.completeSimple(model, context, options)
       if (reply.stopReason === 'stop' || reply.stopReason === 'length') return c.json({ ok: true })
     } catch {

@@ -22,7 +22,7 @@ const redirects = new Set([301, 302, 303, 307, 308])
 const allowedHeaders = new Set(['accept', 'content-type', 'user-agent', 'origin', 'referer'])
 
 // Validate the exact DNS answers passed to the socket. Never perform a second lookup after checking.
-function checkedLookup(hosts: readonly string[], select: ReturnType<typeof addressSelector>): LookupFunction {
+export function checkedLookup(hosts: readonly string[], select: ReturnType<typeof addressSelector>): LookupFunction {
   return (host, options, done) => {
     dns.lookup(host, { all: true }, (error, records) => {
       if (error || !records[0]) return done(new DomainError('REMOTE_FETCH_FAILED'), [])

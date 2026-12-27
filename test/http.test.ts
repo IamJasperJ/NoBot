@@ -5,14 +5,14 @@ import { fauxAssistantMessage as say } from '@earendil-works/pi-ai'
 import type { ChatCursor } from '../src/chats/store.ts'
 import { ChatStore } from '../src/chats/store.ts'
 import type { Progress, Update } from '../src/runtime/generations.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 import { modelFixture } from './model-fixture.ts'
 
 const installModel = modelFixture([{ id: 'test' }], 'test-key-api')
 
-function setup(t: TestContext, password?: string) {
+function setup(t: TestContext) {
   const store = new ChatStore(new DatabaseSync(':memory:'))
-  const service = createApp(store, { password })
+  const service = createWorkspace(store)
   const fake = installModel(t)
   store.preferences.update({ model: 'deepseek/test' })
   t.after(() => service.close())
@@ -32,28 +32,10 @@ function setup(t: TestContext, password?: string) {
   return { store, service, request, post, fake }
 }
 
-test('The API enforces origin and remote login checks and keeps credentials out of settings', async (t) => {
-  const { request } = setup(t, 'safe')
-  assert.equal((await request('/health')).status, 200)
-  assert.equal((await request('/bootstrap')).status, 401)
-  assert.equal((await request('/access', 'POST', { password: 'wrong' })).status, 401)
-  const login = await request('/access', 'POST', { password: 'safe' })
-  const cookie = login.headers.get('set-cookie')!.split(';')[0]!
-  const res = await request('/providers', 'GET', undefined, { cookie })
-  assert.equal(res.status, 200)
-  assert.ok(!(await res.text()).includes('test-key-api'))
-  assert.equal(
-    (await request('/bootstrap', 'GET', undefined, { cookie, origin: 'https://elsewhere.invalid' })).status,
-    403,
-  )
-  assert.equal((await request('/access', 'DELETE', undefined, { cookie })).status, 200)
-  assert.equal((await request('/bootstrap', 'GET', undefined, { cookie })).status, 401)
-})
-
 test('Settings use one strict schema and partial updates preserve model and persona choices', async (t) => {
   const db = new DatabaseSync(':memory:')
   const store = new ChatStore(db)
-  const service = createApp(store)
+  const service = createWorkspace(store)
   t.after(() => service.close())
   const persona = store.characters.create({ name: '阿月' })
   const fields = { model: 'compatible/example', language: 'en', historyLimit: 40, defaultPersona: persona.id }

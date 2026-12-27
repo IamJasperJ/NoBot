@@ -122,6 +122,6 @@ export function characterRoutes(app: Hono, { store, jobs, cardImports }: Service
   app.post('/api/images', async (c) => c.json({ url: images.add(Buffer.from(await c.req.arrayBuffer())) }, 201))
   app.get('/api/images/:id', (c) => {
     const { type, body } = images.get(c.req.param('id'))
-    return c.body(new Uint8Array(body), 200, { 'Content-Type': type, 'Cache-Control': 'private, max-age=86400' })
+    return c.body(new Uint8Array(body), 200, { 'Content-Type': type, 'Cache-Control': 'private, no-store' })
   })
 }

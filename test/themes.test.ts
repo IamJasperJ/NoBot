@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
 import { cssLimit, themeRecord } from '../shared/themes.ts'
 import { ChatStore } from '../src/chats/store.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 import { initializeChatDatabase } from '../src/storage/schema.ts'
 import { restoreSnapshot } from '../src/storage/snapshot.ts'
 
@@ -14,7 +14,7 @@ const theme = { name: '月色', css: '\n:root { --page: #123; }\n', colorScheme:
 
 function setup(t: TestContext) {
   const store = new ChatStore(new DatabaseSync(':memory:'))
-  const service = createApp(store)
+  const service = createWorkspace(store)
   t.after(() => service.close())
   function request(method = 'GET', path = '', body?: unknown) {
     return service.app.request(`http://localhost/api/themes${path}`, {

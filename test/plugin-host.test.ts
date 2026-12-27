@@ -8,7 +8,7 @@ import { type PluginValues, type PluginView, pluginManifest } from '../shared/pl
 import { ChatStore } from '../src/chats/store.ts'
 import { PluginHost } from '../src/plugins/host.ts'
 import type { PluginContext } from '../src/plugins/instance.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 
 const manifest = pluginManifest.parse({
   apiVersion: 1,
@@ -21,7 +21,7 @@ const input = { worldId: 1, chatId: null, preview: false, text: 'hello' }
 const url = 'http://localhost/api/plugins'
 
 function fixture(file = ':memory:') {
-  const service = createApp(new ChatStore(new DatabaseSync(file)))
+  const service = createWorkspace(new ChatStore(new DatabaseSync(file)))
   const { app, plugins, store } = service
   const signals: AbortSignal[] = []
   let loads = 0

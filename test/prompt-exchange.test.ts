@@ -109,7 +109,7 @@ test('Non-streaming responses reject invalid or unexpected alternatives before p
   ]) {
     const mock = t.mock.method(globalThis, 'fetch', async () => Response.json({ choices }))
     const alternatives: { text: string; truncated: boolean }[] = []
-    const adapter = completionOptions(undefined, model, { n: 2 }, alternatives)
+    const adapter = completionOptions(model, { alternatives }, { n: 2 })
     await assert.rejects(adapter.fetch('http://localhost/', { body: '{}' }), { code: 'INVALID_COMPLETION' })
     assert.deepEqual(alternatives, [])
     mock.mock.restore()

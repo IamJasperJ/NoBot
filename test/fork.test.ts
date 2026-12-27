@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { fauxToolCall, fauxAssistantMessage as say } from '@earendil-works/pi-ai'
 import { type ChatCursor, ChatStore } from '../src/chats/store.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 
 test('An independent branch copies a prefix of the active path, never its siblings or later messages', async (t) => {
   const db = new DatabaseSync(':memory:')
@@ -135,7 +135,7 @@ test('A failed branch copy rolls back the chat, selection, temporary ID map and 
 
 test('The fork endpoint checks revisions and keeps custom worlds linear', async (t) => {
   const store = new ChatStore(new DatabaseSync(':memory:'))
-  const service = createApp(store)
+  const service = createWorkspace(store)
   t.after(() => service.close())
   const actor = store.characters.create({ name: 'A', greeting: 'hi' })
   const world = store.worlds.create('W')

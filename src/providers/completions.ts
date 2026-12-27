@@ -97,27 +97,33 @@ async function asEvents(response: Response, count: number, alternatives?: Altern
   })
 }
 
+interface CompletionTransport {
+  connection?: EndpointKey & { authorize?: () => void; requestFields?: RequestFields }
+  transport?: typeof fetch
+  alternatives?: Alternative[]
+  onInvalid?: (error: DomainError, status: number) => void
+}
+
 export function completionOptions(
-  connection: EndpointKey | undefined,
   model: ResolvedModel,
+  { connection, transport: send = fetch, alternatives, onInvalid }: CompletionTransport,
   wire: CompletionWire = {},
-  alternatives?: Alternative[],
-  onInvalid?: (error: DomainError, status: number) => void,
 ) {
   // Avoid decoding and serializing a request containing large images unless a wire override is needed.
-  const changed =
-    Object.keys(completionPayload({}, model.requestFields, wire)).length > 0 || !!model.requestFields?.omit?.length
+  const fields = connection?.requestFields ?? model.requestFields
+  const changed = Object.keys(completionPayload({}, fields, wire)).length > 0 || !!fields?.omit?.length
   const transport: typeof fetch = async (input, init) => {
+    connection?.authorize?.()
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
     if (connection) {
       headers.delete('authorization')
       if (connection.apiKey) headers.set('authorization', `Bearer ${connection.apiKey}`)
       for (const [key, value] of Object.entries(connection.headers)) headers.set(key, value)
     }
-    if (!changed) return fetch(input, { ...init, headers, redirect: 'error' })
+    if (!changed) return send(input, { ...init, headers, redirect: 'error' })
     if (typeof init?.body !== 'string') throw new DomainError('INVALID_PROMPT_PAYLOAD')
-    const payload = completionPayload(JSON.parse(init.body), model.requestFields, wire)
-    const response = await fetch(input, { ...init, headers, redirect: 'error', body: JSON.stringify(payload) })
+    const payload = completionPayload(JSON.parse(init.body), fields, wire)
+    const response = await send(input, { ...init, headers, redirect: 'error', body: JSON.stringify(payload) })
     if (!response.ok || payload.stream !== false) return response
     try {
       return await asEvents(response, wire.n ?? 1, alternatives)

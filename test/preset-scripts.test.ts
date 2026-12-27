@@ -8,7 +8,7 @@ import { importPreset, preparePresetImport } from '../src/prompt/import.ts'
 import { presetScripts } from '../src/prompt/scripts.ts'
 import type { PresetRecord } from '../src/prompt/store.ts'
 import { ChatSession } from '../src/runtime/session.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 
 const script = (name: string) => ({
   type: 'script',
@@ -60,7 +60,7 @@ test('Limits bound script count, UTF-8 storage and folder nesting', () => {
 
 test('Scripts remain private on edit, copy only on request at the current revision and cascade on removal', async (t) => {
   const store = new ChatStore(new DatabaseSync(':memory:'))
-  const service = createApp(store)
+  const service = createWorkspace(store)
   t.after(() => service.close())
   async function send(path: string, method: string, body: unknown, status: number) {
     const response = await service.app.request(`http://localhost/api/prompt-presets${path}`, {

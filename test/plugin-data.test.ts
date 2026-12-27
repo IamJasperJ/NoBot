@@ -3,10 +3,10 @@ import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
 import type { DataPermission } from '../shared/plugins.ts'
 import { ChatStore } from '../src/chats/store.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 
 async function setup(t: TestContext) {
-  const service = createApp(new ChatStore(new DatabaseSync(':memory:')))
+  const service = createWorkspace(new ChatStore(new DatabaseSync(':memory:')))
   t.after(() => service.close())
   const { store, plugins, app } = service
   const id = 'test-panel'
@@ -186,7 +186,7 @@ test('Changing 64 variables produces a single branch revision and a single chang
 })
 
 test('Preset script source is restricted to a trusted panel while its original preset is bound', async (t) => {
-  const service = createApp(new ChatStore(new DatabaseSync(':memory:')))
+  const service = createWorkspace(new ChatStore(new DatabaseSync(':memory:')))
   t.after(() => service.close())
   const { store, plugins, panels } = service
   const saved = store.prompts.create(store.prompts.get('tavern').preset, {

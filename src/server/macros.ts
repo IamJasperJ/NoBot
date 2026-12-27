@@ -4,7 +4,7 @@ import { browserContext } from '../../shared/generation.ts'
 import { DomainError } from '../i18n/index.ts'
 import { planGeneration } from '../prompt/generation.ts'
 import { budgetFields, cardVariables, personaText } from '../prompt/templates.ts'
-import { defaultModel, resolveModel } from '../providers/models.ts'
+import { defaultModel } from '../providers/models.ts'
 import { promptPolicy } from '../providers/prompt.ts'
 import { worldRules } from '../worlds/world.ts'
 import { cursor, input, key, rev, type Services } from './input.ts'
@@ -37,7 +37,7 @@ export function macroRoutes(app: Hono, services: Services) {
     const speakers = { user, assistant }
     let limits: ReturnType<typeof budgetFields> | undefined
     if (/\{\{\s*max(?:prompt|context|response)/i.test(data.text)) {
-      const selected = resolveModel(model)
+      const selected = store.catalog.resolveModel(model)
       const { budget } = planGeneration(
         selected,
         prefs,

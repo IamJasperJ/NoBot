@@ -7,7 +7,7 @@ import type { Character } from '../src/characters/character.ts'
 import { type ChatCursor, ChatStore } from '../src/chats/store.ts'
 import { exportHistory } from '../src/play/exchange.ts'
 import { ChatSession } from '../src/runtime/session.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 
 const script = {
   scriptName: '标号',
@@ -21,7 +21,7 @@ const script = {
 }
 
 function setup(t: TestContext) {
-  const service = createApp(new ChatStore(new DatabaseSync(':memory:')))
+  const service = createWorkspace(new ChatStore(new DatabaseSync(':memory:')))
   t.after(() => service.close())
   function request(path: string, method = 'GET', body?: unknown) {
     return service.app.request(`http://localhost/api/${path}`, {

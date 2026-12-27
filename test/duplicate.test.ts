@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { exportCard } from '../src/characters/cards.ts'
 import type { Character } from '../src/characters/character.ts'
 import { ChatStore } from '../src/chats/store.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 
 test('Duplicate cards share immutable image bytes but keep independent definitions and bindings', (t) => {
   const db = new DatabaseSync(':memory:')
@@ -92,7 +92,7 @@ test('A duplicate emits exactly one creation event after commit and none for a f
 
 test('The duplicate endpoint accepts only a name and source timestamp and rejects stale writes', async (t) => {
   const store = new ChatStore(new DatabaseSync(':memory:'))
-  const service = createApp(store)
+  const service = createWorkspace(store)
   t.after(() => service.close())
   const source = store.characters.create({ name: 'Source' })
   const post = (body: unknown) =>

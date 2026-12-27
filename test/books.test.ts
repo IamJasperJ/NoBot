@@ -6,7 +6,7 @@ import { type ChatCursor, ChatStore } from '../src/chats/store.ts'
 import { entrySchema } from '../src/lore/store.ts'
 import { models } from '../src/providers/models.ts'
 import { ChatSession } from '../src/runtime/session.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 
 type Books = ChatStore['books']
 type List = ReturnType<Books['list']>
@@ -18,7 +18,7 @@ type Revision = { revision: number }
 
 function setup(t: TestContext) {
   const store = new ChatStore(new DatabaseSync(':memory:'))
-  const service = createApp(store)
+  const service = createWorkspace(store)
   const original = models.getProvider('deepseek')
   const fake = fauxProvider({ provider: 'deepseek', models: [{ id: 'books' }] })
   models.setProvider(fake.provider)

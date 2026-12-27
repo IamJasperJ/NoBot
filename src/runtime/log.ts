@@ -5,7 +5,14 @@ import { DomainError } from '../i18n/index.ts'
 type Failure =
   | { event: 'hook.failed'; hook: string }
   | { event: 'plugin.failed'; pluginId: string; stage: 'activate' | 'discover' | 'action' }
-  | { event: 'server.start_failed' | 'server.shutdown_failed' | 'server.error' | 'oauth.login_failed' }
+  | {
+      event:
+        | 'server.start_failed'
+        | 'server.shutdown_failed'
+        | 'server.workspace_close_failed'
+        | 'server.error'
+        | 'oauth.login_failed'
+    }
   | { event: 'http.request_failed'; method: string; route: string; status: number }
   | ({ event: 'generation.failed'; runId: string; operation: Operation['type'] } & Partial<
       Omit<GenerationDiagnostic, 'code'>
@@ -16,6 +23,7 @@ const messages = {
   'plugin.failed': 'A NoBot plugin failed.',
   'server.start_failed': 'NoBot failed to start.',
   'server.shutdown_failed': 'NoBot failed to shut down cleanly.',
+  'server.workspace_close_failed': 'An account workspace failed to close cleanly.',
   'server.error': 'The HTTP server encountered an error.',
   'http.request_failed': 'The server could not process the request.',
   'generation.failed': 'Generation failed.',

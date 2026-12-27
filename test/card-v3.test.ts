@@ -5,7 +5,7 @@ import { crc32 } from 'node:zlib'
 import { exportCard, parseCard } from '../src/characters/cards.ts'
 import type { Character } from '../src/characters/character.ts'
 import { ChatStore } from '../src/chats/store.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 import { initializeChatDatabase } from '../src/storage/schema.ts'
 
 const envelope = {
@@ -45,7 +45,7 @@ const envelope = {
 }
 
 function setup(t: TestContext) {
-  const service = createApp(new ChatStore(new DatabaseSync(':memory:')))
+  const service = createWorkspace(new ChatStore(new DatabaseSync(':memory:')))
   t.after(() => service.close())
   function request(path: string, method = 'GET', body?: unknown) {
     return service.app.request(`http://localhost/api/characters${path}`, {

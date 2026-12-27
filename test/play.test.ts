@@ -6,7 +6,7 @@ import { operation, progress } from '../shared/generation.ts'
 import { exportCard, parseCard } from '../src/characters/cards.ts'
 import { type ChatCursor, ChatStore } from '../src/chats/store.ts'
 import { ChatSession } from '../src/runtime/session.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 import { modelFixture } from './model-fixture.ts'
 import { installFixture } from './tool-fixture.ts'
 
@@ -16,7 +16,7 @@ const model = 'deepseek/play'
 function setup(t: TestContext) {
   const db = new DatabaseSync(':memory:')
   const store = new ChatStore(db)
-  const api = createApp(store)
+  const api = createWorkspace(store)
   const mock = installModel(t)
   store.preferences.update({ model })
   t.after(() => api.close())

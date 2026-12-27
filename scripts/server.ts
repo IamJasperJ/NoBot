@@ -2,7 +2,6 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { getRequestListener } from '@hono/node-server'
 import { createDownloader } from '../src/imports/remote.ts'
-import { loadPlugins } from '../src/plugins/directory.ts'
 import { logFailure, logListening } from '../src/runtime/log.ts'
 import { createApp } from '../src/server/app.ts'
 import { setDataDirectory } from '../src/storage/database.ts'
@@ -11,11 +10,10 @@ import { serverOptions, usage } from './options.ts'
 async function start() {
   const options = serverOptions(process.argv.slice(2))
   if (!options) return console.info(usage)
-  const { host, port, dataDir, pluginDir, access, imports } = options
+  const { host, port, dataDir, pluginDir, origin, imports } = options
   const downloader = createDownloader(imports)
   if (dataDir) setDataDirectory(dataDir)
-  const backend = createApp(undefined, access, downloader)
-  backend.plugins.issues = await loadPlugins(backend.plugins, pluginDir, new Set(['tavern-bridge']))
+  const backend = createApp({ origin, downloader, pluginDir })
   const listener = getRequestListener(backend.app.fetch, { overrideGlobalObjects: false })
   const server = createServer((req, res) => {
     res.setHeader('Referrer-Policy', 'no-referrer')
@@ -48,7 +46,7 @@ async function start() {
     const address = server.address()
     const listenPort = address && typeof address === 'object' ? address.port : port
     const hostname = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host
-    logListening(access.origin || `http://${hostname}:${listenPort}`)
+    logListening(origin || `http://${hostname}:${listenPort}`)
   } catch (error) {
     await stop()
     throw error

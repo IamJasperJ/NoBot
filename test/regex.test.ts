@@ -6,7 +6,7 @@ import type { RegexRule, RuleSet } from '../shared/regex.ts'
 import { ChatStore } from '../src/chats/store.ts'
 import { applyRules } from '../src/regex/apply.ts'
 import { ChatSession } from '../src/runtime/session.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 import { modelFixture } from './model-fixture.ts'
 
 const installModel = modelFixture([{ id: 'regex' }])
@@ -24,7 +24,7 @@ const rule: RegexRule = {
 
 function setup(t: TestContext, greeting = 'RAW-1 raw-2') {
   const store = new ChatStore(new DatabaseSync(':memory:'))
-  const service = createApp(store)
+  const service = createWorkspace(store)
   t.after(() => service.close())
   const actor = store.characters.create({ name: '小艾', greeting })
   const roster = { actors: [actor.id], muted: [] as string[] }

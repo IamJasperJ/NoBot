@@ -50,9 +50,9 @@ test('JSONL preserves visible dialogue and metadata without restoring tools or e
 })
 
 test('Pi device login clears codes on completion or cancellation and preserves API settings', async (t) => {
-  const { createApp } = await import('../src/server/app.ts')
+  const { createWorkspace } = await import('../src/server/workspace.ts')
   const { models, saveKey, providerConfig, listProviders } = await import('../src/providers/models.ts')
-  const service = createApp(new ChatStore(new DatabaseSync(':memory:')))
+  const service = createWorkspace(new ChatStore(new DatabaseSync(':memory:')))
   t.after(() => service.close())
   const provider = models.getProvider('openai-codex')!.auth.oauth!
   let complete!: () => void
@@ -174,9 +174,9 @@ test('Tavern JSONL preserves the selected swipe, visible alternatives, and times
 })
 
 test('Swipe import rejects malformed selections and never creates branches in a linear world', async (t) => {
-  const { createApp } = await import('../src/server/app.ts')
+  const { createWorkspace } = await import('../src/server/workspace.ts')
   const store = new ChatStore(new DatabaseSync(':memory:'))
-  const service = createApp(store)
+  const service = createWorkspace(store)
   t.after(() => service.close())
   const world = store.worlds.create('World')
   const line = { mes: 'chosen', name: 'A', is_user: false, swipes: ['chosen', 'alternate'], swipe_id: 0 }

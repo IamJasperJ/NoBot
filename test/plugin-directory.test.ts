@@ -4,14 +4,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
+import './setup.ts'
 import { ChatStore } from '../src/chats/store.ts'
 import { loadPlugins } from '../src/plugins/directory.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
+import { dataRoot, privateDirectory } from '../src/storage/database.ts'
+
+const options = (directory: string) => ({ directory, data: privateDirectory(dataRoot(), 'plugin-data'), admin: false })
 
 const moduleCode = `
-import { writeFileSync } from 'node:fs'
-writeFileSync(new URL('./loaded', import.meta.url), '')
-export function activate({ hooks, config }) {
+export async function activate({ hooks, config, files }) {
+  await files({op:'write',name:'loaded',text:'ok'})
   hooks.transformInput(({ text }) => config.prefix + text)
 }
 `
@@ -19,7 +22,7 @@ export function activate({ hooks, config }) {
 function setup(t: TestContext) {
   const tmp = mkdtempSync(join(tmpdir(), 'nobot-plugin-directory-'))
   const root = join(tmp, 'plugins')
-  const { plugins, store, close } = createApp(new ChatStore(new DatabaseSync(':memory:')))
+  const { plugins, store, close } = createWorkspace(new ChatStore(new DatabaseSync(':memory:')))
   t.after(async () => {
     await close()
     rmSync(tmp, { recursive: true, force: true })
@@ -41,11 +44,11 @@ function setup(t: TestContext) {
 
 test('Discovery accepts a missing root and imports local ESM code only when enabled', async (t) => {
   const { root, plugins, add, logs, read } = setup(t)
-  assert.deepEqual(await loadPlugins(plugins, root), [])
+  assert.deepEqual(await loadPlugins(plugins, options(root)), [])
   assert.equal(existsSync(root), false)
   const path = add('手动安装 #1', 'example')
   writeFileSync(join(root, 'README.md'), '')
-  assert.deepEqual(await loadPlugins(plugins, root), [])
+  assert.deepEqual(await loadPlugins(plugins, options(root)), [])
   assert.deepEqual(
     plugins.list().map((p) => p.id),
     ['example'],
@@ -53,7 +56,8 @@ test('Discovery accepts a missing root and imports local ESM code only when enab
   assert.equal(existsSync(join(path, 'loaded')), false)
   const values = { prefix: 'first ' }
   await plugins.update('example', { revision: 0, enabled: true, values })
-  assert.equal(existsSync(join(path, 'loaded')), true)
+  assert.equal(existsSync(join(path, 'loaded')), false)
+  assert.equal(existsSync(join(dataRoot(), 'plugin-data', 'example', 'loaded')), true)
   assert.equal(read(), 'first hello')
   await plugins.update('example', { revision: 1, enabled: false, values })
   assert.equal(read(), 'hello')
@@ -73,7 +77,7 @@ test('Startup skips all duplicates and invalid folders while activating valid pl
   writeFileSync(join(large, 'manifest.json'), ' '.repeat(128 * 1024), { flag: 'a' })
   rmSync(join(add('missing', 'missing'), 'index.mjs'))
   add('nested/subfolder', 'nested')
-  const issues = await loadPlugins(plugins, root)
+  const issues = await loadPlugins(plugins, options(root))
   assert.deepEqual(
     issues.sort((a, b) => a.directory.localeCompare(b.directory)),
     [
@@ -99,7 +103,7 @@ test('Discovery rejects symbolic links, including an entry replaced before activ
   const good = add('good', 'good')
   const alias = join(tmp, 'alias')
   symlinkSync(root, alias, 'dir')
-  assert.deepEqual(await loadPlugins(plugins, alias), [{ directory: 'alias', reason: 'invalid' }])
+  assert.deepEqual(await loadPlugins(plugins, options(alias)), [{ directory: 'alias', reason: 'invalid' }])
   symlinkSync(good, join(root, 'linked'), 'dir')
   function replace(folder: string, file: string) {
     rmSync(join(folder, file))
@@ -108,7 +112,7 @@ test('Discovery rejects symbolic links, including an entry replaced before activ
   replace(add('manifest', 'manifest'), 'manifest.json')
   replace(add('entry', 'entry'), 'index.mjs')
   const late = add('late', 'late')
-  const issues = await loadPlugins(plugins, root)
+  const issues = await loadPlugins(plugins, options(root))
   assert.deepEqual(issues.map((issue) => issue.directory).sort(), ['entry', 'linked', 'manifest'])
   assert.ok(issues.every((issue) => issue.reason === 'invalid'))
   replace(late, 'index.mjs')
@@ -121,7 +125,7 @@ test('Only a named activate export is accepted and a broken module cannot block 
   add('bad', 'bad', 'export default function activate() {}')
   add('good', 'good')
   for (const id of ['bad', 'good']) store.pluginSettings.write(id, 0, { enabled: true, values: {} })
-  assert.deepEqual(await loadPlugins(plugins, root), [])
+  assert.deepEqual(await loadPlugins(plugins, options(root)), [])
   const [bad, good] = plugins.list()
   assert.ok(bad?.enabled && !bad.active && bad.error)
   assert.equal(good?.active, true)
@@ -135,7 +139,7 @@ test('A different installation cannot opt into direct access by declaring the br
     'tavern-bridge',
     `export function activate({panel}){panel({title:'Test',html:'<p>Test</p>',permissions:['variables.write']})}`,
   )
-  assert.deepEqual(await loadPlugins(plugins, root, new Set(['tavern-bridge'])), [])
+  assert.deepEqual(await loadPlugins(plugins, { ...options(root), directPanels: new Set(['tavern-bridge']) }), [])
   const view = await plugins.update('tavern-bridge', { revision: 0, enabled: true, values: {} })
   assert.ok(view.panel)
   assert.equal(view.panel.direct, undefined)

@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { localReply } from '../src/chats/message.ts'
 import { ChatStore } from '../src/chats/store.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 
 test('World search matches visible terms across messages and skips private, hidden and unselected text', async (t) => {
   const db = new DatabaseSync(':memory:')
@@ -57,7 +57,7 @@ test('World search matches visible terms across messages and skips private, hidd
 test('Search pages use stable chat keys, reject foreign cursors and leave the title-only list unchanged', async (t) => {
   const db = new DatabaseSync(':memory:')
   const store = new ChatStore(db)
-  const service = createApp(store)
+  const service = createWorkspace(store)
   t.after(() => service.close())
   const actor = store.characters.create({ name: 'One' })
   for (let i = 1; i <= 72; i++)

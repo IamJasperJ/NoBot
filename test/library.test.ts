@@ -3,12 +3,12 @@ import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
 import { localReply } from '../src/chats/message.ts'
 import { type ChatCursor, ChatStore } from '../src/chats/store.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 
 function setup(t: TestContext) {
   const db = new DatabaseSync(':memory:')
   const store = new ChatStore(db)
-  const api = createApp(store)
+  const api = createWorkspace(store)
   t.after(() => api.close())
   const call = (path: string, method = 'GET', data?: unknown) =>
     api.app.request(`http://localhost/api${path}`, {

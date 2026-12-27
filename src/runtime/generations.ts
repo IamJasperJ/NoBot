@@ -139,12 +139,12 @@ export class Generation {
       if (state.phase === 'failed') {
         const metrics = {
           ...(this.session?.trace.snapshot() ?? { stage: 'setup' as const }),
-          model: diagnosticModel(state.model),
+          model: diagnosticModel(state.model, store.catalog.redactKeys),
           elapsedMs: Math.round(performance.now() - this.startedAt),
         }
         const code = logFailure({ event: 'generation.failed', runId: state.id, operation: op.type, ...metrics }, error)
         state.diagnostic = { ...metrics, code }
-        state.error = failureMessage(error, state.diagnostic, t)
+        state.error = failureMessage(error, state.diagnostic, t, store.catalog.redactKeys)
       }
     } finally {
       unwatch?.()

@@ -2,11 +2,11 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { ChatStore } from '../src/chats/store.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 
 test('Action preparation isolates private descriptions and explicit overrides cannot change credentials', async (t) => {
   const store = new ChatStore(new DatabaseSync(':memory:'))
-  const backend = createApp(store)
+  const backend = createWorkspace(store)
   t.after(() => backend.close())
   const plugin = 'artist'
   const portrait = Buffer.from(

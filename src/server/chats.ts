@@ -7,7 +7,6 @@ import { removalRequest } from '../../shared/removal.ts'
 import type { ChatCursor } from '../chats/store.ts'
 import { Conflict } from '../i18n/index.ts'
 import { exportHistory } from '../play/exchange.ts'
-import { resolveModel } from '../providers/models.ts'
 import { isBusy } from '../runtime/generations.ts'
 import { locationSchema } from '../worlds/atlas.ts'
 import {
@@ -74,14 +73,14 @@ export function chatRoutes(app: Hono, services: Services) {
         swipes: z.boolean().optional(),
       }),
     )
-    if (data.options.model) resolveModel(data.options.model)
+    if (data.options.model) store.catalog.resolveModel(data.options.model)
     return c.json(await store.files.create(worldId(c), data), 201)
   })
   app.get(path, (c) => c.json(chatView(services, cursor(c, services))))
   app.get(`${path}/members/:id`, (c) => c.json(store.participants.get(cursor(c, services), uuid(c))))
   app.patch(path, async (c) => {
     const data = await input(c, z.strictObject({ revision: rev, options, roster: roster.optional() }))
-    if (data.options.model) resolveModel(data.options.model)
+    if (data.options.model) store.catalog.resolveModel(data.options.model)
     return c.json(store.configure(cursor(c, services, data.revision), data.options, data.roster))
   })
   app.on(['POST', 'DELETE'], `${path}/removal`, async (c) => {

@@ -6,7 +6,7 @@ import { generationSchema, planGeneration } from '../src/prompt/generation.ts'
 import { importPreset } from '../src/prompt/import.ts'
 import { resolveModel } from '../src/providers/models.ts'
 import { ChatSession } from '../src/runtime/session.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 import { defaultPreferences } from '../src/storage/preferences.ts'
 
 const source = {
@@ -108,7 +108,7 @@ test('Provider-specific controls stay out of incompatible payloads and are repor
 test('An imported generation preset affects only the selected chat and its effective context budget', async (t) => {
   const db = new DatabaseSync(':memory:')
   const store = new ChatStore(db)
-  const service = createApp(store)
+  const service = createWorkspace(store)
   t.after(() => service.close())
   const response = await service.app.request('http://localhost/api/prompt-presets/import', {
     method: 'POST',
@@ -135,7 +135,7 @@ test('An imported generation preset affects only the selected chat and its effec
 
 test('The same preset follows each world’s compatible sampling mode unless explicitly pinned', async (t) => {
   const store = new ChatStore(new DatabaseSync(':memory:'))
-  const service = createApp(store)
+  const service = createWorkspace(store)
   t.after(() => service.close())
   const world = store.worlds.create('Harbor')
   const imported = importPreset({ main_prompt: 'Welcome', top_k: 0, top_a: 0.7, min_p: 1, repetition_penalty: 1 })

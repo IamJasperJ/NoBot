@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { fauxToolCall, fauxAssistantMessage as say } from '@earendil-works/pi-ai'
 import type { ChatStore } from '../src/chats/store.ts'
 import { ChatSession } from '../src/runtime/session.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 import { model, setup } from './hook-fixture.ts'
 
 const shared = (value: string | null) => ({ characterId: null, name: 'weather', value })
@@ -18,7 +18,7 @@ function template(store: ChatStore, text: string) {
 
 test('Only explicit writes update a chat, with revision, membership and scope checks', async (t) => {
   const { store, a, b } = setup(t)
-  const service = createApp(store)
+  const service = createWorkspace(store)
   t.after(() => service.close())
   const chat = store.start(1, { actors: [a.id], muted: [] })
   const path = `http://localhost/api/worlds/1/chats/${chat.id}`

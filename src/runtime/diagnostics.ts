@@ -1,7 +1,6 @@
 import type { AssistantMessage } from '@earendil-works/pi-ai'
 import type { GenerationDiagnostic } from '../../shared/generation.ts'
 import { DomainError, type Translator } from '../i18n/index.ts'
-import { redactKeys } from '../providers/models.ts'
 
 type Metrics = Omit<GenerationDiagnostic, 'code' | 'elapsedMs' | 'model'>
 
@@ -10,7 +9,7 @@ function count(value: number | undefined) {
 }
 
 // Use only the configured model identifier. Provider-supplied model names and error bodies are untrusted.
-export function diagnosticModel(model: string) {
+export function diagnosticModel(model: string, redactKeys: (text: string) => string) {
   if (model.length > 200 || !/^[\w.-]+\/[\w.@:+/-]+$/.test(model) || model.includes('://')) return
   if (/(?:^|\/)(?:sk-|Bearer[-_]|eyJ)|[A-Za-z0-9_]{48,}/i.test(model)) return
   return redactKeys(model) === model ? model : undefined
@@ -103,7 +102,12 @@ function providerMessage(status: number | undefined, t: Translator) {
   }
 }
 
-export function failureMessage(error: unknown, details: GenerationDiagnostic, t: Translator) {
+export function failureMessage(
+  error: unknown,
+  details: GenerationDiagnostic,
+  t: Translator,
+  redactKeys: (text: string) => string,
+) {
   if (error instanceof DomainError) {
     if (error.code === 'MODEL_REQUEST_FAILED') return providerMessage(details.providerStatus, t)
     if (details.stage === 'filter' && error.code === 'INVALID_HOOK_RESULT')

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { DomainError, type Translator } from '../i18n/index.ts'
+import type { ModelCatalog } from '../providers/models.ts'
 import { login, logout } from '../providers/oauth.ts'
 import { logFailure } from './log.ts'
 
@@ -15,7 +16,9 @@ export interface LoginState {
 // Only authorization URLs and device codes reach the client. Pi handles credential storage and refresh.
 export class LoginManager {
   private readonly t: Translator
-  constructor(t: Translator) {
+  private readonly catalog: ModelCatalog
+  constructor(t: Translator, catalog: ModelCatalog) {
+    this.catalog = catalog
     this.t = t
   }
   private pending?: { state: LoginState; controller: AbortController; finished: Promise<void> }
@@ -34,6 +37,7 @@ export class LoginManager {
         }
       },
       controller.signal,
+      this.catalog,
     )
       .then(
         () => {
@@ -67,6 +71,6 @@ export class LoginManager {
 
   async logout(provider: string) {
     if (this.pending?.state.provider === provider) await this.stop()
-    await logout(provider)
+    await logout(provider, this.catalog)
   }
 }

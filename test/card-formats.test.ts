@@ -6,7 +6,7 @@ import { maxUploadBytes } from '../shared/images.ts'
 import { cardSource, exportCard } from '../src/characters/cards.ts'
 import type { Character } from '../src/characters/character.ts'
 import { ChatStore } from '../src/chats/store.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 
 const png = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -32,7 +32,7 @@ const envelope = {
 }
 function setup(t: TestContext) {
   const db = new DatabaseSync(':memory:')
-  const api = createApp(new ChatStore(db))
+  const api = createWorkspace(new ChatStore(db))
   t.after(() => api.close())
   const send = (source: Uint8Array | string, params = '') =>
     api.app.request(`http://localhost/api/characters/import${params}`, {

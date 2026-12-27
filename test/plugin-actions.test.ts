@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { ChatStore } from '../src/chats/store.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 
 const manifest = {
   apiVersion: 1,
@@ -16,7 +16,7 @@ const manifest = {
 }
 
 test('Menu actions use only the selected path and disabling a plugin cancels pending actions', async (t) => {
-  const backend = createApp(new ChatStore(new DatabaseSync(':memory:')))
+  const backend = createWorkspace(new ChatStore(new DatabaseSync(':memory:')))
   t.after(() => backend.close())
   const { plugins, store } = backend
   const started = Promise.withResolvers<AbortSignal>()
@@ -69,7 +69,7 @@ test('Menu actions use only the selected path and disabling a plugin cancels pen
   assert.deepEqual(calls, ['One'])
 })
 test('Only input actions accept confirmed text, and action results allow local images only', async (t) => {
-  const backend = createApp(new ChatStore(new DatabaseSync(':memory:')))
+  const backend = createWorkspace(new ChatStore(new DatabaseSync(':memory:')))
   t.after(() => backend.close())
   const { store, plugins } = backend
   const pixel = Buffer.from(

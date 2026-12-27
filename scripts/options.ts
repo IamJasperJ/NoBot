@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
 import { DomainError } from '../src/i18n/index.ts'
 import { localHost } from '../src/server/access.ts'
@@ -10,13 +9,12 @@ export const usage = `Usage: npm start -- [options]
   --data-dir PATH         Store chats and credentials here (default: project data/)
   --plugin-dir PATH       Load trusted server plugins here (default: project plugins/)
   --origin URL            Public HTTP(S) origin for remote access
-  --password-file PATH    Read the access password from a single-line file
   --import-domains LIST   Comma-separated hosts for direct HTTPS imports (empty disables)
   --import-fake-ip-cidr CIDR
                           Trusted local DNS pool within 198.18.0.0/15
   -h, --help              Show this help
 
-Remote listening requires --origin and --password-file. Use npm run dev for local development.`
+Remote listening requires --origin. Register the first administrator before exposing this server.`
 
 const option = { type: 'string' } as const
 
@@ -31,7 +29,6 @@ function parse(args: string[]) {
         port: { ...option, default: '3210' },
         'data-dir': option,
         'plugin-dir': option,
-        'password-file': option,
         origin: option,
         'import-domains': option,
         'import-fake-ip-cidr': option,
@@ -43,22 +40,10 @@ function parse(args: string[]) {
   }
 }
 
-function readPassword(file: string) {
-  let password: string
-  try {
-    password = readFileSync(file, 'utf8').replace(/\r?\n$/, '')
-  } catch {
-    throw new DomainError('INVALID_PASSWORD_FILE')
-  }
-  if (!password.trim() || password.length > 1024 || /[\r\n\0]/.test(password))
-    throw new DomainError('INVALID_PASSWORD_FILE')
-  return password
-}
-
 export function serverOptions(args: string[]) {
   const flags = parse(args)
   if (flags.help) return
-  const { dev, host, 'data-dir': dataDir, 'plugin-dir': pluginDir, 'password-file': file } = flags
+  const { dev, host, 'data-dir': dataDir, 'plugin-dir': pluginDir } = flags
   if ([host, dataDir, pluginDir, flags['import-fake-ip-cidr']].some((v) => v !== undefined && !v.trim()))
     throw new DomainError('INVALID_SERVER_OPTIONS')
   const port = Number(flags.port)
@@ -75,16 +60,14 @@ export function serverOptions(args: string[]) {
       origin.hash)
   )
     throw new DomainError('INVALID_SERVER_ORIGIN')
-  const password = file === undefined ? undefined : readPassword(file)
-  if (!localHost(host) && (dev || !password || !origin)) throw new DomainError('REMOTE_ACCESS_CONFIG_REQUIRED')
-  if (origin && !localHost(origin.hostname) && !password) throw new DomainError('REMOTE_PASSWORD_REQUIRED')
+  if (!localHost(host) && (dev || !origin)) throw new DomainError('REMOTE_ACCESS_CONFIG_REQUIRED')
   return {
     dev,
     host: host === '[::1]' ? '::1' : host,
     port,
     dataDir,
     pluginDir,
-    access: { origin: origin?.origin, password },
+    origin: origin?.origin,
     imports: { domains: flags['import-domains'], fakeIpCidr: flags['import-fake-ip-cidr'] },
   }
 }

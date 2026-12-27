@@ -4,7 +4,7 @@ import { fauxAssistantMessage as say } from '@earendil-works/pi-ai'
 import { expandTemplate } from '../src/macros/engine.ts'
 import { readHistory } from '../src/play/exchange.ts'
 import { ChatSession } from '../src/runtime/session.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 import { model, setup } from './hook-fixture.ts'
 
 test('Swipe ranks and history counts use the selected visible path across regex, messages and presets', (t) => {
@@ -63,7 +63,7 @@ test('Saved receipts report the most recent generation in the active branch', as
 
 test('Manual macro preview does not invoke plugin callbacks, submit prompts or mutate variables', async (t) => {
   const { store, a, b, mock } = setup(t)
-  const service = createApp(store)
+  const service = createWorkspace(store)
   let count = 0
   store.hooks.registerMacro('demo.spy', () => {
     count++
@@ -190,7 +190,7 @@ test('The same read-only template crosses card fields, user input, context regex
 
 test('Browser state is validated on this path, counted on demand and shared by previews and live requests', async (t) => {
   const { store, a, mock, db } = setup(t)
-  const service = createApp(store)
+  const service = createWorkspace(store)
   const src = '{{isMobile}}/{{firstDisplayedMessageId}}'
   const { preset } = store.prompts.get('tavern')
   preset.prompts.find((p) => p.identifier === 'main')!.content = src

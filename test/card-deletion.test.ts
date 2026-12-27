@@ -7,13 +7,13 @@ import { type TestContext, test } from 'node:test'
 import { fauxAssistantMessage as say } from '@earendil-works/pi-ai'
 import { ChatStore } from '../src/chats/store.ts'
 import { ChatSession } from '../src/runtime/session.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 
 type Preview = { name: string; updatedAt: number; token: string; direct: number }
 
 function setup(t: TestContext, file = ':memory:') {
   const db = new DatabaseSync(file)
-  const service = createApp(new ChatStore(db))
+  const service = createWorkspace(new ChatStore(db))
   const { store, app } = service
   t.after(async () => {
     const mismatches = db.prepare('PRAGMA foreign_key_check').all()

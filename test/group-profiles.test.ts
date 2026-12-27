@@ -3,12 +3,12 @@ import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
 import { type ChatCursor, ChatStore } from '../src/chats/store.ts'
 import { ChatSession } from '../src/runtime/session.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 
 function setup(t: TestContext) {
   const db = new DatabaseSync(':memory:')
   const store = new ChatStore(db)
-  const app = createApp(store)
+  const app = createWorkspace(store)
   t.after(() => app.close())
   const ids = ['A', 'B', 'C'].map((name) => store.characters.create({ name }).id)
   const [a, b, c] = ids as [string, string, string]

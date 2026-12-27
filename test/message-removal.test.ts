@@ -7,12 +7,12 @@ import { type TestContext, test } from 'node:test'
 import { localReply } from '../src/chats/message.ts'
 import { type ChatCursor, ChatStore } from '../src/chats/store.ts'
 import { playerTurns } from '../src/chats/timeline.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 
 function setup(t: TestContext, file = ':memory:') {
   const db = new DatabaseSync(file)
   const store = new ChatStore(db)
-  const service = createApp(store)
+  const service = createWorkspace(store)
   t.after(() => service.close())
   const request = (chat: ChatCursor, method: string, target: object) =>
     service.app.request(`http://localhost/api/worlds/${chat.worldId}/chats/${chat.id}/removal`, {

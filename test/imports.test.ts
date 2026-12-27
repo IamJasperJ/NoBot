@@ -6,12 +6,12 @@ import type { CardChoices, RelatedBook } from '../shared/imports.ts'
 import type { Character } from '../src/characters/character.ts'
 import { ChatStore } from '../src/chats/store.ts'
 import type { Downloader } from '../src/imports/remote.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 
 function setup(t: TestContext, downloads: Partial<Downloader>) {
   const db = new DatabaseSync(':memory:')
   const unexpected = async (): Promise<never> => assert.fail('Unexpected download')
-  const app = createApp(new ChatStore(db), {}, { character: unexpected, book: unexpected, ...downloads })
+  const app = createWorkspace(new ChatStore(db), { character: unexpected, book: unexpected, ...downloads })
   t.after(() => app.close())
   function post(path: string, body: unknown) {
     return app.app.request(`http://localhost/api/${path}`, {

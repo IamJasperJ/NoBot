@@ -2,11 +2,11 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { ChatStore } from '../src/chats/store.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 
 test('New chat previews resolve bindings, preserve macro indices and use the player chosen before creation', async (t) => {
   const store = new ChatStore(new DatabaseSync(':memory:'))
-  const api = createApp(store)
+  const api = createWorkspace(store)
   t.after(() => api.close())
   const actor = store.characters.create({
     name: 'Kai',

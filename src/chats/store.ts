@@ -18,6 +18,7 @@ import { PlayStore } from '../play/store.ts'
 import { noteSchema } from '../prompt/preset.ts'
 import { readReports, saveReports } from '../prompt/receipts.ts'
 import { PromptStore } from '../prompt/store.ts'
+import { localCatalog, type ModelCatalog } from '../providers/models.ts'
 import { RegexStore } from '../regex/store.ts'
 import { openLocalDatabase, transaction } from '../storage/database.ts'
 import { PluginSettingsStore } from '../storage/plugin-settings.ts'
@@ -76,7 +77,9 @@ export class ChatStore {
   readonly play: PlayStore
   readonly variables: VariableStore
 
-  constructor(db = openLocalDatabase('nobot')) {
+  readonly catalog: ModelCatalog
+  constructor(db = openLocalDatabase('nobot'), catalog: ModelCatalog = localCatalog) {
+    this.catalog = catalog
     this.db = db
     // Long branch copies run on a second connection. WAL lets readers keep their previous snapshot.
     if (db.location()) db.exec('PRAGMA journal_mode=WAL')
@@ -95,7 +98,7 @@ export class ChatStore {
     this.images = new ImageStore(db)
     this.atlas = new AtlasStore(db, this.hooks)
     this.preferences = new PreferenceStore(db, this.hooks)
-    this.pluginSettings = new PluginSettingsStore(db)
+    this.pluginSettings = new PluginSettingsStore(db, catalog.vault)
     this.themes = new ThemeStore(db)
     this.personas = new PersonaStore(db, this.hooks)
     this.prompts = new PromptStore(db, this.hooks)

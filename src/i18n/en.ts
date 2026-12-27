@@ -1,3 +1,4 @@
+import { accountErrors } from './account.ts'
 import { cardErrors } from './card.ts'
 import { groupErrors } from './group.ts'
 import { loreErrors } from './lore.ts'
@@ -9,6 +10,7 @@ export const errors = {
   ...loreErrors,
   ...pluginErrors,
   ...cardErrors,
+  ...accountErrors,
   INVALID_CUSTOM_REQUEST: [
     '自定义请求包含无效字段、保留字段或不安全的请求头。',
     'Custom request contains invalid or reserved fields or unsafe headers.',
@@ -131,13 +133,9 @@ export const errors = {
     '--origin 必须是有效的 HTTP(S) 来源。',
     '--origin must be an HTTP(S) origin without a path or credentials.',
   ],
-  INVALID_PASSWORD_FILE: [
-    '--password-file 必须指向可读的单行密码文件。',
-    '--password-file must contain one nonempty line of up to 1024 characters.',
-  ],
   REMOTE_ACCESS_CONFIG_REQUIRED: [
-    '远程访问请使用 npm start 并配置 --origin 和 --password-file。',
-    'For remote access, use npm start and set --origin and --password-file.',
+    '远程访问请使用 npm start 并配置 --origin。',
+    'For remote access, use npm start and set --origin.',
   ],
   ALL_SPEAKERS_MUTED: [
     '所有角色都已静音，请指定发言人或解除静音。',
@@ -403,10 +401,6 @@ export const errors = {
   ],
   QUICK_REPLY_NOT_FOUND: ['找不到快捷回复。', 'Quick reply not found.'],
   QUICK_REPLY_TOO_LONG: ['快捷回复展开后过长。', 'Quick reply is too long after expanding variables.'],
-  REMOTE_PASSWORD_REQUIRED: [
-    '开放远程访问时必须设置 --password-file。',
-    'Set --password-file before enabling remote access.',
-  ],
   REPLY_NOT_FOUND: ['找不到要重新生成的回复。', 'Reply to regenerate not found.'],
   REQUEST_CANCELLED: ['请求已取消或超时。', 'Request cancelled or timed out.'],
   REQUEST_READ_FAILED: ['无法读取请求内容。', 'Unable to read the request.'],
@@ -470,6 +464,11 @@ export type ErrorCode = keyof typeof errors
 
 // HTTP and streaming responses also include messages that are never thrown as errors.
 export const en: Record<string, string> = {
+  '请求内容不能超过 8 KB。': 'Request body cannot exceed 8 KB.',
+  '仅管理员可以执行此操作。': 'Only the administrator can perform this action.',
+  '用户名或密码格式无效。': 'Invalid username or password format.',
+  '账号已切换，请刷新后重试。': 'The signed-in account changed. Refresh the page.',
+  '服务器需要先初始化管理员。': 'Set up the administrator account first.',
   ...Object.fromEntries(Object.values(errors)),
   分支: 'Branch',
   '任务已结束。': 'This task has ended.',

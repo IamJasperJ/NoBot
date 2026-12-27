@@ -5,7 +5,7 @@ import { type TestContext, test } from 'node:test'
 import { progress } from '../shared/generation.ts'
 import { ChatStore } from '../src/chats/store.ts'
 import { saveKey } from '../src/providers/models.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 
 const secret = /private-|fixture-key|mock\.invalid|\{\{noop\}\}/
 const thinking = 'private-reasoning'
@@ -32,7 +32,7 @@ function stream(delta: { content?: string; reasoning_content?: string }, finish 
 
 async function setup(t: TestContext, response: () => Response) {
   const store = new ChatStore(new DatabaseSync(':memory:'))
-  const service = createApp(store)
+  const service = createWorkspace(store)
   t.after(() => service.close())
   await saveKey('compatible', { apiKey: 'fixture-key', baseUrl: 'https://mock.invalid/v1' })
   const actor = store.characters.create({ name: 'Guide', greeting: 'private-history' })

@@ -7,7 +7,7 @@ import { ChatStore } from '../src/chats/store.ts'
 import { type ErrorCode, errors } from '../src/i18n/en.ts'
 import { DomainError, translator } from '../src/i18n/index.ts'
 import { logFailure, logListening } from '../src/runtime/log.ts'
-import { createApp } from '../src/server/app.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 
 test('All domain codes have English diagnostics and matching translation placeholders', () => {
   const t = translator(() => 'zh')
@@ -57,7 +57,7 @@ test('Each diagnostic is one JSON line with no credentials, provider text or sub
 
 test('HTTP errors use the selected language while server logs use English and omit path parameters', async (t) => {
   const store = new ChatStore(new DatabaseSync(':memory:'))
-  const service = createApp(store)
+  const service = createWorkspace(store)
   t.after(() => service.close())
   const lines: string[] = []
   t.mock.method(console, 'error', (line: string) => lines.push(line))

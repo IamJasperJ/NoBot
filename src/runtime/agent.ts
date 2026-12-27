@@ -3,13 +3,12 @@ import { contentText } from '@earendil-works/pi-ai'
 import { DomainError } from '../i18n/index.ts'
 import type { GenerationPlan } from '../prompt/generation.ts'
 import { type Alternative, completionOptions } from '../providers/completions.ts'
-import type { EndpointKey } from '../providers/endpoints.ts'
-import { modelRequest, models } from '../providers/models.ts'
+import type { ModelCatalog } from '../providers/models.ts'
 import { usageLink } from '../providers/oauth.ts'
 import { applyMessageNames, type PromptPolicy } from '../providers/prompt.ts'
 
 // Each chat reuses one agent. Pi handles provider protocols and OAuth token refresh.
-export function createChatAgent() {
+export function createChatAgent({ models }: ModelCatalog) {
   return new Agent({
     // Reserve the system message for Pi's tools. The selected preset supplies roleplay instructions.
     initialState: { messages: [{ role: 'system', content: '', timestamp: 0 }] },
@@ -19,25 +18,25 @@ export function createChatAgent() {
   })
 }
 
-export async function configureAgent(agent: Agent, modelName: string) {
-  const { model, oauth, apiKey, connection } = await modelRequest(modelName)
+export async function configureAgent(agent: Agent, modelName: string, catalog: ModelCatalog) {
+  const { model, oauth, apiKey, connection, transport } = await catalog.modelRequest(modelName)
   agent.state.model = model
   agent.getApiKey = () => apiKey
-  return { oauth, connection }
+  return { oauth, connection, transport, models: catalog.models }
 }
 
 export function configureGeneration(
   agent: Agent,
   plan: GenerationPlan,
   policy: PromptPolicy,
-  connection: EndpointKey | undefined,
+  { connection, transport, models }: Awaited<ReturnType<typeof configureAgent>>,
   onInvalid: (error: DomainError, status: number) => void,
 ) {
   const alternatives: Alternative[] = []
   agent.state.thinkingLevel = agent.state.model.reasoning ? plan.thinking : 'off'
   // NoBot already budgets compatible requests. Pi's simplified API would reserve another 4096 tokens.
   agent.streamFunction = (selected, context, options) => {
-    const request = { ...options, ...plan.options, maxRetries: 0 }
+    const request = { ...options, ...plan.options, maxRetries: 0, ...(transport && { fetch: transport }) }
     if (policy.structured) {
       selected = { ...selected, compat: { ...selected.compat, supportsMidConvoSystemMessages: true } }
       request.onPayload = (payload, model) => {
@@ -48,7 +47,7 @@ export function configureGeneration(
     return selected.provider === 'compatible'
       ? models.stream(selected, context, {
           ...request,
-          ...completionOptions(connection, selected, plan.completion, alternatives, onInvalid),
+          ...completionOptions(selected, { connection, alternatives, onInvalid, transport }, plan.completion),
           maxTokens: plan.budget.output,
         })
       : models.streamSimple(selected, context, request)

@@ -1,0 +1,31 @@
+.regex-entry,
+.regex-options {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.regex-options {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.regex-card {
+  overflow-wrap: anywhere;
+}
+.regex-card > summary small {
+  margin-inline-start: auto;
+  flex: none;
+}
+.regex-card .list-item {
+  justify-content: space-between;
+}
+.regex-card .regex-entry .stack {
+  grid-column: 1 / -1;
+}
+.regex-card code {
+  padding: 4px;
+  background: var(--field);
+  white-space: pre-wrap;
+  max-height: 8rem;
+  overflow: auto;
+}

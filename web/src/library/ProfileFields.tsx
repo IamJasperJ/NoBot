@@ -1,0 +1,101 @@
+import { faCircleXmark, faImage, faTags } from '@fortawesome/free-solid-svg-icons'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { Icon, IconButton } from '../IconButton.tsx'
+import { useT } from '../i18n.ts'
+export function Portrait({ image, children }: { image?: string | null; children?: ReactNode }) {
+  const t = useT()
+  const input = useRef<HTMLInputElement>(null)
+  const [file, select] = useState<File>()
+  const [preview, setPreview] = useState<string>()
+  useEffect(() => {
+    if (!file) {
+      setPreview(undefined)
+      return
+    }
+    // Local previews use data URLs to respect the image policy.
+    const reader = new FileReader()
+    reader.onload = () => setPreview(String(reader.result))
+    reader.readAsDataURL(file)
+    return () => reader.abort()
+  }, [file])
+  const [reset, restore] = useState(false)
+  const src = preview ?? (reset ? null : image)
+  return (
+    <div className="card-portrait">
+      <button
+        type="button"
+        className="avatar"
+        aria-label={t('选择头像')}
+        title={file?.name ?? t('上传头像')}
+        onClick={() => input.current?.click()}
+      >
+        {src ? <img src={src} alt="" /> : (children ?? <Icon icon={faImage} size={23} />)}
+      </button>
+      <input
+        ref={input}
+        type="file"
+        name="avatar"
+        hidden
+        aria-label={t('上传头像')}
+        accept="image/jpeg,image/png,image/webp,image/gif"
+        onChange={(e) => select(e.target.files?.[0])}
+      />
+      {image && !file && (
+        <label>
+          <input type="checkbox" name="remove" checked={reset} onChange={(e) => restore(e.target.checked)} />
+          {t(children ? '恢复拼图' : '移除头像')}
+        </label>
+      )}
+    </div>
+  )
+}
+
+export function Tags({ initial, group = false }: { initial: string[]; group?: boolean }) {
+  const t = useT()
+  const [tags, setTags] = useState(initial)
+  const [draft, write] = useState('')
+  const tag = draft.trim()
+  const canAdd = tag && !tags.includes(tag) && tags.length < 100
+  function add() {
+    setTags([...tags, tag])
+    write('')
+  }
+  return (
+    <div className="field">
+      <div className="library-bar tag-controls">
+        <input
+          aria-label={t(group ? '群组标签' : '角色标签')}
+          placeholder={t('添加标签')}
+          maxLength={120}
+          value={draft}
+          disabled={tags.length >= 100}
+          onChange={(event) => write(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+              event.preventDefault()
+              if (canAdd) add()
+            }
+          }}
+        />
+        <IconButton label={t('添加标签')} icon={faTags} onClick={add} disabled={!canAdd} />
+      </div>
+      {tags.length > 0 && (
+        <div className="row card-tags">
+          {tags.map((item) => (
+            <button
+              key={item}
+              type="button"
+              title={t('移除标签')}
+              onClick={() => setTags(tags.filter((value) => value !== item))}
+            >
+              <input type="hidden" name="tags" value={item} />
+              {item}
+              <Icon icon={faCircleXmark} size={13} />
+            </button>
+          ))}
+        </div>
+      )}
+      {canAdd && <input type="hidden" name="tags" value={tag} />}
+    </div>
+  )
+}

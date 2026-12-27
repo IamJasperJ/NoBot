@@ -1,0 +1,204 @@
+import {
+  faCommentDots,
+  faComments,
+  faCubes,
+  faFileLines,
+  faImage,
+  faMasksTheater,
+  faPanorama,
+  faPencil,
+  faPerson,
+  faPortrait,
+  faUser,
+} from '@fortawesome/free-solid-svg-icons'
+import { useEffect, useRef } from 'react'
+import type { ActionOptions, InputSource, PluginActionResult, PluginView } from '../../../shared/plugins.ts'
+import type { VisibleMessage } from '../../../src/chats/timeline.ts'
+import { type Chat, chatPath, type PanelProps, request, useData } from '../api.ts'
+import { IconButton } from '../IconButton.tsx'
+import { useT } from '../i18n.ts'
+import type { ActionPanel, Invocation } from '../plugins/Action.tsx'
+import { type Action, ActionList } from './ActionList.tsx'
+import { useGeneratedImages } from './GeneratedImages.tsx'
+import type { useImageUpload } from './Images.tsx'
+
+const imageModes = [
+  ['raw', '最后消息原文', faFileLines],
+  ['character', '角色全身', faPerson],
+  ['portrait', '角色特写', faPortrait],
+  ['persona', '我的形象', faUser],
+  ['scene', '当前场景', faMasksTheater],
+  ['last', '最后一条消息', faCommentDots],
+  ['background', '地点与背景', faPanorama],
+  ['recent', '近期对话', faComments],
+] as const
+
+type Props = Pick<PanelProps, 'notify' | 'onError'> & {
+  chat: Chat
+  disabled: boolean
+  upload: ReturnType<typeof useImageUpload>
+  setModal: (panel: ActionPanel | null) => void
+}
+
+export function useChatPlugins({ chat, disabled, upload, notify, onError, setModal }: Props) {
+  const t = useT()
+  const path = chatPath(chat)
+  const { revision } = chat.cursor
+  const actors = chat.members.filter((m) => m.controller === 'ai')
+  const group = actors.length > 1
+  const last = chat.messages.at(-1)
+  const plugins = useData<PluginView[]>('/plugins', 30_000)
+  const pluginRequest = useRef<AbortController | null>(null)
+  const pictures = useGeneratedImages(chat, plugins.data, setModal, disabled, onError)
+  useEffect(() => () => pluginRequest.current?.abort(), [])
+  function close() {
+    pluginRequest.current?.abort()
+    pluginRequest.current = null
+    setModal(null)
+  }
+  function cancel(action: ActionPanel) {
+    pluginRequest.current?.abort()
+    pluginRequest.current = null
+    setModal({ ...action, pending: false })
+  }
+  async function invoke(action: Invocation, input?: string, options?: ActionOptions) {
+    if (pluginRequest.current || disabled) return
+    if (action.action.input?.images) return pictures.start(action, input, options ?? {})
+    const controller = new AbortController()
+    pluginRequest.current = controller
+    setModal({ ...action, pending: true, result: undefined, error: undefined })
+    try {
+      const result = await request<PluginActionResult>(
+        `${path}/plugin-actions/${action.plugin.id}/${action.action.id}`,
+        'POST',
+        { revision: action.revision, messageId: action.messageId, input, ...options },
+        controller.signal,
+      )
+      if (!controller.signal.aborted) setModal({ ...action, pending: false, result, error: undefined })
+    } catch (error) {
+      if (controller.signal.aborted) return
+      if (action.action.input) {
+        const message = error instanceof Error && error.message ? error.message : t('插件动作执行失败。')
+        setModal({ ...action, pending: false, error: message })
+      } else {
+        close()
+        onError(error)
+      }
+    } finally {
+      if (pluginRequest.current === controller) pluginRequest.current = null
+    }
+  }
+
+  function pluginActions(message?: VisibleMessage) {
+    if (plugins.error || !plugins.data) return []
+    const placement = message ? 'message' : 'chat'
+    const items = []
+    for (const plugin of plugins.data) {
+      if (!plugin.active) continue
+      for (const action of plugin.actions) {
+        if (action.placement !== placement) continue
+        const key = `${plugin.id}/${action.id}`
+        const label = `${action.label} · ${plugin.name}`
+        items.push({
+          key,
+          label,
+          icon: action.input?.images ? faImage : faCubes,
+          image: action.input?.images ? action.input : undefined,
+          showLabel: !action.input?.images,
+          disabled: disabled || !!(action.input?.images && message && pictures.busy(message.id)),
+          command: action.input ? action.command : undefined,
+          run: (initial?: string, source?: InputSource, actor?: string) => {
+            const invocation: Invocation = { plugin, action, revision, messageId: message?.id }
+            if (!action.input) return void invoke(invocation)
+            invocation.initial = initial ?? message?.displayContent ?? message?.content
+            invocation.speaker = message?.speakerId ?? undefined
+            if (action.input.images) {
+              const existing = message && pictures.forMessage(message.id)
+              if (existing) {
+                if (existing.task && existing.task.phase !== 'failed') return
+                return setModal({ ...invocation, ...existing })
+              }
+              if (source || (message && invocation.initial?.trim())) {
+                const speaker = actor ?? message?.speakerId ?? last?.speakerId
+                const who = actors.find((a) => a.id === speaker) ?? actors[0]
+                return void invoke(invocation, invocation.initial, {
+                  source,
+                  actor: action.input.sources || action.input.avatars ? who?.id : undefined,
+                })
+              }
+            }
+            setModal(invocation)
+          },
+        })
+      }
+    }
+    return items
+  }
+  const tools = pluginActions()
+  const drawings = tools.filter((item) => item.image)
+  function imageActions() {
+    const items: Action[] = [upload.uploadAction]
+    for (const tool of drawings) {
+      items.push({
+        key: tool.key,
+        label: t('自定义提示词'),
+        heading: drawings.length > 1 ? tool.label : undefined,
+        icon: faPencil,
+        disabled,
+        run: () => tool.run(),
+      })
+      let heading = tool.image?.rewrite ? t('AI 整理后直接生成') : t('直接生成')
+      for (const [source, label, icon] of imageModes) {
+        if (!tool.image?.sources?.includes(source)) continue
+        const cast = group && (source === 'character' || source === 'portrait') ? actors : [undefined]
+        for (const actor of cast) {
+          items.push({
+            key: `${tool.key}/${source}/${actor?.id ?? ''}`,
+            label: actor ? `${t(label)} · ${actor.data.name}` : t(label),
+            heading: source === 'raw' ? undefined : heading || undefined,
+            icon,
+            disabled,
+            run: () => tool.run(undefined, source, actor?.id),
+          })
+          if (source !== 'raw') heading = ''
+        }
+      }
+    }
+    return items
+  }
+  function onCommand(name: string, argument: string) {
+    const matches = tools.filter((a) => a.command === name)
+    if (matches.length > 1) notify(t('多个插件注册了同名命令，请从会话菜单选择。'), 'warning')
+    else if (matches[0]) matches[0].run(argument)
+    return matches.length > 0
+  }
+
+  const attachments = (
+    <>
+      {drawings.length ? (
+        <ActionList label={t('添加图片')} icon={faImage} size={19} actions={imageActions} />
+      ) : (
+        <IconButton
+          label={t('添加图片')}
+          icon={faImage}
+          size={19}
+          disabled={upload.uploadAction.disabled}
+          onClick={upload.uploadAction.run}
+        />
+      )}
+      {upload.picker}
+    </>
+  )
+  const menu = [
+    !!plugins.error && {
+      label: t('重新加载插件操作'),
+      heading: t('无法加载插件。'),
+      icon: faCubes,
+      disabled: plugins.isFetching,
+      run: () => void plugins.refetch(),
+    },
+
+    ...tools.filter((item) => !item.image),
+  ]
+  return { pictures, close, cancel, invoke, actions: pluginActions, onCommand, menu, attachments }
+}

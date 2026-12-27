@@ -1,0 +1,128 @@
+.model-picker {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  background: var(--glass);
+  padding: 0 6px;
+}
+.model-trigger {
+  border: 0;
+  background: none;
+  color: var(--muted);
+  min-height: 23px;
+  font-size: 12px;
+  max-width: 100%;
+  padding: 1px 5px;
+  gap: 7px;
+}
+.model-trigger span {
+  flex: none;
+}
+.model-trigger strong {
+  border-inline-start: 1px solid var(--line);
+  padding-inline-start: 7px;
+  font-weight: 500;
+}
+.model-trigger strong,
+.model-option :is(span, small),
+.model-default {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-trigger:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  color: var(--text);
+}
+.model-trigger:where([aria-expanded="true"]) svg {
+  transform: rotate(180deg);
+}
+.model-popup {
+  position: absolute;
+  z-index: 2;
+  inset-inline-start: 0;
+  bottom: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(420px, 100%);
+  max-height: min(30rem, 55dvh);
+  overflow: auto;
+  padding: 8px;
+  font-size: 0.9rem;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 5px 28px var(--shadow);
+}
+.model-popup > :is(.model-entry, input) {
+  flex: none;
+}
+.model-options {
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.model-options h4 {
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  font-weight: 500;
+  margin: 6px 0 2px;
+  padding: 6px 4px 0;
+}
+.model-entry {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.model-entry :is(input, select, .model-option) {
+  flex: 1;
+  min-width: 0;
+}
+.model-entry .icon {
+  opacity: 0.6;
+}
+.model-entry .icon:is(:hover, :focus-visible) {
+  opacity: 1;
+}
+.model-entry .icon[aria-pressed="true"] {
+  color: var(--quote);
+  background: none;
+  opacity: 1;
+}
+.model-option,
+.model-default {
+  border: 0;
+  background: none;
+  padding: 5px 6px;
+  text-align: start;
+  min-height: 32px;
+  width: 100%;
+}
+.model-option {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 1px 5px;
+}
+.model-option small {
+  grid-column: 1;
+  color: var(--muted);
+}
+.model-option svg {
+  grid-area: 1 / 2 / 3 / 3;
+  color: var(--accent);
+}
+@media (pointer: coarse) {
+  .model-trigger {
+    min-height: 30px;
+  }
+  .model-popup .icon {
+    width: 36px;
+    height: 36px;
+  }
+  .model-option {
+    min-height: 38px;
+  }
+}

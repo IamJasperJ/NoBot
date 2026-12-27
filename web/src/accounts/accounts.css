@@ -1,0 +1,73 @@
+.signin {
+  display: grid;
+  height: 100dvh;
+  overflow-y: auto;
+  padding: clamp(16px, 5vw, 52px);
+  background: var(--page);
+}
+.signin-sheet {
+  width: min(100%, 23rem);
+  margin: auto;
+  display: grid;
+  gap: 22px;
+  padding: clamp(16px, 5vw, 30px);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.signin-brand {
+  display: inline-flex;
+  gap: 7px;
+  align-items: center;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.signin h1 {
+  font-size: 1.35rem;
+  margin-top: 14px;
+}
+.signin p,
+.signin small {
+  font-size: 0.87rem;
+  line-height: 1.5;
+}
+.signin .stack {
+  gap: 14px;
+}
+.signin .field {
+  gap: 7px;
+}
+.signin input,
+.signin button {
+  min-height: 40px;
+}
+.signin .primary {
+  margin-top: 4px;
+}
+.signin-switch {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  gap: 7px;
+}
+.signin [role="alert"] {
+  color: var(--danger);
+}
+.account {
+  padding: 10px 4px;
+  overflow-wrap: anywhere;
+}
+.account-box {
+  border: 1px solid var(--line);
+  padding: 10px;
+  border-radius: 6px;
+}
+.account-line {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.account-line > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

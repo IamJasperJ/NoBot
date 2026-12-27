@@ -1,0 +1,145 @@
+import assert from 'node:assert/strict'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { apiFetch, fixture } from './fixture.mjs'
+
+const source = `<button>Store</button><output></output><script>
+NoBot.display([{name:'options',kind:'choices',title:'Options'},{name:'summary',kind:'fold',title:'Summary'}])
+NoBot.onState(async ({mode})=>{
+ if(mode!=='live'||window.started)return
+ window.started=true
+ const values=await NoBot.device({op:'load',script:'7'.repeat(64)})
+ const out=document.querySelector('output')
+ out.textContent=values.length?'restored':'ready'
+ document.querySelector('button').onclick=async()=>{
+   await NoBot.device({op:'set',name:'night',value:'yes'})
+   await NoBot.data('variables.write',[{name:'topic',value:'meeting'}])
+   const {result}=await NoBot.data('variables.read')
+   if(result.some(v=>v.name==='topic'&&v.value==='meeting'))out.textContent='saved'
+ }
+ NoBot.prepare(({previous,text})=>({text:'REQUEST_ONLY',previous:{...previous,text:previous.text+' ADVICE '+text}}))
+})
+</script>`
+
+async function prepare(root) {
+  const path = join(root, 'tavern-bridge')
+  await mkdir(path)
+  await writeFile(
+    join(path, 'manifest.json'),
+    JSON.stringify({ id: 'tavern-bridge', apiVersion: 1, name: 'Bridge', version: '1' }),
+  )
+  const panel = {
+    title: 'Panel',
+    html: source,
+    filters: ['dialogue', 'display'],
+    permissions: ['messages.read', 'variables.read', 'variables.write'],
+  }
+  await writeFile(join(path, 'index.mjs'), `export function activate({panel}) {panel(${JSON.stringify(panel)})}`)
+}
+
+test('Direct bridge controls change only the model projection, with device state surviving a fresh frame', async (t) => {
+  const calls = []
+  const { base, page, post } = await fixture(
+    t,
+    async (req, res) => {
+      let body = ''
+      for await (const block of req) body += block
+      calls.push(JSON.parse(body).messages)
+      const chunk = {
+        id: 'a',
+        object: 'chat.completion.chunk',
+        created: 1,
+        model: 'test',
+        choices: [{ index: 0, delta: { role: 'assistant', content: 'Done' }, finish_reason: 'stop' }],
+      }
+      res
+        .writeHead(200, { 'Content-Type': 'text/event-stream' })
+        .end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`)
+    },
+    prepare,
+  )
+  const greeting = 'Hello <summary>Plot</summary>\n<options>\n>选项一：Walk\n>选项二：Stay\n</options>'
+  const actor = await post('/characters', { name: 'Guide', greeting })
+  const chat = await post('/worlds/1/chats', {
+    roster: { actors: [actor.id], muted: [] },
+    options: { model: 'compatible/test' },
+  })
+  const path = `/worlds/1/chats/${chat.id}`
+  await post('/plugins/tavern-bridge', { revision: 0, enabled: true, values: {} }, 'PUT')
+  await page.goto(base)
+  const button = (name, scope = page) => scope.getByRole('button', { name, exact: true })
+  const frame = page.frameLocator('.live-plugins iframe')
+  async function open() {
+    await button('插件', page.locator('nav')).click()
+    await button('在聊天中运行').click()
+    assert.equal(await page.getByRole('dialog').count(), 0)
+  }
+  await open()
+  await frame.getByText('ready').waitFor()
+  await button('Store', frame).click()
+  await frame.getByText('saved').waitFor()
+  assert.equal(await page.getByRole('dialog').count(), 0)
+  const draft = page.getByLabel('消息草稿')
+  await draft.fill('Original')
+  await button('Walk').click()
+  assert.equal(await draft.inputValue(), 'Original\nWalk')
+  assert.equal(calls.length, 0)
+  await page.getByText('Summary', { exact: true }).click()
+  await page.getByText('Plot', { exact: true }).waitFor()
+  await button('写作工具').click()
+  const response = page.waitForResponse('**/prompt-preview')
+  await button('预览提示词').click()
+  const preview = await (await response).json()
+  assert.equal(preview.messages.at(-1).content, 'REQUEST_ONLY')
+  assert.match(preview.messages.at(-2).content, /ADVICE Original\nWalk/)
+  await button('关闭', page.getByRole('dialog')).click()
+  await button('发送').click()
+  await page.locator('article').getByText('Done', { exact: true }).waitFor()
+  assert.deepEqual(
+    calls[0].map((m) => m.content),
+    preview.messages.map((m) => m.content),
+  )
+  const read = async () => (await (await apiFetch(`${base}/api${path}`)).json()).messages.map((m) => m.content)
+  assert.deepEqual(await read(), [greeting, 'Original\nWalk', 'Done'])
+  await button('结束运行').click()
+  await button('Walk').waitFor({ state: 'detached' })
+  await open()
+  await frame.getByText('restored').waitFor()
+  await button('结束运行').click()
+  await draft.fill('Normal')
+  await button('发送').click()
+  await page.locator('article').getByText('Done', { exact: true }).nth(1).waitFor()
+  assert.equal(calls[1].at(-1).content, 'Normal')
+})
+
+test('Revoked or expired grants stop even unchanged text from reaching a dialogue filter', async (t) => {
+  const { base, page, post } = await fixture(t, undefined, prepare)
+  const actor = await post('/characters', { name: 'A', greeting: 'Start' })
+  await post('/worlds/1/chats', { roster: { actors: [actor.id], muted: [] }, options: { model: 'compatible/test' } })
+  await post('/plugins/tavern-bridge', { revision: 0, enabled: true, values: {} }, 'PUT')
+  const btn = (name, scope = page) => scope.getByRole('button', { name, exact: true })
+  await page.goto(base)
+  await btn('插件', page.locator('nav')).click()
+  await btn('在聊天中运行').click()
+  const frame = page.frameLocator('.live-plugins iframe')
+  await frame.getByText('ready').waitFor()
+  const grant = page.waitForResponse((r) => r.url().endsWith('/grants') && r.request().method() === 'POST')
+  await frame.locator('body').evaluate(async () => {
+    NoBot.prepare((value) => {
+      document.querySelector('output').textContent = 'received'
+      return value
+    })
+    await NoBot.data('messages.read')
+  })
+  const response = await grant
+  const { token } = await response.json()
+  await post(new URL(response.url()).pathname.slice(4), { token }, 'DELETE')
+  await page.getByLabel('消息草稿', { exact: true }).fill('must stay in the editor')
+  const denied = page.waitForResponse((r) => r.url().endsWith('/dialogue'))
+  await btn('写作工具').click()
+  await btn('预览提示词').click()
+  assert.equal((await denied).status(), 400)
+  await page.getByText('插件未获授权或授权已过期。', { exact: true }).waitFor()
+  assert.equal(await frame.locator('output').innerText(), 'ready')
+})

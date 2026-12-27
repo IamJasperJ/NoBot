@@ -1,0 +1,213 @@
+.chat-images {
+  display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
+  margin-block: 4px;
+  gap: 6px;
+  vertical-align: middle;
+}
+.chat-images:has(> :nth-child(4)) {
+  max-width: min(100%, 19rem + 6px);
+}
+.chat-images > span {
+  position: relative;
+  display: block;
+  max-width: 100%;
+}
+.chat-images > span > button:first-child {
+  display: block;
+  width: min(9.5rem, 33vw);
+  aspect-ratio: 4 / 3;
+  background: var(--field);
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+.chat-images > span:only-child > button:first-child {
+  width: min(17rem, 62vw);
+}
+.chat-images img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+[data-excluded="true"] .chat-images {
+  opacity: 0.65;
+}
+.image-tray,
+.image-tray [role="status"],
+.image-viewer > div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.image-tray {
+  flex-wrap: wrap;
+  padding: 4px 8px;
+}
+.image-tray .chat-images > span > button:first-child {
+  width: clamp(2.6rem, 14vw, 3.5rem);
+  aspect-ratio: 1;
+}
+.image-tray img {
+  object-fit: cover;
+}
+.chat-images .icon {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  color: white;
+  background: #000c;
+}
+.image-viewer {
+  max-width: 96vw;
+  max-height: 96dvh;
+  padding: 0;
+  overflow: hidden;
+  background: #131313;
+  color: white;
+}
+.image-viewer::backdrop {
+  background: #000c;
+}
+.image-viewer > img {
+  display: block;
+  max-width: 96vw;
+  max-height: calc(96dvh - 44px);
+  margin-inline: auto;
+  object-fit: contain;
+}
+.image-viewer > div {
+  justify-content: center;
+  padding: 4px;
+}
+.image-viewer .icon {
+  height: 34px;
+  width: 34px;
+}
+.image-viewer .icon:last-child {
+  margin-left: auto;
+}
+
+/* 占位和成图共享同一画框，重画时保留旧图作为底图。 */
+.image-task {
+  --preview-height: min(16rem, 33dvh);
+  max-width: min(100%, 14rem);
+  margin-block: 7px;
+  font-size: 0.9rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.image-stage {
+  display: grid;
+  max-width: 100%;
+  touch-action: pan-y pinch-zoom;
+  overflow: hidden;
+  border-radius: 9px;
+  background: var(--field);
+}
+.image-task:has(.chat-images > span:only-child),
+.image-stage:has(.chat-images > span:only-child) {
+  width: fit-content;
+}
+.image-stage > * {
+  grid-area: 1 / 1;
+}
+.image-stage .chat-images {
+  margin: 0;
+  max-width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.image-stage .chat-images > span:only-child {
+  grid-column: 1 / -1;
+}
+.image-stage .chat-images > span > button:first-child {
+  width: 100%;
+}
+.image-stage .chat-images > span:only-child > button:first-child {
+  width: 100%;
+  aspect-ratio: auto;
+}
+.image-stage .chat-images > span:only-child img {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: var(--preview-height);
+}
+.image-placeholder {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  color: var(--text);
+  background: linear-gradient(115deg, var(--field) 22%, var(--tint) 50%, var(--field) 78%);
+  background-size: 250% 100%;
+  box-shadow: inset 0 0 0 1px var(--tint);
+  border-radius: inherit;
+}
+.image-placeholder:only-child {
+  aspect-ratio: 4 / 3;
+  max-height: var(--preview-height);
+}
+.chat-images + .image-placeholder {
+  background-color: color-mix(in srgb, var(--panel) 74%, transparent);
+}
+.image-stage .image-placeholder .icon {
+  position: absolute;
+  right: 7px;
+  top: 7px;
+  border-radius: 50%;
+  background: var(--tint);
+}
+.image-landscape {
+  width: 46px;
+  height: auto;
+  color: var(--muted);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .image-placeholder {
+    animation: drawing 2.6s ease-in-out infinite alternate;
+  }
+  @keyframes drawing {
+    from {
+      background-position: 100% 0;
+    }
+    to {
+      background-position: 0 0;
+    }
+  }
+}
+.image-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 4px;
+  color: var(--muted);
+}
+.image-controls a {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  color: inherit;
+}
+.image-controls > :last-child {
+  margin-left: auto;
+}
+.image-controls :is(a, button):is(:hover, :focus-visible) {
+  color: var(--text);
+}
+.image-task [role="alert"] {
+  display: block;
+  margin-top: 5px;
+  font-size: 0.88rem;
+}

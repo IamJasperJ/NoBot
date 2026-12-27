@@ -1,4 +1,4 @@
-import type { Operation } from '../../shared/generation.ts'
+import type { GenerationDiagnostic, Operation } from '../../shared/generation.ts'
 import { errors } from '../i18n/en.ts'
 import { DomainError } from '../i18n/index.ts'
 
@@ -7,7 +7,9 @@ type Failure =
   | { event: 'plugin.failed'; pluginId: string; stage: 'activate' | 'discover' | 'action' }
   | { event: 'server.start_failed' | 'server.shutdown_failed' | 'server.error' | 'oauth.login_failed' }
   | { event: 'http.request_failed'; method: string; route: string; status: number }
-  | { event: 'generation.failed'; runId: string; operation: Operation['type']; providerStatus?: number }
+  | ({ event: 'generation.failed'; runId: string; operation: Operation['type'] } & Partial<
+      Omit<GenerationDiagnostic, 'code'>
+    >)
 
 const messages = {
   'hook.failed': 'A NoBot hook failed.',
@@ -66,7 +68,9 @@ function write(entry: LogEntry) {
 }
 
 export function logFailure(context: Failure, error: unknown) {
-  write({ ...context, ...diagnostic(error) })
+  const issue = diagnostic(error)
+  write({ ...context, ...issue })
+  return issue.code
 }
 
 export function logListening(url: string) {

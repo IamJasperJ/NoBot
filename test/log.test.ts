@@ -6,7 +6,6 @@ import { test } from 'node:test'
 import { ChatStore } from '../src/chats/store.ts'
 import { type ErrorCode, errors } from '../src/i18n/en.ts'
 import { DomainError, translator } from '../src/i18n/index.ts'
-import { ModelRequestError } from '../src/runtime/agent.ts'
 import { logFailure, logListening } from '../src/runtime/log.ts'
 import { createApp } from '../src/server/app.ts'
 
@@ -38,7 +37,7 @@ test('Each diagnostic is one JSON line with no credentials, provider text or sub
   logFailure({ event: 'oauth.login_failed' }, Object.assign(new Error('secret'), { code: 'secret' }))
   const context = { event: 'generation.failed', operation: 'ask', runId: randomUUID() } as const
   logFailure(context, new DomainError('MODEL_NOT_FOUND', { name: 'secret\n用户输入' }))
-  const error = new ModelRequestError('secret\n供应商返回的错误')
+  const error = new DomainError('MODEL_REQUEST_FAILED', { detail: 'secret\n供应商返回的错误' })
   logFailure(context, error)
   assert.equal(error.message, 'The model request failed.')
   assert.equal(lines.length, 5)

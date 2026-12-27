@@ -211,7 +211,27 @@ export const errors = {
   EMPTY_CHAT_IMPORT: ['没有可导入的消息。', 'No messages to import.'],
   EMPTY_LOREBOOK: ['没有可导入的世界书条目。', 'No valid lorebook entries to import.'],
   EMPTY_MESSAGE: ['消息不能为空。', 'The message must not be empty.'],
-  EMPTY_MODEL_REPLY: ['模型没有返回文本。', 'The model returned no text.'],
+  EMPTY_MODEL_REPLY: ['模型没有返回正文，或只返回了空白。', 'The model returned no text or only whitespace.'],
+  REASONING_ONLY_REPLY: [
+    '模型只返回了思考内容，没有生成正文。可降低思考强度后重试。',
+    'The model returned reasoning without a reply. Try lowering the reasoning effort.',
+  ],
+  MODEL_OUTPUT_LIMIT: [
+    '模型在生成正文前已达到输出上限。可提高最大回复长度或降低思考强度。',
+    'The output limit was reached before any reply text was produced. Increase the output limit or lower reasoning effort.',
+  ],
+  MODEL_CONTENT_FILTERED: [
+    '模型服务拦截了这次回复，请调整输入内容。',
+    'The model provider filtered this reply. Adjust your input.',
+  ],
+  EMPTY_MACRO_REPLY: [
+    '模型返回了文本，但展开宏后正文为空。请检查回复中的宏和变量。',
+    'The model returned text, but macro expansion left no reply. Check the macros and variables.',
+  ],
+  MODEL_STREAM_INTERRUPTED: [
+    '模型服务中断了回复，内容未完整接收。',
+    'The model service interrupted the response before it finished.',
+  ],
   FIELD_OVERRIDE_FORBIDDEN: ['不能覆盖字段：{key}', 'Cannot override {key}.'],
   FIRST_MESSAGE_REQUIRED: ['请先发送第一条消息。', 'Send a message before requesting a reply.'],
   GENERATION_CANCELLED: ['生成已取消。', 'Generation cancelled.'],
@@ -463,5 +483,19 @@ export const en: Record<string, string> = {
   '输入格式无效，请检查必填内容和长度。': 'Check the required fields and input lengths.',
   '授权失败。': 'Sign-in failed.',
   '数据库写入失败，请刷新后重试。': 'Could not save changes. Refresh and try again.',
+  '模型服务拒绝了请求，请检查模型名称、输入内容和采样参数。':
+    'The provider rejected the request. Check the model name, input and sampling parameters.',
+  '模型服务认证失败，请检查密钥或重新登录。': 'Authentication failed. Check your API key or sign in again.',
+  '当前账户无权使用此模型，请检查访问权限。': 'Your account cannot use this model. Check your access permissions.',
+  '模型服务余额或配额不足，请检查账户。': 'Check your provider balance or quota.',
+  '找不到请求的模型或接口，请检查连接地址和模型名称。':
+    'Check the endpoint URL and model name. The requested resource was not found.',
+  '请求内容过大，请缩短上下文或减少附件。': 'The request is too large. Shorten the context or remove attachments.',
+  '模型服务限制了请求，请稍后重试或检查配额。':
+    'The provider rate-limited the request. Wait before retrying or check your quota.',
+  '模型服务或网关超时，请稍后重试。': 'The provider or gateway timed out. Try again later.',
+  '模型服务暂时不可用，请稍后重试。': 'The model service is temporarily unavailable. Try again later.',
+  '请求模型失败，请检查连接和服务状态。': 'Could not reach the model. Check the connection and service status.',
+  '回复处理插件返回了无效内容，请检查插件。': 'A reply filter returned invalid content. Check your plugins.',
   '请求失败，请重试。': 'Request failed. Try again.',
 }

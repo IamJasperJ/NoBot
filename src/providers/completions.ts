@@ -37,7 +37,9 @@ const responseSchema = z.looseObject({
           content: z.string().max(80000).nullish(),
           tool_calls: z.array(z.looseObject({})).optional(),
         }),
-        finish_reason: z.enum(['stop', 'length', 'tool_calls', 'function_call']).nullish(),
+        finish_reason: z
+          .enum(['stop', 'length', 'tool_calls', 'function_call', 'content_filter', 'network_error'])
+          .nullish(),
       }),
     )
     .min(1)
@@ -77,8 +79,7 @@ async function asEvents(response: Response, count: number, alternatives?: Altern
     if (
       !choice.message.content?.trim() ||
       choice.message.tool_calls?.length ||
-      choice.finish_reason?.includes('tool') ||
-      choice.finish_reason === 'function_call'
+      (choice.finish_reason != null && choice.finish_reason !== 'stop' && choice.finish_reason !== 'length')
     )
       throw new DomainError('INVALID_COMPLETION')
     return { text: choice.message.content, truncated: choice.finish_reason === 'length' }
@@ -91,6 +92,7 @@ async function asEvents(response: Response, count: number, alternatives?: Altern
     choices: [{ index: 0, delta, finish_reason: first.finish_reason ?? 'stop' }],
   }
   return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+    status: response.status,
     headers: { 'content-type': 'text/event-stream' },
   })
 }
@@ -100,6 +102,7 @@ export function completionOptions(
   model: ResolvedModel,
   wire: CompletionWire = {},
   alternatives?: Alternative[],
+  onInvalid?: (error: DomainError, status: number) => void,
 ) {
   // Avoid decoding and serializing a request containing large images unless a wire override is needed.
   const changed =
@@ -115,7 +118,14 @@ export function completionOptions(
     if (typeof init?.body !== 'string') throw new DomainError('INVALID_PROMPT_PAYLOAD')
     const payload = completionPayload(JSON.parse(init.body), model.requestFields, wire)
     const response = await fetch(input, { ...init, headers, redirect: 'error', body: JSON.stringify(payload) })
-    return response.ok && payload.stream === false ? asEvents(response, wire.n ?? 1, alternatives) : response
+    if (!response.ok || payload.stream !== false) return response
+    try {
+      return await asEvents(response, wire.n ?? 1, alternatives)
+    } catch (error) {
+      // Pi wraps fetch failures before its response callback can observe the original status.
+      if (error instanceof DomainError) onInvalid?.(error, response.status)
+      throw error
+    }
   }
   return { fetch: transport }
 }

@@ -14,8 +14,8 @@ import type { HookFlow } from '../hooks/flow.ts'
 import { Conflict, type Translator } from '../i18n/index.ts'
 import { isDraft } from '../play/plan.ts'
 import type { PromptReport } from '../prompt/compile.ts'
-import { defaultModel, redactKeys } from '../providers/models.ts'
-import { ModelRequestError } from './agent.ts'
+import { defaultModel } from '../providers/models.ts'
+import { diagnosticModel, failureMessage } from './diagnostics.ts'
 import { logFailure } from './log.ts'
 import { ChatSession } from './session.ts'
 
@@ -24,14 +24,6 @@ export { isBusy }
 
 type Subscriber = (event: Update) => void
 
-function errorText(error: unknown, t: Translator) {
-  if (!(error instanceof Error)) return t('请求失败，请重试。')
-  if (error.message.includes('SQLITE') || error.message.includes('constraint failed'))
-    return t('数据库写入失败，请刷新后重试。')
-  if (error instanceof ModelRequestError && error.detail) return error.detail
-  return redactKeys(t(error)).slice(0, 500)
-}
-
 // Generation runs on the server. Reconnecting clients resume from a snapshot without replaying tokens.
 export class Generation {
   readonly reports: PromptReport[] = []
@@ -39,7 +31,7 @@ export class Generation {
   readonly finished: Promise<void>
   private cancel = new AbortController()
   private session?: ChatSession
-  private providerStatus?: number
+  private readonly startedAt = performance.now()
   private subscribers = new Set<Subscriber>()
 
   constructor(store: ChatStore, chat: ChatCursor, operation: Operation, t: Translator, browser?: GenerationContext) {
@@ -76,14 +68,7 @@ export class Generation {
 
   private watch(session: ChatSession) {
     let draft: Draft | undefined
-    // Keep only the HTTP status for this round. Never log response headers, URLs or error bodies.
-    session.agent.onResponse = ({ status }) => {
-      this.providerStatus = Number.isInteger(status) && status >= 100 && status < 600 ? status : undefined
-    }
-    const offPrompt = session.onPrompt((report) => {
-      this.providerStatus = undefined
-      this.reports.push(report)
-    })
+    const offPrompt = session.onPrompt((report) => this.reports.push(report))
     const offSpeaker = session.onSpeaker(({ id, name }) => {
       draft = { speakerId: id, name, text: '' }
       this.state.drafts.push(draft)
@@ -152,16 +137,14 @@ export class Generation {
     } catch (error) {
       state.phase = this.cancel.signal.aborted ? 'cancelled' : 'failed'
       if (state.phase === 'failed') {
-        logFailure(
-          {
-            event: 'generation.failed',
-            runId: state.id,
-            operation: op.type,
-            providerStatus: error instanceof ModelRequestError ? this.providerStatus : undefined,
-          },
-          error,
-        )
-        state.error = errorText(error, t)
+        const metrics = {
+          ...(this.session?.trace.snapshot() ?? { stage: 'setup' as const }),
+          model: diagnosticModel(state.model),
+          elapsedMs: Math.round(performance.now() - this.startedAt),
+        }
+        const code = logFailure({ event: 'generation.failed', runId: state.id, operation: op.type, ...metrics }, error)
+        state.diagnostic = { ...metrics, code }
+        state.error = failureMessage(error, state.diagnostic, t)
       }
     } finally {
       unwatch?.()

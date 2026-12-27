@@ -25,6 +25,7 @@ import { promptPolicy } from '../providers/prompt.ts'
 import { worldRules } from '../worlds/world.ts'
 import { configureAgent, configureGeneration, createChatAgent, readReply } from './agent.ts'
 
+import { GenerationTrace } from './diagnostics.ts'
 import { imageInput } from './image-input.ts'
 
 type GenerationStep = Exclude<Operation, { type: 'auto' }> | { type: 'auto'; count: 1 }
@@ -86,6 +87,7 @@ export interface TurnSpeaker {
 // Each chat owns one agent. A single question may require several model requests and tool calls.
 export class ChatSession {
   readonly agent = createChatAgent()
+  readonly trace = new GenerationTrace()
   private generation?: Generation
   private readonly store: ChatStore
   private chat?: ChatCursor
@@ -123,12 +125,14 @@ export class ChatSession {
       ? { cursor, messages: store.transcript(cursor, cursor.leaf, this.restoreLimit, historyMode) }
       : store.resume(this.worldId, this.restoreLimit)
     if (saved) this.restore(saved.cursor, saved.messages)
+    this.agent.onResponse = ({ status }) => this.trace.response(status)
     let block = ''
     this.agent.subscribe((event) => {
       const run = this.generation
       if (!run || run.finishedAt !== undefined) return
       if (advancesGeneration(event)) this.lastProgressAt = performance.now()
       if (event.type === 'message_end' && event.message.role === 'assistant' && run.speaker && this.activeReport) {
+        this.trace.received(event.message)
         const { input: inputTokens, output: outputTokens, cacheRead, cacheWrite } = event.message.usage
         const usage = { inputTokens, outputTokens, cacheRead, cacheWrite }
         this.activeReport.usage = usage
@@ -585,6 +589,7 @@ export class ChatSession {
     run.count = plan.speakers.length
     run.toolRounds = 0
     run.requests = 0
+    this.trace.reset()
     const toolStart = run.toolCalls
     run.speaker = Object.freeze(speakerContext(index))
     const target = { ...run.speaker, runId }
@@ -615,13 +620,22 @@ export class ChatSession {
       const continuing = plan.parent !== undefined && previous.at(-1)?.role === 'user'
       // Pi may stream prose before a tool call. Only the final answer belongs in the visible transcript.
       this.buffering = !draft && (!!filter || gated || !!extensions || tools.length > 0)
-      const alternatives = configureGeneration(this.agent, generation, prompt.policy, auth.connection)
+      let guardError: unknown
+      const alternatives = configureGeneration(
+        this.agent,
+        generation,
+        prompt.policy,
+        auth.connection,
+        (error, status) => {
+          this.trace.response(status)
+          guardError = error
+        },
+      )
       if (prompt.prepare) {
         await prompt.prepare(signal)
         check()
       }
       if (hooks.has('lore.activated')) hooks.emit('lore.activated', { ...target, keys: Object.freeze(prompt.loreKeys) })
-      let guardError: unknown
       const fail = (error: unknown) => {
         guardError ??= error
         this.agent.abort()
@@ -648,6 +662,7 @@ export class ChatSession {
       // This avoids repeating prompts or exposing another speaker's tool results.
       const offset = start + Number(fresh)
       this.agent.transformContext = async (messages) => {
+        this.trace.request(run.requests + 1)
         try {
           const { messages: wire, effects, report } = prompt.render(messages.slice(offset))
           const request = { ...target, request: run.requests + 1, model, tokens: report.tokens }
@@ -677,12 +692,12 @@ export class ChatSession {
       else await this.agent.prompt([])
       this.checkOutcome(run)
       if (guardError) throw guardError
-      let reply = readReply(this.agent, auth.oauth)
-      const original = contentText(reply.content)
-      const source = filter ? filter(original) : original
-      // Expand only public read-only macros once per reply. Later speakers and history use the same frozen text.
-      const final = draft ? source : renderer.message(source, 'assistant', run.speakerId)
-      if (!final.trim()) throw new DomainError('EMPTY_MODEL_REPLY')
+      const result = readReply(this.agent, auth.oauth)
+      let reply = result.reply
+      const original = result.text
+      // Use the same processing and diagnostics for every visible alternative.
+      const expand = draft ? undefined : (value: string) => renderer.message(value, 'assistant', run.speakerId)
+      const { source, final } = this.trace.render(original, filter, expand)
       if (final !== original) {
         reply = { ...reply, content: [{ type: 'text', text: final }] }
         delete reply.responseId
@@ -696,9 +711,7 @@ export class ChatSession {
       }
       const siblings = []
       for (const alternative of alternatives) {
-        const raw = filter ? filter(alternative.text) : alternative.text
-        const text = renderer.message(raw, 'assistant', run.speakerId)
-        if (!text.trim()) throw new DomainError('EMPTY_MODEL_REPLY')
+        const { source: raw, final: text } = this.trace.render(alternative.text, filter, expand)
         if (gated) {
           await flow.allow('commit', { ...target, text }, signal)
           this.checkOutcome(run)
@@ -779,6 +792,7 @@ export class ChatSession {
       toolRounds: 0,
     }
     this.generation = run
+    this.trace.reset()
     this.runningAbort = new AbortController()
     const signal = this.runningAbort.signal
     const previous = this.agent.state.messages.slice()

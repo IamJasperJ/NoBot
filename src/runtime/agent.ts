@@ -4,7 +4,7 @@ import { DomainError } from '../i18n/index.ts'
 import type { GenerationPlan } from '../prompt/generation.ts'
 import { type Alternative, completionOptions } from '../providers/completions.ts'
 import type { EndpointKey } from '../providers/endpoints.ts'
-import { modelRequest, models, redactKeys } from '../providers/models.ts'
+import { modelRequest, models } from '../providers/models.ts'
 import { usageLink } from '../providers/oauth.ts'
 import { applyMessageNames, type PromptPolicy } from '../providers/prompt.ts'
 
@@ -30,13 +30,14 @@ export function configureGeneration(
   agent: Agent,
   plan: GenerationPlan,
   policy: PromptPolicy,
-  connection?: EndpointKey,
+  connection: EndpointKey | undefined,
+  onInvalid: (error: DomainError, status: number) => void,
 ) {
   const alternatives: Alternative[] = []
   agent.state.thinkingLevel = agent.state.model.reasoning ? plan.thinking : 'off'
   // NoBot already budgets compatible requests. Pi's simplified API would reserve another 4096 tokens.
   agent.streamFunction = (selected, context, options) => {
-    const request = { ...options, ...plan.options }
+    const request = { ...options, ...plan.options, maxRetries: 0 }
     if (policy.structured) {
       selected = { ...selected, compat: { ...selected.compat, supportsMidConvoSystemMessages: true } }
       request.onPayload = (payload, model) => {
@@ -47,26 +48,12 @@ export function configureGeneration(
     return selected.provider === 'compatible'
       ? models.stream(selected, context, {
           ...request,
-          ...completionOptions(connection, selected, plan.completion, alternatives),
+          ...completionOptions(connection, selected, plan.completion, alternatives, onInvalid),
           maxTokens: plan.budget.output,
         })
       : models.streamSimple(selected, context, request)
   }
   return alternatives
-}
-
-// Provider text is for the requesting client only. Keep it out of exception messages and structured logs.
-export class ModelRequestError extends DomainError {
-  readonly #detail?: string
-
-  constructor(detail?: string) {
-    super('MODEL_REQUEST_FAILED')
-    if (detail) this.#detail = redactKeys(detail).slice(0, 500)
-  }
-
-  get detail() {
-    return this.#detail
-  }
 }
 
 export function readReply(agent: Agent, oauth: boolean) {
@@ -75,12 +62,20 @@ export function readReply(agent: Agent, oauth: boolean) {
   if (reply?.role !== 'assistant') throw new DomainError('MISSING_ASSISTANT_MESSAGE')
   if (reply.stopReason === 'aborted') throw new DomainError('REQUEST_CANCELLED')
   if (reply.stopReason === 'error') {
+    if (reply.rawStopReason === 'content_filter') throw new DomainError('MODEL_CONTENT_FILTERED')
+    if (reply.rawStopReason === 'network_error') throw new DomainError('MODEL_STREAM_INTERRUPTED')
     if (oauth && reply.errorMessage?.includes('OAuth refresh failed')) {
       throw new DomainError('OAUTH_REFRESH_FAILED')
     }
     if (oauth) throw new DomainError('OAUTH_REQUEST_FAILED', { url: usageLink })
-    throw new ModelRequestError(reply.errorMessage)
+    throw new DomainError('MODEL_REQUEST_FAILED')
   }
-  if (!contentText(reply.content).trim()) throw new DomainError('EMPTY_MODEL_REPLY')
-  return reply
+  const text = contentText(reply.content)
+  if (!text.trim()) {
+    if (reply.stopReason === 'length') throw new DomainError('MODEL_OUTPUT_LIMIT')
+    if (reply.usage.reasoning || reply.content.some((block) => block.type === 'thinking' && block.thinking.trim()))
+      throw new DomainError('REASONING_ONLY_REPLY')
+    throw new DomainError('EMPTY_MODEL_REPLY')
+  }
+  return { reply, text }
 }

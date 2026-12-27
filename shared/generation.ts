@@ -49,6 +49,29 @@ export function describeOperation(input: Operation): z.output<typeof publicOpera
   if (input.type === 'impersonate') return { type: 'impersonate' }
   return { ...input }
 }
+const count = z.number().int().nonnegative()
+export const generationDiagnostic = z.strictObject({
+  code: z.string().regex(/^[A-Z][A-Z_0-9]*$/),
+  stage: z.enum(['setup', 'request', 'response', 'filter', 'macros', 'commit']),
+  model: z.string().max(200).optional(),
+  elapsedMs: count,
+  request: id.optional(),
+  providerStatus: z.number().int().min(100).max(599).optional(),
+  stopReason: z
+    .enum(['pending', 'stop', 'length', 'toolUse', 'error', 'aborted', 'deferred', 'content_filter', 'network_error'])
+    .optional(),
+  inputTokens: count.optional(),
+  outputTokens: count.optional(),
+  reasoningTokens: count.optional(),
+  cacheRead: count.optional(),
+  cacheWrite: count.optional(),
+  textChars: count.optional(),
+  thinkingChars: count.optional(),
+  filteredChars: count.optional(),
+  finalChars: count.optional(),
+})
+export type GenerationDiagnostic = z.infer<typeof generationDiagnostic>
+
 export const progress = z.strictObject({
   id: key,
   worldId: id,
@@ -60,6 +83,7 @@ export const progress = z.strictObject({
   saved: z.boolean(),
   completedReplies: z.number().int().min(0).max(8).optional(),
   error: z.string().optional(),
+  diagnostic: generationDiagnostic.optional(),
 })
 export const update = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('snapshot'), value: progress }),

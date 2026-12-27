@@ -43,7 +43,7 @@ export class Generation {
   private subscribers = new Set<Subscriber>()
 
   constructor(store: ChatStore, chat: ChatCursor, operation: Operation, t: Translator, browser?: GenerationContext) {
-    const model = store.options(chat).model || store.preferences.read().model || defaultModel()
+    const model = store.options(chat).model || store.preferences.read().model || defaultModel
     this.state = {
       id: randomUUID(),
       worldId: chat.worldId,

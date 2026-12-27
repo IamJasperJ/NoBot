@@ -1,33 +1,23 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
-import { contentText, fauxProvider, fauxToolCall, fauxAssistantMessage as say } from '@earendil-works/pi-ai'
+import { contentText, fauxToolCall, fauxAssistantMessage as say } from '@earendil-works/pi-ai'
 import { exportCard, parseCard } from '../src/characters/cards.ts'
 import { ChatStore } from '../src/chats/store.ts'
 import { matchLore, readBook } from '../src/lore/store.ts'
 import { importPreset } from '../src/prompt/import.ts'
-import { models } from '../src/providers/models.ts'
 import { ChatSession } from '../src/runtime/session.ts'
+import { modelFixture } from './model-fixture.ts'
 import { installFixture } from './tool-fixture.ts'
+
+const installModel = modelFixture([{ id: 'prompt' }, { id: 'small', contextWindow: 1500, maxTokens: 200 }])
 
 const model = 'deepseek/prompt'
 function setup(t: TestContext) {
   const db = new DatabaseSync(':memory:')
   const store = new ChatStore(db)
-  const original = models.getProvider('deepseek')
-  const old = process.env.DEEPSEEK_API_KEY
-  const mock = fauxProvider({
-    provider: 'deepseek',
-    models: [{ id: 'prompt' }, { id: 'small', contextWindow: 1500, maxTokens: 200 }],
-  })
-  models.setProvider(mock.provider)
-  process.env.DEEPSEEK_API_KEY = 'fixture'
-  t.after(() => {
-    if (original) models.setProvider(original)
-    if (old === undefined) delete process.env.DEEPSEEK_API_KEY
-    else process.env.DEEPSEEK_API_KEY = old
-    store.close()
-  })
+  const mock = installModel(t)
+  t.after(() => store.close())
   const me = store.characters.create({ name: '玩家甲', description: '秘密继承人', publicDescription: '绘图员' })
   const a = store.characters.create({
     name: '角色甲',

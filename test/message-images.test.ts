@@ -1,22 +1,21 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
-import {
-  contentText,
-  fauxProvider,
-  fauxToolCall,
-  type Message,
-  fauxAssistantMessage as say,
-} from '@earendil-works/pi-ai'
+import { contentText, fauxToolCall, type Message, fauxAssistantMessage as say } from '@earendil-works/pi-ai'
 import { operation } from '../shared/generation.ts'
 import { maxImageBytes, maxImages } from '../shared/images.ts'
 import { ChatStore } from '../src/chats/store.ts'
 import { translator } from '../src/i18n/index.ts'
 import { exportHistory } from '../src/play/exchange.ts'
 import { PluginHost } from '../src/plugins/host.ts'
-import { models } from '../src/providers/models.ts'
 import { ChatSession } from '../src/runtime/session.ts'
+import { modelFixture } from './model-fixture.ts'
 import { installFixture } from './tool-fixture.ts'
+
+const installModel = modelFixture([
+  { id: 'vision', input: ['image', 'text'], contextWindow: 65536 },
+  { id: 'text', input: ['text'] },
+])
 
 const vision = 'deepseek/vision'
 const png = Buffer.from(
@@ -26,21 +25,8 @@ const png = Buffer.from(
 function setup(t: TestContext) {
   const db = new DatabaseSync(':memory:')
   const store = new ChatStore(db)
-  const provider = models.getProvider('deepseek')
-  const fake = fauxProvider({
-    provider: 'deepseek',
-    models: [
-      { id: 'vision', input: ['image', 'text'], contextWindow: 65536 },
-      { id: 'text', input: ['text'] },
-    ],
-  })
-  models.setProvider(fake.provider)
-  process.env.DEEPSEEK_API_KEY = 'local-test'
-  t.after(() => {
-    if (provider) models.setProvider(provider)
-    delete process.env.DEEPSEEK_API_KEY
-    store.close()
-  })
+  const fake = installModel(t)
+  t.after(() => store.close())
   const a = store.characters.create({ name: 'A' })
   const b = store.characters.create({ name: 'B' })
   const start = (group = false) => store.start(1, { actors: group ? [a.id, b.id] : [a.id], muted: [] }, { mode: 'all' })

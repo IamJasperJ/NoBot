@@ -107,10 +107,15 @@ function directHosts(value: string | undefined) {
   return hosts
 }
 
-export function importPolicy(env: NodeJS.ProcessEnv) {
+export interface ImportOptions {
+  domains?: string
+  fakeIpCidr?: string
+}
+
+export function importPolicy(options: ImportOptions) {
   return {
-    direct: directHosts(env.NOBOT_IMPORT_DOMAINS),
-    pool: addressPool(env.NOBOT_IMPORT_FAKE_IP_CIDR?.trim()),
+    direct: directHosts(options.domains),
+    pool: addressPool(options.fakeIpCidr?.trim()),
   }
 }
 export type ImportPolicy = ReturnType<typeof importPolicy>

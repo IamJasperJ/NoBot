@@ -1,4 +1,3 @@
-import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { contentText, type Message } from '@earendil-works/pi-ai'
 import { groupGeneration } from '../../shared/group.ts'
@@ -20,7 +19,7 @@ import { noteSchema } from '../prompt/preset.ts'
 import { readReports, saveReports } from '../prompt/receipts.ts'
 import { PromptStore } from '../prompt/store.ts'
 import { RegexStore } from '../regex/store.ts'
-import { dataDirectory, openLocalDatabase, transaction } from '../storage/database.ts'
+import { openLocalDatabase, transaction } from '../storage/database.ts'
 import { PluginSettingsStore } from '../storage/plugin-settings.ts'
 import { PreferenceStore } from '../storage/preferences.ts'
 import { initializeChatDatabase } from '../storage/schema.ts'
@@ -77,7 +76,7 @@ export class ChatStore {
   readonly play: PlayStore
   readonly variables: VariableStore
 
-  constructor(db = openLocalDatabase(join(dataDirectory, 'nobot.sqlite'))) {
+  constructor(db = openLocalDatabase('nobot')) {
     this.db = db
     // Long branch copies run on a second connection. WAL lets readers keep their previous snapshot.
     if (db.location()) db.exec('PRAGMA journal_mode=WAL')

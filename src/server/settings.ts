@@ -22,12 +22,12 @@ export function settingsRoutes(app: Hono, { store, auth }: Services) {
     c.json({
       providers: await listProviders(),
       endpoints: listEndpoints(),
-      defaultModel: defaultModel(),
+      defaultModel,
       pending: auth.get()?.status === 'waiting' ? auth.get()?.id : null,
     }),
   )
   app.get('/api/providers/capabilities', (c) => {
-    const model = modelSchema.parse(c.req.query('model') || store.preferences.read().model || defaultModel())
+    const model = modelSchema.parse(c.req.query('model') || store.preferences.read().model || defaultModel)
     const selected = resolveModel(model)
     return c.json({ model, label: selected.name, ...generationCapabilities(selected) })
   })
@@ -40,7 +40,7 @@ export function settingsRoutes(app: Hono, { store, auth }: Services) {
   app.delete('/api/endpoints/:id', async (c) => {
     const key = c.req.param('id')
     const { revision } = await input(c, z.strictObject({ revision: id }))
-    await removeEndpoint(key, revision, () => defaultModel().startsWith(`${key}/`) || store.usesConnection(key))
+    await removeEndpoint(key, revision, () => store.usesConnection(key))
     return c.json({ ok: true })
   })
   app.post('/api/providers/test', async (c) => {

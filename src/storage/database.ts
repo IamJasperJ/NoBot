@@ -1,13 +1,25 @@
 import { closeSync, constants, fchmodSync, mkdirSync, openSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Conflict } from '../i18n/index.ts'
 
-// Resolve the data directory relative to the project unless a test or deployment supplies its own.
-export const dataDirectory = process.env.NOBOT_DATA_DIR || join(import.meta.dirname, '..', '..', 'data')
+type DatabaseName = 'auth' | 'nobot'
 
-export function openLocalDatabase(path: string) {
-  mkdirSync(dataDirectory, { recursive: true, mode: 0o700 })
+// Both databases and attached transactions must use the same root for the life of the process.
+let directory: string | undefined
+export function setDataDirectory(path: string) {
+  if (directory !== undefined) throw new Error('The data directory is already in use.')
+  directory = resolve(path)
+}
+
+export function databasePath(name: DatabaseName) {
+  directory ??= join(import.meta.dirname, '..', '..', 'data')
+  return join(directory, `${name}.sqlite`)
+}
+
+export function openLocalDatabase(name: DatabaseName) {
+  const path = databasePath(name)
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
   const fd = openSync(path, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600)
   try {
     fchmodSync(fd, 0o600)

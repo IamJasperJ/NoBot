@@ -1,26 +1,19 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
-import { contentText, fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai'
+import { contentText, fauxAssistantMessage } from '@earendil-works/pi-ai'
 import { ChatStore } from '../src/chats/store.ts'
 import { importPreset } from '../src/prompt/import.ts'
-import { models } from '../src/providers/models.ts'
 import { ChatSession } from '../src/runtime/session.ts'
+import { modelFixture } from './model-fixture.ts'
+
+const installModel = modelFixture([{ id: 'rp' }])
 
 const model = 'deepseek/rp'
 function setup(t: TestContext) {
   const store = new ChatStore(new DatabaseSync(':memory:'))
-  const original = models.getProvider('deepseek')
-  const key = process.env.DEEPSEEK_API_KEY
-  const fake = fauxProvider({ provider: 'deepseek', models: [{ id: 'rp' }] })
-  process.env.DEEPSEEK_API_KEY = 'fixture'
-  models.setProvider(fake.provider)
-  t.after(() => {
-    if (original) models.setProvider(original)
-    if (key === undefined) delete process.env.DEEPSEEK_API_KEY
-    else process.env.DEEPSEEK_API_KEY = key
-    store.close()
-  })
+  const fake = installModel(t)
+  t.after(() => store.close())
   const player = store.characters.create({ name: 'Lin' })
   const first = store.characters.create({ name: 'Mia' })
   const second = store.characters.create({ name: 'Kai' })

@@ -1,18 +1,13 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
-import {
-  contentText,
-  fauxProvider,
-  fauxText,
-  fauxThinking,
-  fauxToolCall,
-  fauxAssistantMessage as say,
-} from '@earendil-works/pi-ai'
+import { contentText, fauxText, fauxThinking, fauxToolCall, fauxAssistantMessage as say } from '@earendil-works/pi-ai'
 import { ChatStore } from '../src/chats/store.ts'
-import { models } from '../src/providers/models.ts'
 import { ChatSession } from '../src/runtime/session.ts'
+import { modelFixture } from './model-fixture.ts'
 import { installFixture } from './tool-fixture.ts'
+
+const installModel = modelFixture([{ id: 'hook-prompt' }])
 
 const model = 'deepseek/hook-prompt'
 const ask = { type: 'ask' as const, text: 'current question' }
@@ -20,17 +15,8 @@ const invalid = { code: 'INVALID_HOOK_RESULT' }
 
 function setup(t: TestContext) {
   const store = new ChatStore(new DatabaseSync(':memory:'))
-  const old = models.getProvider('deepseek')
-  const key = process.env.DEEPSEEK_API_KEY
-  const mock = fauxProvider({ provider: 'deepseek', models: [{ id: 'hook-prompt' }] })
-  process.env.DEEPSEEK_API_KEY = 'test-provider-key'
-  models.setProvider(mock.provider)
-  t.after(() => {
-    if (old) models.setProvider(old)
-    if (key === undefined) delete process.env.DEEPSEEK_API_KEY
-    else process.env.DEEPSEEK_API_KEY = key
-    store.close()
-  })
+  const mock = installModel(t)
+  t.after(() => store.close())
   const world = store.worlds.create('Local')
   const a = store.characters.create({ name: 'Alice', description: 'private-alice' })
   const b = store.characters.create({ name: 'Bob', description: 'private-bob' })

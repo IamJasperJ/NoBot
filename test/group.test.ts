@@ -1,29 +1,22 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
-import { contentText, fauxProvider, fauxToolCall, fauxAssistantMessage as say } from '@earendil-works/pi-ai'
+import { contentText, fauxToolCall, fauxAssistantMessage as say } from '@earendil-works/pi-ai'
 import { shouldWriteOnly } from '../shared/group.ts'
 import { greetingsFor } from '../src/chats/greetings.ts'
 import { planSpeakers } from '../src/chats/group.ts'
 import { ChatStore } from '../src/chats/store.ts'
-import { models } from '../src/providers/models.ts'
 import { ChatSession } from '../src/runtime/session.ts'
+import { modelFixture } from './model-fixture.ts'
 import { installFixture } from './tool-fixture.ts'
+
+const installModel = modelFixture([{ id: 'group' }])
 
 const model = 'deepseek/group'
 function setup(t: TestContext) {
   const store = new ChatStore(new DatabaseSync(':memory:'))
-  const saved = models.getProvider('deepseek')
-  const fake = fauxProvider({ provider: 'deepseek', models: [{ id: 'group' }] })
-  const key = process.env.DEEPSEEK_API_KEY
-  models.setProvider(fake.provider)
-  process.env.DEEPSEEK_API_KEY = 'fake'
-  t.after(() => {
-    if (key === undefined) delete process.env.DEEPSEEK_API_KEY
-    else process.env.DEEPSEEK_API_KEY = key
-    if (saved) models.setProvider(saved)
-    store.close()
-  })
+  const fake = installModel(t)
+  t.after(() => store.close())
   const al = store.characters.create({
     name: '小艾',
     greeting: '欢迎，{{user}}。',

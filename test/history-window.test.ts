@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
-import { contentText, fauxProvider, type Message, fauxAssistantMessage as say } from '@earendil-works/pi-ai'
+import { contentText, type Message, fauxAssistantMessage as say } from '@earendil-works/pi-ai'
 import { ChatStore } from '../src/chats/store.ts'
 import { finish } from '../src/chats/transcript.ts'
-import { models } from '../src/providers/models.ts'
 import { ChatSession } from '../src/runtime/session.ts'
+import { modelFixture } from './model-fixture.ts'
+
+const installModel = modelFixture([{ id: 'test', contextWindow: 32000 }])
 
 const ask = { type: 'ask' as const, text: 'continue' }
 const lines = (n: number) => Array.from({ length: n }, (_, i) => `line ${i}`)
@@ -68,14 +70,7 @@ test('A bounded window visits only recent ancestors and separates the deeper lor
 
 test('Preview, actual generation, retry and continuation load their own complete branch without private lines', async (t) => {
   const { store, chat, history } = setup(t)
-  const provider = models.getProvider('deepseek')
-  const mock = fauxProvider({ provider: 'deepseek', models: [{ id: 'test', contextWindow: 32000 }] })
-  models.setProvider(mock.provider)
-  process.env.DEEPSEEK_API_KEY = 'test'
-  t.after(() => {
-    if (provider) models.setProvider(provider)
-    delete process.env.DEEPSEEK_API_KEY
-  })
+  const mock = installModel(t)
   const current = store.play.append(chat, { kind: 'comment', text: 'hidden' }).cursor
   const session = new ChatSession(store, current, undefined, 'visible')
   const sent: Message[][] = []

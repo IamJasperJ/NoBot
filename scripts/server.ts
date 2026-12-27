@@ -1,23 +1,21 @@
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { getRequestListener } from '@hono/node-server'
-import { DomainError } from '../src/i18n/index.ts'
+import { createDownloader } from '../src/imports/remote.ts'
 import { loadPlugins } from '../src/plugins/directory.ts'
 import { logFailure, logListening } from '../src/runtime/log.ts'
-import { localHost } from '../src/server/access.ts'
 import { createApp } from '../src/server/app.ts'
+import { setDataDirectory } from '../src/storage/database.ts'
+import { serverOptions, usage } from './options.ts'
 
 async function start() {
-  const dev = process.argv.includes('--dev')
-  const host = process.env.NOBOT_HOST || '127.0.0.1'
-  const port = Number(process.env.NOBOT_PORT ?? 3210)
-  const password = process.env.NOBOT_PASSWORD
-  const origin = process.env.NOBOT_ORIGIN
-  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new DomainError('INVALID_SERVER_PORT')
-  if (!localHost(host) && (dev || !password || !origin)) throw new DomainError('REMOTE_ACCESS_CONFIG_REQUIRED')
-
-  const backend = createApp(undefined, { password, origin })
-  backend.plugins.issues = await loadPlugins(backend.plugins, process.env.NOBOT_PLUGIN_DIR, new Set(['tavern-bridge']))
+  const options = serverOptions(process.argv.slice(2))
+  if (!options) return console.info(usage)
+  const { host, port, dataDir, pluginDir, access, imports } = options
+  const downloader = createDownloader(imports)
+  if (dataDir) setDataDirectory(dataDir)
+  const backend = createApp(undefined, access, downloader)
+  backend.plugins.issues = await loadPlugins(backend.plugins, pluginDir, new Set(['tavern-bridge']))
   const listener = getRequestListener(backend.app.fetch, { overrideGlobalObjects: false })
   const server = createServer((req, res) => {
     res.setHeader('Referrer-Policy', 'no-referrer')
@@ -50,7 +48,7 @@ async function start() {
     const address = server.address()
     const listenPort = address && typeof address === 'object' ? address.port : port
     const hostname = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host
-    logListening(origin || `http://${hostname}:${listenPort}`)
+    logListening(access.origin || `http://${hostname}:${listenPort}`)
   } catch (error) {
     await stop()
     throw error

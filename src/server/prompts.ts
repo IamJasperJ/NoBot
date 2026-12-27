@@ -64,7 +64,7 @@ export function promptRoutes(app: Hono, services: Services) {
     const chat = cursor(c, services, body.revision)
     const context = services.panels.context(chat, body.operation, body.browser)
     const preferences = store.preferences.read()
-    const model = store.options(chat).model || preferences.model || defaultModel()
+    const model = store.options(chat).model || preferences.model || defaultModel
     const session = new ChatSession(store, chat, preferences.historyLimit, 'visible', context)
     c.header('Cache-Control', 'no-store')
     return c.json(await session.previewAsync(model, body.operation, c.req.raw.signal, body.preset))

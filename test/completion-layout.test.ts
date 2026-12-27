@@ -1,3 +1,4 @@
+import './setup.ts'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
@@ -7,6 +8,7 @@ import { ChatStore } from '../src/chats/store.ts'
 import { completionCounter } from '../src/prompt/encoding.ts'
 import { importPreset } from '../src/prompt/import.ts'
 import { TokenMeter } from '../src/prompt/token-counter.ts'
+import { readProviderKey, setProviderKey } from '../src/providers/credentials.ts'
 import { ChatSession } from '../src/runtime/session.ts'
 import { installFixture } from './tool-fixture.ts'
 
@@ -111,14 +113,13 @@ test('Named examples and ordered tool calls survive both HTTP requests without l
   await once(backend, 'listening')
   const address = backend.address()
   assert.ok(address && typeof address !== 'string')
-  process.env.COMPATIBLE_BASE_URL = `http://127.0.0.1:${address.port}/v1`
-  process.env.COMPATIBLE_API_KEY = 'local-test'
+  const saved = readProviderKey('compatible')
   t.after(() => {
     backend.close()
     backend.closeAllConnections()
-    delete process.env.COMPATIBLE_BASE_URL
-    delete process.env.COMPATIBLE_API_KEY
+    return setProviderKey('compatible', saved)
   })
+  await setProviderKey('compatible', { apiKey: 'local-test', baseUrl: `http://127.0.0.1:${address.port}/v1` })
   store.characters.update(actor.id, {
     exampleDialogue: '<START>\nLin: one\nLin: two\nMira: three\nmore\n<START>\nLin: four\nMira: five',
   })

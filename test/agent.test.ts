@@ -1,31 +1,17 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
-import {
-  contentText,
-  fauxAssistantMessage,
-  fauxProvider,
-  fauxText,
-  fauxThinking,
-  fauxToolCall,
-} from '@earendil-works/pi-ai'
+import { contentText, fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from '@earendil-works/pi-ai'
 import { ChatStore } from '../src/chats/store.ts'
-import { models } from '../src/providers/models.ts'
 import { ChatSession } from '../src/runtime/session.ts'
+import { modelFixture } from './model-fixture.ts'
 import { installFixture } from './tool-fixture.ts'
+
+const installModel = modelFixture([{ id: 'demo' }])
 
 // Mock only the model so the tests exercise real agent events, history, and tool calls.
 function setup(t: TestContext) {
-  const original = models.getProvider('deepseek')
-  const key = process.env.DEEPSEEK_API_KEY
-  const fake = fauxProvider({ provider: 'deepseek', models: [{ id: 'demo' }] })
-  process.env.DEEPSEEK_API_KEY = 'fixture'
-  models.setProvider(fake.provider)
-  t.after(() => {
-    if (original) models.setProvider(original)
-    if (key === undefined) delete process.env.DEEPSEEK_API_KEY
-    else process.env.DEEPSEEK_API_KEY = key
-  })
+  const fake = installModel(t)
   const store = new ChatStore(new DatabaseSync(':memory:'))
   t.after(() => store.close())
   const session = new ChatSession(store)

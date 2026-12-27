@@ -70,7 +70,7 @@ export async function rewriteInput(
   instruction: string,
   signal: AbortSignal,
 ) {
-  const name = store.options(chat).model || store.preferences.read().model || defaultModel()
+  const name = store.options(chat).model || store.preferences.read().model || defaultModel
   const { model, apiKey, connection } = await modelRequest(name)
   const options = { apiKey, signal, maxTokens: Math.min(1024, model.maxTokens) }
   const context = {

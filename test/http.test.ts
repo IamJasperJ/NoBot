@@ -1,28 +1,21 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
-import { fauxProvider, fauxAssistantMessage as say } from '@earendil-works/pi-ai'
+import { fauxAssistantMessage as say } from '@earendil-works/pi-ai'
 import type { ChatCursor } from '../src/chats/store.ts'
 import { ChatStore } from '../src/chats/store.ts'
-import { models } from '../src/providers/models.ts'
 import type { Progress, Update } from '../src/runtime/generations.ts'
 import { createApp } from '../src/server/app.ts'
+import { modelFixture } from './model-fixture.ts'
+
+const installModel = modelFixture([{ id: 'test' }], 'test-key-api')
 
 function setup(t: TestContext, password?: string) {
   const store = new ChatStore(new DatabaseSync(':memory:'))
   const service = createApp(store, { password })
-  const original = models.getProvider('deepseek')
-  const fake = fauxProvider({ provider: 'deepseek', models: [{ id: 'test' }] })
-  models.setProvider(fake.provider)
-  const old = process.env.DEEPSEEK_API_KEY
-  process.env.DEEPSEEK_API_KEY = 'test-key-api'
+  const fake = installModel(t)
   store.preferences.update({ model: 'deepseek/test' })
-  t.after(async () => {
-    await service.close()
-    if (original) models.setProvider(original)
-    if (old !== undefined) process.env.DEEPSEEK_API_KEY = old
-    else delete process.env.DEEPSEEK_API_KEY
-  })
+  t.after(() => service.close())
   async function request(path: string, method = 'GET', body?: unknown, headers?: Record<string, string>) {
     return service.app.request(`http://localhost/api${path}`, {
       method,
@@ -271,7 +264,7 @@ test('Prompt presets support imports, selection, revision checks, offline previe
   const cursor = store.start(world.id, { actors: [a.id], player: null, muted: [] })
   const path = `${base}/chats/${cursor.id}`
   const op = { revision: cursor.revision, operation: { type: 'ask', text: '等雨停' } }
-  delete process.env.DEEPSEEK_API_KEY
+  assert.equal((await request('/providers/deepseek/key', 'DELETE')).status, 200)
   const preview = await post(`${path}/prompt-preview`, op)
   const raw = JSON.stringify(preview)
   assert.match(raw, /A calm scene for 清泉 in 雨港/)
@@ -280,7 +273,7 @@ test('Prompt presets support imports, selection, revision checks, offline previe
   assert.equal(fake.state.callCount, 0)
   assert.equal(store.timeline.page(cursor).length, 0)
   assert.equal((await request(`${path}/prompt-preview`, 'POST', { ...op, revision: 999 })).status, 409)
-  process.env.DEEPSEEK_API_KEY = 'test-key-api'
+  assert.equal((await request('/providers/deepseek/key', 'PUT', { apiKey: 'test-key-api' })).status, 200)
   fake.setResponses([say('雨停了。')])
   const job = (await post(`${path}/runs`, op)) as Progress
   await service.jobs.find(cursor, job.id)!.finished

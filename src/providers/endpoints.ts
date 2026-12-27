@@ -3,7 +3,8 @@ import { existsSync } from 'node:fs'
 import { z } from 'zod'
 import { type Endpoint, endpointBase } from '../../shared/endpoints.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
-import { authDatabasePath, openDatabase, write } from './credentials.ts'
+import { databasePath } from '../storage/database.ts'
+import { openDatabase, write } from './credentials.ts'
 
 const key = z
   .string()
@@ -85,7 +86,7 @@ function metadata(row: Record<string, unknown>): Endpoint {
   } as Endpoint
 }
 export function listEndpoints(): Endpoint[] {
-  if (!existsSync(authDatabasePath)) return []
+  if (!existsSync(databasePath('auth'))) return []
   return openDatabase().prepare(`SELECT ${columns} ORDER BY e.name`).all().map(metadata)
 }
 export function endpoint(id: string) {
@@ -174,7 +175,7 @@ export function protectedValues(values: Iterable<string>) {
 }
 
 export function redactEndpointKeys(message: string) {
-  if (!existsSync(authDatabasePath)) return message
+  if (!existsSync(databasePath('auth'))) return message
   const rows = openDatabase()
     .prepare(`SELECT api_key AS secret FROM endpoints WHERE api_key<>''
     UNION SELECT value FROM endpoint_options,json_each(headers)`)

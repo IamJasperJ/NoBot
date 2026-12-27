@@ -65,7 +65,7 @@ function setup(t: TestContext, replies: Reply[]) {
     calls,
     controller,
     routes,
-    download: createRemoteFetch(controller.signal, importPolicy({ NOBOT_IMPORT_DOMAINS: 'cards.example,cdn.example' })),
+    download: createRemoteFetch(controller.signal, importPolicy({ domains: 'cards.example,cdn.example' })),
   }
 }
 
@@ -132,8 +132,8 @@ test('An opted-in local tunnel accepts only exact trusted HTTPS names and prefer
     adapter: [{ family: 'IPv4', internal: false, address: '198.18.0.1', cidr: '198.18.0.1/30' }],
   }))
   const policy = importPolicy({
-    NOBOT_IMPORT_DOMAINS: 'cards.example, *.cards.example',
-    NOBOT_IMPORT_FAKE_IP_CIDR: '198.18.0.0/15',
+    domains: 'cards.example, *.cards.example',
+    fakeIpCidr: '198.18.0.0/15',
   })
   const get = createRemoteFetch(controller.signal, policy)
   await get(url)
@@ -235,7 +235,7 @@ test('A configured virtual DNS range is bounded independently from the interface
     adapter: [{ family: 'IPv4', internal: false, address: '198.18.0.1', cidr: '198.18.0.1/30' }],
     another: [{ family: 'IPv4', internal: false, address: '198.19.2.5' }],
   }))
-  const policy = importPolicy({ NOBOT_IMPORT_DOMAINS: 'cards.example', NOBOT_IMPORT_FAKE_IP_CIDR: '198.19.2.0/24' })
+  const policy = importPolicy({ domains: 'cards.example', fakeIpCidr: '198.19.2.0/24' })
   const answers = ['198.18.1.1', '198.19.2.5', '198.19.2.6', '198.19.3.7', '127.0.0.1'].map((address) => ({
     address,
     family: 4,
@@ -257,7 +257,7 @@ test('Import policy validates configuration and captures it once per downloader'
     '2001:2::/48',
     'bad',
   ]) {
-    assert.throws(() => createDownloader({ NOBOT_IMPORT_FAKE_IP_CIDR: cidr }), invalid)
+    assert.throws(() => createDownloader({ fakeIpCidr: cidr }), invalid)
   }
   for (const domain of [
     '*.com',
@@ -267,14 +267,14 @@ test('Import policy validates configuration and captures it once per downloader'
     'https://cards.example',
     'cards.example,,cdn.example',
   ]) {
-    assert.throws(() => createDownloader({ NOBOT_IMPORT_DOMAINS: domain }), invalid)
+    assert.throws(() => createDownloader({ domains: domain }), invalid)
   }
-  assert.deepEqual(importPolicy({ NOBOT_IMPORT_DOMAINS: '' }).direct, [])
+  assert.deepEqual(importPolicy({ domains: '' }).direct, [])
   assert.ok(importPolicy({}).direct.includes('raw.githubusercontent.com'))
   const { controller, calls } = setup(t, [{}])
-  const settings = { NOBOT_IMPORT_DOMAINS: ' Cards.Example, *.Media.Example ' }
+  const settings = { domains: ' Cards.Example, *.Media.Example ' }
   const importer = createDownloader(settings)
-  settings.NOBOT_IMPORT_DOMAINS = 'invalid.example'
+  settings.domains = 'invalid.example'
   const { signal } = controller
   assert.equal((await importer.character(url.href, signal)).bytes.toString(), 'ok')
   await assert.rejects(importer.book(url.href, signal), { code: 'IMPORT_KIND_MISMATCH' })

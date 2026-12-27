@@ -125,10 +125,19 @@ export const errors = {
   INVALID_HOOK_RESULT: ['扩展返回的内容无效。', 'The hook returned an invalid result.'],
   HOOK_FAILED: ['扩展处理失败，本轮未保存。', 'The hook failed. The turn was not saved.'],
   INVALID_HOOK_NAME: ['扩展名称无效或已被使用。', 'The hook name is invalid or already registered.'],
-  INVALID_SERVER_PORT: ['NOBOT_PORT 无效。', 'NOBOT_PORT must be an integer between 0 and 65535.'],
+  INVALID_SERVER_OPTIONS: ['启动参数无效，请查看 --help。', 'Invalid startup arguments. Run with --help for usage.'],
+  INVALID_SERVER_PORT: ['--port 必须是 0 到 65535 的整数。', '--port must be an integer between 0 and 65535.'],
+  INVALID_SERVER_ORIGIN: [
+    '--origin 必须是有效的 HTTP(S) 来源。',
+    '--origin must be an HTTP(S) origin without a path or credentials.',
+  ],
+  INVALID_PASSWORD_FILE: [
+    '--password-file 必须指向可读的单行密码文件。',
+    '--password-file must contain one nonempty line of up to 1024 characters.',
+  ],
   REMOTE_ACCESS_CONFIG_REQUIRED: [
-    '远程访问请使用 npm start 并配置 NOBOT_ORIGIN 和 NOBOT_PASSWORD。',
-    'For remote access, use npm start and set NOBOT_ORIGIN and NOBOT_PASSWORD.',
+    '远程访问请使用 npm start 并配置 --origin 和 --password-file。',
+    'For remote access, use npm start and set --origin and --password-file.',
   ],
   ALL_SPEAKERS_MUTED: [
     '所有角色都已静音，请指定发言人或解除静音。',
@@ -370,8 +379,8 @@ export const errors = {
   QUICK_REPLY_NOT_FOUND: ['找不到快捷回复。', 'Quick reply not found.'],
   QUICK_REPLY_TOO_LONG: ['快捷回复展开后过长。', 'Quick reply is too long after expanding variables.'],
   REMOTE_PASSWORD_REQUIRED: [
-    '开放远程访问时必须设置 NOBOT_PASSWORD。',
-    'Set NOBOT_PASSWORD before enabling remote access.',
+    '开放远程访问时必须设置 --password-file。',
+    'Set --password-file before enabling remote access.',
   ],
   REPLY_NOT_FOUND: ['找不到要重新生成的回复。', 'Reply to regenerate not found.'],
   REQUEST_CANCELLED: ['请求已取消或超时。', 'Request cancelled or timed out.'],

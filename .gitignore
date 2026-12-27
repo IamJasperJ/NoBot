@@ -3,5 +3,4 @@ node_modules/
 /plugins/
 .env
 .env.*
-!.env.example
 .DS_Store

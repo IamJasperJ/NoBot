@@ -2,13 +2,7 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { setImmediate as tick } from 'node:timers/promises'
-import {
-  fauxAssistantMessage,
-  fauxProvider,
-  fauxToolCall,
-  type Message,
-  type SystemMessage,
-} from '@earendil-works/pi-ai'
+import { fauxAssistantMessage, fauxToolCall, type Message, type SystemMessage } from '@earendil-works/pi-ai'
 import { localReply } from '../src/chats/message.ts'
 import { ChatStore } from '../src/chats/store.ts'
 import type { HookEvents } from '../src/hooks/bus.ts'
@@ -21,10 +15,13 @@ import type { PromptReport } from '../src/prompt/compile.ts'
 import { planGeneration } from '../src/prompt/generation.ts'
 import { prepareLayout } from '../src/prompt/layout.ts'
 import { TokenCounters, TokenMeter } from '../src/prompt/token-counter.ts'
-import { models, resolveModel } from '../src/providers/models.ts'
+import { resolveModel } from '../src/providers/models.ts'
 import { ChatSession } from '../src/runtime/session.ts'
 import { defaultPreferences } from '../src/storage/preferences.ts'
+import { modelFixture } from './model-fixture.ts'
 import { installFixture } from './tool-fixture.ts'
+
+const installModel = modelFixture([{ id: 'counter' }], 'test-token-key')
 
 const model = resolveModel('compatible/vendor/model')
 const system: SystemMessage = { role: 'system', content: '', timestamp: 0 }
@@ -189,18 +186,9 @@ test('Card and shared lore budgets use the same meter, with linear work across r
 
 test('The host counter drives both preview and generation without leaking private text or stale costs', async (t) => {
   const store = new ChatStore(new DatabaseSync(':memory:'))
-  const old = models.getProvider('deepseek')
-  const apiKey = process.env.DEEPSEEK_API_KEY
-  const mock = fauxProvider({ provider: 'deepseek', models: [{ id: 'counter' }] })
+  const mock = installModel(t)
   const route = 'deepseek/counter'
-  models.setProvider(mock.provider)
-  process.env.DEEPSEEK_API_KEY = 'test-token-key'
-  t.after(() => {
-    if (old) models.setProvider(old)
-    if (apiKey === undefined) delete process.env.DEEPSEEK_API_KEY
-    else process.env.DEEPSEEK_API_KEY = apiKey
-    store.close()
-  })
+  t.after(() => store.close())
   const actor = store.characters.create({ name: 'Ada' })
   const hidden = store.characters.create({ name: 'Bee', description: 'private-bio' })
   const world = store.worlds.create('Town')

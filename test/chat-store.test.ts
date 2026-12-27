@@ -4,11 +4,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
-import { contentText, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai'
+import { contentText, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai'
 import { ChatStore } from '../src/chats/store.ts'
-import { models } from '../src/providers/models.ts'
 import { ChatSession } from '../src/runtime/session.ts'
+import { modelFixture } from './model-fixture.ts'
 import { installFixture } from './tool-fixture.ts'
+
+const installModel = modelFixture([{ id: 'test' }])
 
 const model = 'deepseek/test'
 
@@ -54,11 +56,7 @@ test('History and transcript each traverse the selected branch once', (t) => {
 function setup(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), 'nobot-chat-'))
   const path = join(directory, 'nobot.sqlite')
-  const original = models.getProvider('deepseek')
-  const oldKey = process.env.DEEPSEEK_API_KEY
-  const fake = fauxProvider({ provider: 'deepseek', models: [{ id: 'test' }] })
-  models.setProvider(fake.provider)
-  process.env.DEEPSEEK_API_KEY = 'fixture'
+  const fake = installModel(t)
   const stores = new Set<ChatStore>()
   function connect() {
     const db = new DatabaseSync(path)
@@ -68,9 +66,6 @@ function setup(t: TestContext) {
   }
   t.after(() => {
     for (const store of stores) store.close()
-    if (original) models.setProvider(original)
-    if (oldKey === undefined) delete process.env.DEEPSEEK_API_KEY
-    else process.env.DEEPSEEK_API_KEY = oldKey
     rmSync(directory, { recursive: true, force: true })
   })
   return { fake, connect, ...connect() }

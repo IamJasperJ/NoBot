@@ -1,25 +1,18 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
-import { fauxProvider, fauxAssistantMessage as say } from '@earendil-works/pi-ai'
+import { fauxAssistantMessage as say } from '@earendil-works/pi-ai'
 import { ChatStore } from '../src/chats/store.ts'
-import { models } from '../src/providers/models.ts'
 import { ChatSession } from '../src/runtime/session.ts'
+import { modelFixture } from './model-fixture.ts'
+
+const installModel = modelFixture([{ id: 'timing' }])
 
 const model = 'deepseek/timing'
 function setup(t: TestContext) {
   const store = new ChatStore(new DatabaseSync(':memory:'))
-  const old = models.getProvider('deepseek')
-  const key = process.env.DEEPSEEK_API_KEY
-  const mock = fauxProvider({ provider: 'deepseek', models: [{ id: 'timing' }] })
-  models.setProvider(mock.provider)
-  process.env.DEEPSEEK_API_KEY = 'fixture'
-  t.after(() => {
-    if (key === undefined) delete process.env.DEEPSEEK_API_KEY
-    else process.env.DEEPSEEK_API_KEY = key
-    if (old) models.setProvider(old)
-    store.close()
-  })
+  const mock = installModel(t)
+  t.after(() => store.close())
   const actor = store.characters.create({ name: '甲' })
   return { store, mock, roster: { actors: [actor.id], muted: [] } }
 }

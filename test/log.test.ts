@@ -93,8 +93,7 @@ test('HTTP errors use the selected language while server logs use English and om
 })
 
 test('Invalid server configuration produces one actionable error on stderr and a nonzero exit code', () => {
-  const result = spawnSync(process.execPath, ['scripts/server.ts'], {
-    env: { ...process.env, NOBOT_PORT: 'invalid' },
+  const result = spawnSync(process.execPath, ['scripts/server.ts', '--port', 'invalid'], {
     encoding: 'utf8',
     timeout: 10000,
   })
@@ -103,5 +102,5 @@ test('Invalid server configuration produces one actionable error on stderr and a
   const entry = JSON.parse(result.stderr)
   assert.equal(entry.event, 'server.start_failed')
   assert.equal(entry.code, 'INVALID_SERVER_PORT')
-  assert.match(entry.reason, /NOBOT_PORT.*65535/)
+  assert.match(entry.reason, /--port.*65535/)
 })

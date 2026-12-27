@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
-import { contentText, fauxProvider, fauxAssistantMessage as say } from '@earendil-works/pi-ai'
+import { contentText, fauxAssistantMessage as say } from '@earendil-works/pi-ai'
 import type { RegexRule, RuleSet } from '../shared/regex.ts'
 import { ChatStore } from '../src/chats/store.ts'
-import { models } from '../src/providers/models.ts'
 import { applyRules } from '../src/regex/apply.ts'
 import { ChatSession } from '../src/runtime/session.ts'
 import { createApp } from '../src/server/app.ts'
+import { modelFixture } from './model-fixture.ts'
+
+const installModel = modelFixture([{ id: 'regex' }])
 
 const rule: RegexRule = {
   name: '去掉编号',
@@ -81,17 +83,8 @@ test('Rules are isolated by chat, applied in order, versioned through deletion, 
 
 test('The model and preview share context substitutions while storage, copy and export retain the original text', async (t) => {
   const { store, chat } = setup(t)
-  const prior = models.getProvider('deepseek')
-  const previous = process.env.DEEPSEEK_API_KEY
-  const fake = fauxProvider({ provider: 'deepseek', models: [{ id: 'regex' }] })
+  const fake = installModel(t)
   const model = 'deepseek/regex'
-  models.setProvider(fake.provider)
-  process.env.DEEPSEEK_API_KEY = 'fake'
-  t.after(() => {
-    if (prior) models.setProvider(prior)
-    if (previous === undefined) delete process.env.DEEPSEEK_API_KEY
-    else process.env.DEEPSEEK_API_KEY = previous
-  })
   store.regex.change(chat, 0, undefined, { ...rule, role: 'assistant' })
   store.regex.change(chat, 1, undefined, { ...rule, scope: 'context', role: 'user', replacement: '玩家$1' })
   store.regex.change(chat, 2, undefined, { ...rule, scope: 'context', role: 'assistant', replacement: '角色$1' })

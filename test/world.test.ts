@@ -1,29 +1,22 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
-import { contentText, fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai'
+import { contentText, fauxAssistantMessage } from '@earendil-works/pi-ai'
 import { ChatStore } from '../src/chats/store.ts'
-import { models } from '../src/providers/models.ts'
 import { ChatSession } from '../src/runtime/session.ts'
 import { DEFAULT_WORLD_ID, worldRules } from '../src/worlds/world.ts'
+import { modelFixture } from './model-fixture.ts'
+
+const installModel = modelFixture([{ id: 'demo' }])
 
 function setup(t: TestContext) {
   const db = new DatabaseSync(':memory:')
   const store = new ChatStore(db)
   const city = store.worlds.create('现代都市')
   const fantasy = store.worlds.create('魔法大陆')
-  const original = models.getProvider('deepseek')
-  const key = process.env.DEEPSEEK_API_KEY
-  const fake = fauxProvider({ provider: 'deepseek', models: [{ id: 'demo' }] })
+  const fake = installModel(t)
   fake.setResponses(['甲', '乙', '丙', '丁'].map((text) => fauxAssistantMessage(text)))
-  models.setProvider(fake.provider)
-  process.env.DEEPSEEK_API_KEY = 'fixture'
-  t.after(() => {
-    if (original) models.setProvider(original)
-    if (key === undefined) delete process.env.DEEPSEEK_API_KEY
-    else process.env.DEEPSEEK_API_KEY = key
-    store.close()
-  })
+  t.after(() => store.close())
   return { db, store, city, fantasy, fake, session: new ChatSession(store) }
 }
 

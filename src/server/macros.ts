@@ -32,7 +32,7 @@ export function macroRoutes(app: Hono, services: Services) {
     const settings = store.options(chat)
     const prefs = store.preferences.read()
     const { preset } = store.prompts.get(settings.promptPreset ?? store.prompts.worldPreset(chat.worldId))
-    const model = settings.model ?? prefs.model ?? defaultModel()
+    const model = settings.model ?? prefs.model ?? defaultModel
     const now = Date.now()
     const speakers = { user, assistant }
     let limits: ReturnType<typeof budgetFields> | undefined

@@ -1,10 +1,10 @@
 import { DomainError } from '../i18n/index.ts'
-import { importPolicy } from './policy.ts'
+import { type ImportOptions, importPolicy } from './policy.ts'
 import { type Download, downloadSource, resolveSource } from './providers.ts'
 import { createRemoteFetch } from './transport.ts'
 
-export function createDownloader(env: NodeJS.ProcessEnv = process.env) {
-  const policy = importPolicy(env)
+export function createDownloader(options: ImportOptions = {}) {
+  const policy = importPolicy(options)
 
   // A single deadline covers metadata, media and redirects. No database transaction waits for the network.
   async function download<T extends Download['kind']>(kind: T, value: string, parent: AbortSignal) {

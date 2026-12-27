@@ -1,18 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { CredentialStore, OAuthCredential } from '@earendil-works/pi-ai'
 import { DomainError } from '../i18n/index.ts'
-import { dataDirectory, isBusy, openLocalDatabase } from '../storage/database.ts'
+import { databasePath, isBusy, openLocalDatabase } from '../storage/database.ts'
 
-export const authDatabasePath = join(dataDirectory, 'auth.sqlite')
 let database: DatabaseSync | undefined
 
 export function openDatabase() {
   if (database) return database
-  const db = openLocalDatabase(authDatabasePath)
+  const db = openLocalDatabase('auth')
   db.exec(`
     CREATE TABLE IF NOT EXISTS installation (id INTEGER PRIMARY KEY, device TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS provider_keys(provider TEXT PRIMARY KEY, api_key TEXT NOT NULL, base_url TEXT) STRICT;
@@ -60,7 +58,7 @@ function isOAuthCredential(value: unknown): value is OAuthCredential {
 }
 
 function readCredential(provider: string): OAuthCredential | undefined {
-  if (!existsSync(authDatabasePath)) return
+  if (!existsSync(databasePath('auth'))) return
   const row = openDatabase().prepare('SELECT credential FROM oauth WHERE provider = ?').get(provider)
   if (!row) return
   try {
@@ -119,7 +117,7 @@ export const credentials: CredentialStore = {
   },
   async list(options) {
     options?.signal?.throwIfAborted()
-    if (!existsSync(authDatabasePath)) return []
+    if (!existsSync(databasePath('auth'))) return []
     const rows = openDatabase().prepare('SELECT provider FROM oauth').all()
     return rows.map((row) => ({ providerId: String(row.provider), type: 'oauth' as const }))
   },
@@ -141,7 +139,7 @@ export const credentials: CredentialStore = {
 }
 // Keep keys on the server and bind each key to its original endpoint to prevent accidental disclosure.
 export function readProviderKey(id: string) {
-  if (!existsSync(authDatabasePath)) return
+  if (!existsSync(databasePath('auth'))) return
   const row = openDatabase().prepare('SELECT * FROM provider_keys WHERE provider=?').get(id)
   if (!row) return
   return { apiKey: String(row.api_key), baseUrl: row.base_url ? String(row.base_url) : undefined }

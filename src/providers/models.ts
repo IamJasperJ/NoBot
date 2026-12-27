@@ -17,18 +17,21 @@ const compatible = createProvider<'openai-completions'>({
   id: 'compatible',
   name: 'OpenAI Compatible',
   models: [],
-  auth: { apiKey: envApiKeyAuth('API key', ['COMPATIBLE_API_KEY']) },
+  // Pi resolves even explicit request keys through this handler. No environment names are allowed.
+  auth: { apiKey: envApiKeyAuth('API key', []) },
   api: openAICompletionsApi(),
 })
 
 const providers = [
-  { provider: openaiProvider(), prefix: 'OPENAI' },
-  { provider: openaiCodexProvider(), prefix: null },
-  { provider: anthropicProvider(), prefix: 'ANTHROPIC' },
-  { provider: googleProvider(), prefix: 'GEMINI' },
-  { provider: deepseekProvider(), prefix: 'DEEPSEEK' },
-  { provider: compatible, prefix: 'COMPATIBLE' },
+  openaiProvider(),
+  openaiCodexProvider(),
+  anthropicProvider(),
+  googleProvider(),
+  deepseekProvider(),
+  compatible,
 ]
+
+export const defaultModel = 'openai/gpt-5.4-mini'
 
 export const models = createModels({
   credentials,
@@ -36,7 +39,7 @@ export const models = createModels({
   // Pass the API key explicitly so a concurrent OAuth logout cannot switch billing to an environment key.
   authContext: { env: async () => undefined, fileExists: async () => false },
 })
-for (const { provider } of providers) {
+for (const provider of providers) {
   models.setProvider(provider)
 }
 
@@ -44,44 +47,34 @@ export function supportsLogin(id: string) {
   return id === 'openai' || id === 'openai-codex'
 }
 
-export async function providerConfig(id: string) {
-  const entry = providers.find(({ provider }) => provider.id === id)
-  if (!entry) throw new DomainError('UNKNOWN_PROVIDER', { name: id })
+function supportsKey(id: string) {
+  return id !== 'openai-codex' && providers.some((provider) => provider.id === id)
+}
 
-  // Check local credentials here. Pi reads and refreshes tokens when sending the request.
+export async function providerConfig(id: string) {
+  if (!models.getProvider(id)) throw new DomainError('UNKNOWN_PROVIDER', { name: id })
+
+  // OAuth always uses the official endpoint. Local keys stay bound to their saved endpoint.
   const oauth = supportsLogin(id) && (await models.checkAuth(id))?.type === 'oauth'
-  const keyName = entry.prefix ? `${entry.prefix}_API_KEY` : undefined
-  const local = entry.prefix && !oauth ? readProviderKey(id) : undefined
-  const apiKey = local?.apiKey ?? (keyName && !oauth ? process.env[keyName]?.trim() : undefined)
-  const baseUrl = local
-    ? local.baseUrl
-    : entry.prefix && apiKey
-      ? process.env[`${entry.prefix}_BASE_URL`]?.trim()
-      : undefined
-  const source = oauth ? 'oauth' : local ? 'local' : apiKey ? 'environment' : 'none'
-  let status = oauth ? '已保存 OAuth，使用官方端点' : apiKey ? '已设置 API Key' : '未登录'
-  if (!oauth && !apiKey) {
-    if (keyName) status += `，可设置 ${keyName}`
-    if (supportsLogin(id)) status += '，可通过 OAuth 登录'
-  }
-  return { oauth, apiKey, baseUrl, status, source }
+  const local = !oauth && supportsKey(id) ? readProviderKey(id) : undefined
+  const source: 'oauth' | 'local' | 'none' = oauth ? 'oauth' : local ? 'local' : 'none'
+  return { oauth, apiKey: local?.apiKey, baseUrl: local?.baseUrl, source }
 }
 
 // Expose the model catalog and login status without returning credentials.
 export async function listProviders() {
   return Promise.all(
     models.getProviders().map(async ({ id, name }) => {
-      const { status, oauth, apiKey, source, baseUrl } = await providerConfig(id)
+      const { oauth, apiKey, source, baseUrl } = await providerConfig(id)
       return {
         id,
         name,
-        status,
         oauth,
         source,
         configured: oauth || Boolean(apiKey && (id !== 'compatible' || baseUrl)),
         supportsLogin: supportsLogin(id),
-        supportsKey: id !== 'openai-codex',
-        endpoint: source === 'local' ? baseUrl : undefined,
+        supportsKey: supportsKey(id),
+        endpoint: baseUrl,
         models: listModels(id),
       }
     }),
@@ -134,16 +127,14 @@ export function resolveModel(name: string): ResolvedModel {
 }
 
 export function redactKeys(message: string) {
-  for (const { prefix, provider } of providers) {
-    const saved = prefix && readProviderKey(provider.id)?.apiKey
+  for (const { id } of providers) {
+    const saved = readProviderKey(id)?.apiKey
     if (saved) message = message.replaceAll(saved, '***')
-    const apiKey = prefix && process.env[`${prefix}_API_KEY`]?.trim()
-    if (apiKey) message = message.replaceAll(apiKey, '***')
   }
   return redactEndpointKeys(message)
 }
 export async function saveKey(provider: string, key?: { apiKey: string; baseUrl?: string }) {
-  if (!providers.find((p) => p.provider.id === provider)?.prefix) throw new DomainError('API_KEY_UNSUPPORTED')
+  if (!supportsKey(provider)) throw new DomainError('API_KEY_UNSUPPORTED')
   if (!key) return setProviderKey(provider)
   const apiKey = key.apiKey.trim()
   if (!apiKey || /\s/.test(apiKey)) throw new DomainError('INVALID_API_KEY')
@@ -155,10 +146,6 @@ export async function saveKey(provider: string, key?: { apiKey: string; baseUrl?
       throw new DomainError('INVALID_API_ENDPOINT')
   }
   return setProviderKey(provider, { apiKey, baseUrl })
-}
-
-export function defaultModel() {
-  return process.env.NOBOT_MODEL?.trim() || 'openai/gpt-5.4-mini'
 }
 
 export async function modelRequest(name: string) {

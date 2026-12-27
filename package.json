@@ -6,8 +6,8 @@
     "node": ">=24"
   },
   "scripts": {
-    "dev": "node --env-file-if-exists=.env --watch scripts/server.ts --dev",
-    "start": "node --env-file-if-exists=.env scripts/server.ts",
+    "dev": "node --watch scripts/server.ts --dev",
+    "start": "node scripts/server.ts",
     "test": "node --import ./test/setup.ts --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
     "check": "biome check src shared scripts test package.json tsconfig.json biome.json",

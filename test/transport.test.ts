@@ -97,9 +97,9 @@ test('Pi device login clears codes on completion or cancellation and preserves A
   assert.ok(!JSON.stringify(providers).match(/opaque-|local-key/))
   assert.equal((await providerConfig('compatible')).apiKey, 'local-key')
   assert.equal((await providerConfig('compatible')).baseUrl, 'http://127.0.0.1:3000/v1')
-  const { authDatabasePath } = await import('../src/providers/credentials.ts')
+  const { databasePath } = await import('../src/storage/database.ts')
   // Simulate a token refresh in another process. The lock can only be released on the next event loop tick.
-  const peer = new DatabaseSync(authDatabasePath)
+  const peer = new DatabaseSync(databasePath('auth'))
   peer.exec('BEGIN IMMEDIATE')
   const release = tick().then(() => {
     peer.exec('ROLLBACK')

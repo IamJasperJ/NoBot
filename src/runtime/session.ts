@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { setImmediate as yieldToServer } from 'node:timers/promises'
 import type { AgentEvent } from '@earendil-works/pi-agent-core'
 import { type AssistantMessage, contentText, type Message, type UserMessage } from '@earendil-works/pi-ai'
-import type { Operation } from '../../shared/generation.ts'
+import type { GenerationContext, Operation } from '../../shared/generation.ts'
 import type { PlayerMessage } from '../chats/images.ts'
-import type { Reply } from '../chats/message.ts'
+import { localReply, type Reply } from '../chats/message.ts'
 import { type ParticipantChange, withSpeaker } from '../chats/participant.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
 import { finish, historyPageSize, type Transcript } from '../chats/transcript.ts'
@@ -17,7 +17,8 @@ import { compilePrompt, type PromptReport } from '../prompt/compile.ts'
 import { prepareRound } from '../prompt/context.ts'
 import { selectHistory } from '../prompt/customize.ts'
 import { planGeneration } from '../prompt/generation.ts'
-import { retainHistory } from '../prompt/history.ts'
+import { isDialogue, retainHistory } from '../prompt/history.ts'
+import { generationType, type Preset } from '../prompt/preset.ts'
 import { macroHistory } from '../prompt/world-info.ts'
 import { resolveModel } from '../providers/models.ts'
 import { promptPolicy } from '../providers/prompt.ts'
@@ -100,6 +101,7 @@ export class ChatSession {
   private readonly promptListeners = new Set<(report: PromptReport) => void>()
   private readonly speakerListeners = new Set<(event: TurnSpeaker) => void>()
 
+  private readonly browser?: GenerationContext
   private readonly historyMode: 'full' | 'visible'
   // The server restores visible dialogue while Pi handles tools for the current turn.
   // SDK callers can restore the full execution history.
@@ -108,8 +110,10 @@ export class ChatSession {
     cursor?: ChatCursor,
     historyLimit = store.preferences.read().historyLimit,
     historyMode: 'full' | 'visible' = 'full',
+    browser?: GenerationContext,
   ) {
     this.historyMode = historyMode
+    this.browser = browser
     this.store = store
     this.historyLimit = historyLimit
     // HTTP requests wait for a model budget. Idle SDK sessions expose a small, tool-complete page.
@@ -347,7 +351,13 @@ export class ChatSession {
     return this.generate(model, { type: 'auto', count: 1 })
   }
 
-  private prepare(request: Operation, model: string, preview = false, flow: HookFlow = this.store.hooks.snapshot()) {
+  private prepare(
+    request: Operation,
+    model: string,
+    preview = false,
+    flow: HookFlow = this.store.hooks.snapshot(),
+    draftPreset?: Preset,
+  ) {
     const scope = { worldId: this.worldId, chatId: this.chat?.id ?? null }
     const now = Date.now()
     const unresolved = new Set<string>()
@@ -372,11 +382,19 @@ export class ChatSession {
     const selected = resolveModel(model)
     const system = this.agent.state.messages[0]
     if (system?.role !== 'system') throw new DomainError('SYSTEM_PROMPT_MISSING')
-    const { round, check } = prepareRound(this.store, this.worldId, chat, plan.speakers, input.type === 'ask', members)
+    const { round, check } = prepareRound(
+      this.store,
+      this.worldId,
+      chat,
+      plan.speakers,
+      input.type === 'ask',
+      members,
+      draftPreset,
+    )
     const variableTurn = chat && !isDraft(input) ? this.store.variables.begin(chat) : undefined
     const counter = this.store.hooks.counters.resolve(selected)
     const policy = promptPolicy(selected, round.shared, round.selected.preset)
-    const { store, historyLimit, historyMode } = this
+    const { store, historyLimit, historyMode, browser } = this
     const initial = [system]
     let loaded: Transcript | undefined
     let window = 0
@@ -400,6 +418,7 @@ export class ChatSession {
         counter,
         round.selected.preset.samplingMode ?? (round.shared ? 'extended' : 'standard'),
         policy.structured,
+        round.selected.preset.completion,
       )
       const meter = generation.createMeter()
       const { available } = generation.budget
@@ -414,13 +433,32 @@ export class ChatSession {
         })
         previous = [previous[0]!, ...loaded.messages, ...staged]
       }
-      const variables = variableTurn?.speaker(context.characterId)
+      const variables = variableTurn?.speaker(context.characterId, round.selected.preset.temporaryVariables)
       const extensions = speakerTools(flow, context, system, variables?.tool)
+      // Multiple completions are siblings. A tool result, multi-speaker turn or a linear world cannot fork.
+      if (
+        (generation.completion.n ?? 1) > 1 &&
+        (round.shared ||
+          round.actors.length > 1 ||
+          isDraft(input) ||
+          input.type === 'continue' ||
+          extensions ||
+          system.toolsAdded?.length)
+      ) {
+        generation.unsupported.push('n')
+        delete generation.completion.n
+      }
       const hooks = { flow, context, preview }
       const visible = flow.has('history') ? selectHistory(hooks, previous) : previous
       let text: string | undefined
       let originalQuestion: string | undefined
       const renderer = store.macros(chat, {
+        browser,
+        trigger: generationType(context.operation, input.type === 'retry' ? input.mode : undefined),
+        swipeMessageId: input.type === 'retry' ? input.id : undefined,
+        pendingInput: index === 0 && input.type === 'ask',
+        useWindowRange: flow.has('history'),
+        stagedCount: staged.filter(isDialogue).length,
         speaker: context.participantId ?? undefined,
         speakers: plan.speakers[index],
         variables,
@@ -436,7 +474,11 @@ export class ChatSession {
         if (!text.trim() && !input.images?.length) throw new DomainError('EMPTY_MESSAGE')
         if (text !== input.text) originalQuestion = input.text
       }
+      if (index === 0 && browser?.dialogue?.previous && visible.at(-1) !== previous.at(-1))
+        throw new DomainError('PLUGIN_DATA_INVALID')
       const prompt = compilePrompt(round, index, {
+        state: renderer.state,
+        dialogue: index === 0 && input.type === 'ask' ? browser?.dialogue : undefined,
         policy,
         now,
         meter,
@@ -477,9 +519,9 @@ export class ChatSession {
 
   // Preview only the next request because later speakers depend on replies that do not exist yet.
   // This path neither reads credentials nor calls the model.
-  private previewPlan(model: string, op: Operation) {
+  private previewPlan(model: string, op: Operation, draftPreset?: Preset) {
     if (this.busy) throw new DomainError('SESSION_BUSY')
-    const { plan, initial, compile, check, modelLabel } = this.prepare(op, model, true)
+    const { plan, initial, compile, check, modelLabel } = this.prepare(op, model, true, undefined, draftPreset)
     return {
       pages: compile(0, initial),
       check,
@@ -497,9 +539,9 @@ export class ChatSession {
     return read(finish(pages).prompt)
   }
 
-  async previewAsync(model: string, op: Operation, signal = AbortSignal.timeout(60000)) {
+  async previewAsync(model: string, op: Operation, signal = AbortSignal.timeout(60000), draftPreset?: Preset) {
     signal.throwIfAborted()
-    const { pages, check, read } = this.previewPlan(model, op)
+    const { pages, check, read } = this.previewPlan(model, op, draftPreset)
     const { prompt } = await loadPages(pages, signal, check)
     if (prompt.prepare) {
       await prompt.prepare(signal)
@@ -520,7 +562,7 @@ export class ChatSession {
     run: Generation,
     turn: ReturnType<ChatSession['prepare']>,
     index: number,
-    oauth: boolean,
+    auth: Awaited<ReturnType<typeof configureAgent>>,
     signal: AbortSignal,
   ) {
     const { input, plan, compile, speakerContext, check, flow } = turn
@@ -568,7 +610,7 @@ export class ChatSession {
       const continuing = plan.parent !== undefined && previous.at(-1)?.role === 'user'
       // Pi may stream prose before a tool call. Only the final answer belongs in the visible transcript.
       this.buffering = !draft && (!!filter || gated || !!extensions || tools.length > 0)
-      configureGeneration(this.agent, generation, prompt.policy)
+      const alternatives = configureGeneration(this.agent, generation, prompt.policy, auth.connection)
       if (prompt.prepare) {
         await prompt.prepare(signal)
         check()
@@ -595,6 +637,7 @@ export class ChatSession {
           }
         }
       this.checkOutcome(run)
+      const reports: PromptReport[] = []
       let loreEffects: Reply['loreEffects']
       // Append only this speaker's tool steps after the first call.
       // This avoids repeating prompts or exposing another speaker's tool results.
@@ -612,6 +655,7 @@ export class ChatSession {
           run.requests++
           loreEffects = effects
           this.activeReport = { ...report, speakerId: run.speakerId }
+          reports.push(this.activeReport)
           for (const listener of this.promptListeners) listener(this.activeReport)
           if (hooks.has('request.started'))
             hooks.emit('request.started', { ...request, tokenSource: report.tokenSource })
@@ -628,7 +672,7 @@ export class ChatSession {
       else await this.agent.prompt([])
       this.checkOutcome(run)
       if (guardError) throw guardError
-      let reply = readReply(this.agent, oauth)
+      let reply = readReply(this.agent, auth.oauth)
       const original = contentText(reply.content)
       const source = filter ? filter(original) : original
       // Expand only public read-only macros once per reply. Later speakers and history use the same frozen text.
@@ -644,6 +688,24 @@ export class ChatSession {
         await flow.allow('commit', { ...target, text: contentText(reply.content) }, signal)
         this.checkOutcome(run)
         check()
+      }
+      const siblings = []
+      for (const alternative of alternatives) {
+        const raw = filter ? filter(alternative.text) : alternative.text
+        const text = renderer.message(raw, 'assistant', run.speakerId)
+        if (!text.trim()) throw new DomainError('EMPTY_MODEL_REPLY')
+        if (gated) {
+          await flow.allow('commit', { ...target, text }, signal)
+          this.checkOutcome(run)
+          check()
+        }
+        // The provider reports combined usage once on the selected reply.
+        const step = localReply(text, reply.timestamp)
+        step.provider = reply.provider
+        step.api = reply.api
+        step.model = reply.model
+        step.stopReason = alternative.truncated ? 'length' : 'stop'
+        siblings.push({ steps: [step], original: raw === text ? undefined : raw })
       }
       if (this.buffering) this.publishText(final)
       for (const listener of this.replyListeners) listener(final)
@@ -670,6 +732,8 @@ export class ChatSession {
         record: {
           speaker,
           steps: added,
+          reports,
+          siblings,
           original: source === final ? undefined : source,
           loreEffects,
           variableWrites: variables?.writes,
@@ -726,13 +790,13 @@ export class ChatSession {
       this.checkOutcome(run)
       const turn = this.prepare(request, model, false, flow)
       const { input, plan, chat, initial, check } = turn
-      const oauth = await configureAgent(this.agent, model)
+      const auth = await configureAgent(this.agent, model)
       if (draft) this.agent.state.tools = []
       this.agent.state.messages = draft ? [{ role: 'system', content: '', timestamp: 0 }, ...initial.slice(1)] : initial
       this.agent.sessionId = chat ? `nobot-${chat.worldId}-${chat.id}` : undefined
       for (const index of plan.speakers.keys()) {
         this.checkOutcome(run)
-        const result = await this.runSpeaker(run, turn, index, oauth, signal)
+        const result = await this.runSpeaker(run, turn, index, auth, signal)
         this.checkOutcome(run)
         question ??= result.question
         originalQuestion ??= result.originalQuestion
@@ -751,6 +815,7 @@ export class ChatSession {
           if (input.type === 'continue') {
             const reply = replies[0]!
             const next = store.play.extend(this.chat!, reply)
+            store.recordReports(next, next.leaf!, reply)
             if (reply.loreEffects) store.prompts.record(next.leaf!, reply.loreEffects)
             if (reply.variableWrites?.length) store.variables.record(next, reply.variableWrites)
             const system = previous[0]!

@@ -1,14 +1,15 @@
 import { contentText, type Message } from '@earendil-works/pi-ai'
 import type { ChatParticipant } from '../chats/participant.ts'
 import type { Activated } from '../lore/activation.ts'
+import { dialogueExamples } from './card-fields.ts'
 import type { Round } from './context.ts'
 import type { Definition, PromptRole, Trigger } from './preset.ts'
-import { dialogueExamples } from './templates.ts'
 import type { WorldInfo } from './world-info.ts'
 
 export interface Block {
   id: string
   source: string
+  owner?: string
   reason?: string
   role: PromptRole
   text: string
@@ -29,6 +30,7 @@ export function buildBlocks(
   operation: Trigger,
   info: WorldInfo,
   structured = false,
+  retryMode: 'swipe' | 'regenerate' = 'swipe',
 ) {
   const { preset } = round.selected
   const person = round.participants[index]!
@@ -43,7 +45,12 @@ export function buildBlocks(
   for (const slot of preset.order) {
     const p = available.get(slot.identifier)!
     if (!slot.enabled) excluded.push({ id: p.identifier, reason: 'disabled' })
-    else if (p.triggers.length && !p.triggers.includes(operation))
+    else if (
+      p.triggers.length &&
+      !p.triggers.includes(operation) &&
+      !(operation === 'retry' && p.triggers.includes(retryMode)) &&
+      !(operation === 'follow' && p.triggers.includes('ask'))
+    )
       excluded.push({ id: p.identifier, reason: 'trigger' })
     else enabled.set(p.identifier, p)
   }
@@ -55,7 +62,11 @@ export function buildBlocks(
   const cast = round.actors.filter((actor) => preset.includeMuted || !actor.muted || actor.id === assistant?.id)
   const profiles: ChatParticipant[] = join && !round.shared && grouped ? [...cast] : []
   if (assistant && !profiles.some((p) => p.id === assistant.id)) profiles.push(assistant)
-  const biography = (p: ChatParticipant) => [p.data.name, p.data.publicDescription].filter(Boolean).join(' · ')
+  const joined = info.cards?.joined
+  const biography = (member: ChatParticipant) => {
+    const value = [member.data.name, member.data.publicDescription].filter(Boolean).join(' · ')
+    return joined ? joined.prepare(member, 'Description', value) : value
+  }
   let after = false
   for (const [id, p] of enabled) {
     references.clear()
@@ -64,6 +75,7 @@ export function buildBlocks(
       blocks.push({
         id,
         source: id,
+        owner: id,
         role: p.role,
         text: structured ? text : text.trim(),
         placement: p.depth ?? (after ? 'after' : 'before'),
@@ -112,22 +124,27 @@ export function buildBlocks(
         break
       case 'charDescription':
       case 'charPersonality':
-        for (const actor of profiles) {
-          const personality = id === 'charPersonality'
-          const value = personality ? actor.data.personality : actor.data.description
-          if (!value) continue
-          const text = expand(value, '', actor)
-          const body = personality ? format('personality', text, actor) : text
-          if (body) add(profiles.length > 1 ? `${actor.data.name}: ${body}` : body, { required: actor === assistant })
+      case 'scenario': {
+        const field = id === 'scenario' ? 'scenario' : id === 'charDescription' ? 'description' : 'personality'
+        if (joined) {
+          const value = joined[field]()
+          if (value) add(field === 'description' ? value : format(field, value), { required: true })
+        } else if (field === 'scenario' && round.scene) {
+          add(format('scenario', expand(round.scene)), { required: true })
+        } else {
+          for (const actor of profiles) {
+            const value = actor.data[field]
+            if (!value) continue
+            const text = expand(value, '', actor)
+            const body = field === 'description' ? text : format(field, text, actor)
+            if (body)
+              add(field !== 'scenario' && profiles.length > 1 ? `${actor.data.name}: ${body}` : body, {
+                required: actor === assistant,
+              })
+          }
         }
         break
-      case 'scenario':
-        if (round.scene) add(format('scenario', expand(round.scene)), { required: true })
-        else
-          for (const actor of profiles)
-            if (actor.data.scenario)
-              add(format('scenario', expand(actor.data.scenario, '', actor), actor), { required: actor === assistant })
-        break
+      }
       case 'location':
         if (round.location)
           add(`[Location] ${round.location.name}\n${expand(round.location.description)}`, { required: true })
@@ -135,21 +152,24 @@ export function buildBlocks(
       case 'storyTime':
         if (round.storyTime) add(`[Story time] ${round.storyTime}`, { required: true })
         break
-      case 'dialogueExamples':
+      case 'dialogueExamples': {
         info.emitLore('exampleBefore', p, add)
-        for (const actor of profiles)
-          for (const part of dialogueExamples(actor.data.exampleDialogue, (t) => expand(t, '', actor)))
-            add(example(part), {
-              priority: preset.pinExamples ? 100 : 25,
-              example: {
-                marker: info.exampleMarker(),
-                user: user?.data.name ?? 'User',
-                actors: cast.map((a) => a.data.name),
-                grouped,
-              },
-            })
+        const parts = info.cards
+          ? dialogueExamples(info.cards.examples(), (text) => text)
+          : profiles.flatMap((actor) => dialogueExamples(actor.data.exampleDialogue, (t) => expand(t, '', actor)))
+        for (const part of parts)
+          add(example(part), {
+            priority: preset.pinExamples ? 100 : 25,
+            example: {
+              marker: info.exampleMarker(),
+              user: user?.data.name ?? 'User',
+              actors: cast.map((a) => a.data.name),
+              grouped,
+            },
+          })
         info.emitLore('exampleAfter', p, add)
         break
+      }
       case 'authorsNote': {
         info.emitLore('noteBefore', p, add)
         if (note)
@@ -184,7 +204,7 @@ export function buildBlocks(
         if (grouped && assistant) add(presetText(id, p.content), { required: true })
         break
       case 'continueNudge':
-        if (operation === 'continue')
+        if (operation === 'continue' && !preset.completion?.continuePrefill)
           add(
             presetText(id, p.content, {
               lastchatmessage: history.length ? contentText(history.at(-1)!.content) : '',

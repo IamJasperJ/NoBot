@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
-import { bookData } from '../../shared/lorebook.ts'
+import { bookData, externalFilter, filterItem, filterKey, type Mappings, mappings } from '../../shared/lorebook.ts'
 import type { ChatCursor } from '../chats/store.ts'
 import type { HookBus } from '../hooks/bus.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
@@ -35,6 +35,7 @@ export const entrySchema = z.strictObject({
   constant: z.boolean().default(false),
   enabled: z.boolean().default(true),
   personaId: z.string().min(1).max(128).optional(),
+  visibility: z.array(filterItem).max(100).optional(),
   characterIds: z.array(z.string().min(1).max(128)).max(100).default([]),
   priority: z.number().int().min(-1000000).max(1000000).default(100),
   insertionOrder: z.number().int().min(-1000000).max(1000000).optional(),
@@ -97,7 +98,7 @@ const foreignEntry = z.looseObject({
   insertion_order: z.number().optional(),
   order: z.number().optional(),
   use_regex: z.boolean().optional(),
-  case_sensitive: z.boolean().optional(),
+  case_sensitive: z.boolean().nullish(),
   caseSensitive: z.boolean().nullable().optional(),
   selective: z.boolean().optional(),
   position: z.union([z.number(), z.string()]).optional(),
@@ -105,30 +106,17 @@ const foreignEntry = z.looseObject({
 })
 
 export function restricted(data: Record<string, unknown> | null | undefined) {
-  if (!data) return false
-  if (data.personaId || data.persona_id) return true
-  for (const filter of [
-    data.characterIds,
-    data.character_ids,
-    data.characterFilter,
-    data.character_filter,
-    data.characterFilterNames,
-    data.characterFilterTags,
-  ]) {
-    if (!filter) continue
-    if (Array.isArray(filter)) {
-      if (filter.length) return true
-    } else if (
-      typeof filter !== 'object' ||
-      Object.values(filter).some((v) => (Array.isArray(v) ? v.length : v !== false && v !== '' && v != null))
-    )
-      return true
-  }
-  return false
+  return !!data && externalFilter(data)?.length !== 0
+}
+
+export function mappingIndex(values: Mappings) {
+  const index = new Map(values.map((item) => [filterKey(item.type, item.source), item.target]))
+  if (index.size !== values.length) throw new DomainError('INVALID_LORE_MAPPING')
+  return index
 }
 
 // Read standalone and embedded lorebooks. Accept declarative fields only and ignore scripts.
-export function readBook(raw: unknown) {
+export function readBook(raw: unknown, mappings?: () => ReadonlyMap<string, string>) {
   const source = bookData(raw)
   if (source && restricted(source)) return []
   const result = bookSchema.safeParse(source)
@@ -140,8 +128,13 @@ export function readBook(raw: unknown) {
     if (!parsed.success) continue
     const data = parsed.data
     const extra: Record<string, unknown> = { ...data, ...data.extensions }
-    // Skip entries with external character filters to avoid widening their visibility.
-    if (restricted(data) || restricted(data.extensions)) continue
+    const filter = externalFilter(data)
+    if (!filter) continue
+    const targets = filter.length ? mappings?.() : undefined
+    if (filter.some((item) => !targets?.has(filterKey(item.type, item.name)))) continue
+    const visibility = filter.length
+      ? filter.map((item) => ({ ...item, name: targets!.get(filterKey(item.type, item.name))! }))
+      : undefined
     const embedded = data.keys !== undefined || data.insertion_order !== undefined
     const pos = extra.position ?? data.position ?? (embedded ? 'after_char' : 'before_char')
     const position =
@@ -151,6 +144,7 @@ export function readBook(raw: unknown) {
     const delay = extra.delay_until_recursion ?? extra.delayUntilRecursion
     const depth = extra.scan_depth ?? extra.scanDepth ?? scan_depth
     const entry = entrySchema.safeParse({
+      ...(visibility && { visibility }),
       position,
       role: role ?? undefined,
       depth: extra.depth ?? undefined,
@@ -268,9 +262,33 @@ export class LoreStore {
     this.hooks?.emit('lorebook.changed', { worldId, chatId, bookId })
   }
 
+  cardFilters(world: number, actor: string) {
+    const row = this.db
+      .prepare('SELECT revision,bindings FROM card_book_filters WHERE world_id=? AND character_id=?')
+      .get(world, actor)
+    return {
+      revision: Number(row?.revision ?? 0),
+      bindings: row ? mappings.parse(JSON.parse(String(row.bindings))) : [],
+    }
+  }
+
+  setCardFilters(world: number, actor: string, revision: number, bindings: Mappings) {
+    return transaction(this.db, () => {
+      if (this.cardFilters(world, actor).revision !== revision) throw new Conflict('BOOK_CONFLICT')
+      this.db
+        .prepare(`INSERT INTO card_book_filters VALUES(?,?,?,1)
+      ON CONFLICT(world_id,character_id) DO UPDATE SET bindings=excluded.bindings, revision=revision+1`)
+        .run(world, actor, JSON.stringify(bindings))
+      this.hooks?.emit('lore.changed', { worldId: world, chatId: null, change: 'updated', entryId: actor })
+      return this.cardFilters(world, actor)
+    })
+  }
+
   encode(worldId: number, raw: z.input<typeof entrySchema>) {
     const entry = entrySchema.parse(raw)
-    const ids = entry.personaId ? [...entry.characterIds, entry.personaId] : entry.characterIds
+    const ids = [...entry.characterIds]
+    if (entry.personaId) ids.push(entry.personaId)
+    for (const rule of entry.visibility ?? []) if (rule.type !== 'tag') ids.push(rule.name)
     for (const id of ids) {
       const member =
         worldId === DEFAULT_WORLD_ID

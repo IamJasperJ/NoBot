@@ -68,3 +68,51 @@ test('Menu actions use only the selected path and disabling a plugin cancels pen
   assert.equal((await call('selected', chat.leaf)).status, 400)
   assert.deepEqual(calls, ['One'])
 })
+test('Only input actions accept confirmed text, and action results allow local images only', async (t) => {
+  const backend = createApp(new ChatStore(new DatabaseSync(':memory:')))
+  t.after(() => backend.close())
+  const { store, plugins } = backend
+  const pixel = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64',
+  )
+  const calls: string[] = []
+  await plugins.register(
+    {
+      ...manifest,
+      actions: [
+        { id: 'render', label: 'Render', placement: 'chat', input: { label: 'Text' }, timeoutMs: 600000 },
+        { id: 'info', label: 'Info', placement: 'chat' },
+      ],
+    },
+    () => ({
+      activate({ action, saveImage }) {
+        action('info', () => 'Ready')
+        action('render', ({ input }) => {
+          calls.push(input!)
+          return { images: [input === 'external' ? 'https://example.invalid/content.png' : saveImage(pixel)] }
+        })
+      },
+    }),
+  )
+  await plugins.update(manifest.id, { enabled: true, revision: 0, values: {} })
+  const chat = store.start(1, { actors: [], muted: [] })
+  const post = (id: string, value?: string) =>
+    backend.app.request(`http://localhost/api/worlds/1/chats/${chat.id}/plugin-actions/reviewer/${id}`, {
+      method: 'POST',
+      headers: { 'x-nobot': '1', 'content-type': 'application/json' },
+      body: JSON.stringify({ revision: chat.revision, input: value }),
+    })
+  for (const value of [undefined, ' ', 'x'.repeat(40001)]) assert.equal((await post('render', value)).status, 400)
+  assert.equal((await post('info', 'unexpected')).status, 400)
+  assert.equal(calls.length, 0)
+  const result = (await (await post('render', 'A field')).json()) as { images: string[] }
+  assert.match(result.images[0]!, /^\/api\/images\/[a-f0-9]{64}$/)
+  const image = await backend.app.request(`http://localhost${result.images[0]}`)
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), pixel)
+  const failed = await post('render', 'external')
+  assert.equal(failed.status, 400)
+  assert.doesNotMatch(await failed.text(), /example\.invalid/)
+  assert.deepEqual(calls, ['A field', 'external'])
+  assert.equal(store.cursor(chat.id, 1).leaf, null)
+})

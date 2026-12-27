@@ -25,7 +25,7 @@ export class WorldCharacterStore {
         CASE WHEN json_type(w.overrides, '$.avatar') IS NULL THEN c.avatar
              ELSE json_extract(w.overrides, '$.avatar') END AS avatar
       FROM world_characters w JOIN characters c ON w.character_id = c.id
-      WHERE w.world_id = ? ORDER BY name, c.id
+      WHERE w.world_id = ? AND c.archived_at IS NULL ORDER BY name, c.id
     `)
       .all(worldId)
       .map((row) => ({

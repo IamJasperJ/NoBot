@@ -1,12 +1,13 @@
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { contentText, type Message } from '@earendil-works/pi-ai'
+import { groupGeneration } from '../../shared/group.ts'
 import type { Removal } from '../../shared/removal.ts'
 import { ImageStore } from '../characters/cards.ts'
 import { type NewRoster, PersonaStore } from '../characters/persona.ts'
 import { CharacterStore } from '../characters/store.ts'
 import { type ChatChange, HookBus } from '../hooks/bus.ts'
-import { DomainError } from '../i18n/index.ts'
+import { Conflict, DomainError } from '../i18n/index.ts'
 import { BookLibrary } from '../lore/books.ts'
 import { LoreStore } from '../lore/store.ts'
 import { chatMacros } from '../macros/chat.ts'
@@ -16,6 +17,7 @@ import { ChatFiles } from '../play/files.ts'
 import { quickReplies } from '../play/schema.ts'
 import { PlayStore } from '../play/store.ts'
 import { noteSchema } from '../prompt/preset.ts'
+import { readReports, saveReports } from '../prompt/receipts.ts'
 import { PromptStore } from '../prompt/store.ts'
 import { RegexStore } from '../regex/store.ts'
 import { dataDirectory, openLocalDatabase, transaction } from '../storage/database.ts'
@@ -32,6 +34,7 @@ import { worldRules } from '../worlds/world.ts'
 import { ancestors } from './branch-path.ts'
 import { type GreetingChoice, type GreetingMember, greetingsFor } from './greetings.ts'
 import type { ChatOptions, Roster } from './group.ts'
+import { GroupProfiles } from './group-profiles.ts'
 import { attachments, imageColumn, imageRefs, type PlayerMessage } from './images.ts'
 import { localReply, type Reply, readSteps } from './message.ts'
 import { MessageWriter } from './message-writer.ts'
@@ -59,6 +62,7 @@ export class ChatStore {
   readonly worlds: WorldStore
   readonly cast: WorldCharacterStore
   readonly participants: ParticipantStore
+  readonly groups: GroupProfiles
   readonly books: BookLibrary
   readonly lore: LoreStore
   readonly regex: RegexStore
@@ -84,6 +88,7 @@ export class ChatStore {
     this.worlds = new WorldStore(db, this.hooks)
     this.cast = new WorldCharacterStore(db, this.characters, this.hooks)
     this.participants = new ParticipantStore(db, this.cast)
+    this.groups = new GroupProfiles(db)
     this.lore = new LoreStore(db, this.hooks)
     this.books = new BookLibrary(db, this.lore)
     this.regex = new RegexStore(db)
@@ -203,30 +208,86 @@ export class ChatStore {
     greeting?: GreetingChoice,
     history?: ImportedMessage[],
   ) {
+    return this.transaction(() => this.openingChat(worldId, roster, options, { greeting, history }))
+  }
+
+  // Profiles provide defaults only. Existing conversations never share mutable participant settings.
+  startGroup(worldId: number, id: string, revision: number, title?: string) {
     return this.transaction(() => {
-      const chat = this.createChat(worldId, '新会话')
-      const player = this.playerFor(worldId, roster.actors, roster.player)
-      this.participants.setRoster(chat, { ...roster, player })
-      const members = this.participants.list(chat, true)
-      const { actors, opening } = this.greetingContext(worldId, members, options.scene)
-      const names = actors.map((actor) => actor.data.name)
-      const title = options.title?.trim() || names.join('、').slice(0, 80) || '新会话'
-      this.writeOptions(chat, { ...options, title })
-      let leaf = null
-      if (history) {
-        leaf = importMessages(this.writer, chat, members, history)
-      } else {
-        for (const { speaker, text } of opening(greeting))
-          leaf = this.writer.save(chat, leaf, { role: 'assistant', speaker, steps: [localReply(text)] })
-      }
-      if (!options.title?.trim() && !actors.length)
-        this.db.prepare('UPDATE chats SET custom_title=0 WHERE id=?').run(chat.id)
-      return this.advance(
-        { ...chat, syncWorldTime: options.syncWorldTime ?? chat.syncWorldTime },
-        leaf,
-        history ? 'imported' : 'created',
+      const group = this.groups.get(worldId, id, revision)
+      if (group.unavailable.length || group.playerUnavailable) throw new DomainError('GROUP_ACTOR_UNAVAILABLE')
+      if (group.actors.length < 2) throw new DomainError('GROUP_TOO_SMALL')
+      const { actors, muted, mode, allowSelfReplies } = group
+      const chat = this.openingChat(
+        worldId,
+        { actors, muted, player: group.player },
+        { title: title ?? group.name, mode, allowSelfReplies, scene: group.scene, groupGeneration: group.generation },
+        { profile: id },
       )
+      this.activate(worldId, chat.id)
+      return chat
     })
+  }
+
+  saveGroup(chat: ChatCursor) {
+    return this.transaction(() => {
+      if (this.groups.current(chat)) throw new Conflict('GROUP_ALREADY_SAVED')
+      this.captureGroup(chat, this.options(chat).title)
+      return this.advance(chat, chat.leaf, 'configured')
+    })
+  }
+
+  private captureGroup(chat: ChatCursor, title?: string, source?: NewRoster, roster = this.participants.summary(chat)) {
+    const members = roster.filter((m) => m.controller === 'ai')
+    const { mode, allowSelfReplies, scene, groupGeneration: generation } = this.options(chat)
+    const group = this.groups.save(chat.worldId, {
+      name:
+        title ??
+        members
+          .map((m) => m.data.name)
+          .join('、')
+          .slice(0, 120),
+      mode,
+      allowSelfReplies,
+      scene,
+      generation,
+      player: source ? source.player : (roster.find((m) => m.controller === 'human')?.characterId ?? null),
+      actors: members.map((m) => m.characterId),
+      muted: members.filter((m) => m.muted).map((m) => m.characterId),
+    })
+    this.groups.attach(chat, group.id)
+  }
+
+  private openingChat(
+    worldId: number,
+    roster: NewRoster,
+    options: Partial<ChatOptions>,
+    { greeting, history, profile }: { greeting?: GreetingChoice; history?: ImportedMessage[]; profile?: string },
+  ) {
+    const chat = this.createChat(worldId, '新会话')
+    const player = this.playerFor(worldId, roster.actors, roster.player)
+    this.participants.setRoster(chat, { ...roster, player })
+    const members = this.participants.list(chat, true)
+    const { actors, opening } = this.greetingContext(worldId, members, options.scene)
+    const names = actors.map((actor) => actor.data.name)
+    const title = options.title?.trim() || names.join('、').slice(0, 80) || '新会话'
+    this.writeOptions(chat, { ...options, title })
+    if (profile) this.groups.attach(chat, profile)
+    else if (actors.length > 1) this.captureGroup(chat, title, roster, members)
+    let leaf = null
+    if (history) {
+      leaf = importMessages(this.writer, chat, members, history)
+    } else {
+      for (const { speaker, text } of opening(greeting))
+        leaf = this.writer.save(chat, leaf, { role: 'assistant', speaker, steps: [localReply(text)] })
+    }
+    if (!options.title?.trim() && !actors.length)
+      this.db.prepare('UPDATE chats SET custom_title=0 WHERE id=?').run(chat.id)
+    return this.advance(
+      { ...chat, syncWorldTime: options.syncWorldTime ?? chat.syncWorldTime },
+      leaf,
+      history ? 'imported' : 'created',
+    )
   }
 
   // Reuse each speaker's greeting root so switching greetings preserves the story under each one.
@@ -262,7 +323,7 @@ export class ChatStore {
   options(chat: ChatCursor): ChatOptions {
     const row = this.db
       .prepare(
-        'SELECT title, pinned, model, mode, scene, prompt_preset,author_note,sync_world_time,self_replies,quick_replies FROM chats WHERE id = ? AND world_id = ?',
+        'SELECT title, pinned, model, mode, scene, prompt_preset,author_note,sync_world_time,self_replies,quick_replies,(SELECT generation FROM chat_group_settings WHERE chat_id=chats.id) AS group_generation FROM chats WHERE id = ? AND world_id = ?',
       )
       .get(chat.id, chat.worldId)
     if (!row) throw new DomainError('CHAT_NOT_FOUND')
@@ -275,6 +336,9 @@ export class ChatStore {
           ? row.mode
           : 'round',
       allowSelfReplies: Boolean(row.self_replies),
+      ...(row.group_generation !== null && {
+        groupGeneration: groupGeneration.parse(JSON.parse(String(row.group_generation))),
+      }),
       quickReplies: quickReplies.parse(JSON.parse(String(row.quick_replies))),
       scene: String(row.scene),
       promptPreset: row.prompt_preset === null ? null : String(row.prompt_preset),
@@ -306,6 +370,13 @@ export class ChatStore {
         chat.id,
         chat.worldId,
       )
+    if (patch.groupGeneration !== undefined) {
+      const generation = groupGeneration.parse(patch.groupGeneration)
+      this.db
+        .prepare(`INSERT INTO chat_group_settings(chat_id,generation) VALUES (?,?)
+      ON CONFLICT(chat_id) DO UPDATE SET generation=excluded.generation`)
+        .run(chat.id, JSON.stringify(generation))
+    }
     if (patch.promptPreset !== undefined)
       this.hooks.emit('preset.bound', { worldId: chat.worldId, chatId: chat.id, presetId: next.promptPreset })
   }
@@ -313,7 +384,7 @@ export class ChatStore {
   configure(chat: ChatCursor, options: Partial<ChatOptions>, roster?: Roster) {
     return this.transaction(() => {
       this.writeOptions(chat, options)
-      if (roster) this.participants.setRoster(chat, roster)
+      if (roster && this.participants.setRoster(chat, roster).becameGroup) this.captureGroup(chat)
       return this.advance(
         { ...chat, syncWorldTime: options.syncWorldTime ?? chat.syncWorldTime },
         chat.leaf,
@@ -495,11 +566,35 @@ export class ChatStore {
       }
       if (!chat || !parent) throw new DomainError('USER_MESSAGE_REQUIRED')
       for (const reply of replies) {
-        parent = this.writer.save(chat, parent, { role: 'assistant', ...reply })
-        if (reply.variableWrites?.length) this.variables.record({ ...chat, leaf: parent }, reply.variableWrites)
+        const from = parent
+        const save = (choice: Pick<Reply, 'steps' | 'original'>) => {
+          const leaf = this.writer.save(chat!, from, {
+            role: 'assistant',
+            speaker: reply.speaker,
+            loreEffects: reply.loreEffects,
+            steps: choice.steps,
+            original: choice.original,
+          })
+          this.recordReports(chat!, leaf, reply)
+          if (reply.variableWrites?.length) this.variables.record({ ...chat!, leaf }, reply.variableWrites)
+          return leaf
+        }
+        parent = save(reply)
+        if (reply.siblings?.length) {
+          this.requireBranches(chat)
+          for (const sibling of reply.siblings) save(sibling)
+        }
       }
       return this.advance(chat, parent, creating ? 'created' : 'turn')
     })
+  }
+
+  reports(chat: ChatCursor, id: number, previous = false) {
+    return readReports(this.db, chat, id, previous)
+  }
+
+  recordReports(chat: ChatCursor, id: number, reply: Reply) {
+    saveReports(this.db, chat.id, id, reply.reports)
   }
 
   removalPreview(chat: ChatCursor, target: Removal) {

@@ -4,6 +4,7 @@ import type { ChatCursor, ChatStore } from '../chats/store.ts'
 import { Conflict } from '../i18n/index.ts'
 import { speakerLore } from '../lore/candidates.ts'
 import { worldRules } from '../worlds/world.ts'
+import type { Preset } from './preset.ts'
 
 // Pass only public fields across speakers so macros and lorebooks never see another character's private data.
 function publicView(member: ChatParticipant): ChatParticipant {
@@ -19,12 +20,24 @@ function readRound(
   people: Speakers[],
   newInput: boolean,
   members: ChatParticipant[],
+  draftPreset?: Preset,
 ) {
   const options = chat ? store.options(chat) : undefined
-  const selected = store.prompts.get(options?.promptPreset ?? store.prompts.worldPreset(worldId))
+  const selected = draftPreset
+    ? { preset: draftPreset, id: 'preview', revision: 0, builtin: false }
+    : store.prompts.get(options?.promptPreset ?? store.prompts.worldPreset(worldId))
   const shared = !worldRules(worldId).isDefault
   const world = shared ? store.worlds.get(worldId) : undefined
   const actors = members.filter((p) => p.controller === 'ai').map((p) => (shared ? publicView(p) : p))
+  const group = actors.length > 1 ? options?.groupGeneration : undefined
+  // Profile defaults are copied to a chat; never mutate the shared preset.
+  if (group && group.cards !== 'preset') {
+    selected.preset = {
+      ...selected.preset,
+      groupMode: group.cards === 'swap' ? 'swap' : 'join',
+      includeMuted: group.cards === 'joinMuted',
+    }
+  }
   // Share only public location details. Keep the player's private discoveries on the map.
   const place = chat && shared ? store.atlas.get(worldId, chat.id) : undefined
   const location = place ? { name: place.name, description: place.description, revision: place.revision } : undefined
@@ -38,7 +51,12 @@ function readRound(
   const participants = people.map((pair) => {
     const user = members.find((p) => p.id === pair.user?.id)
     const assistant = members.find((p) => p.id === pair.assistant?.id)
-    const books = speakerLore(common, assistant, user?.characterId)
+    const books = speakerLore(
+      common,
+      assistant,
+      user?.characterId,
+      assistant ? () => store.lore.cardFilters(worldId, assistant.characterId).bindings : undefined,
+    )
     return {
       speakers: { user: shared && user ? publicView(user) : user, assistant },
       books,
@@ -81,6 +99,7 @@ function readRound(
   }
   return {
     shared,
+    group,
     historyDepth,
     vectors: store.lore.vectors?.hits.bind(store.lore.vectors),
     world,
@@ -105,8 +124,10 @@ export function prepareRound(
   people: Speakers[],
   newInput: boolean,
   members: ChatParticipant[],
+  draftPreset?: Preset,
 ) {
-  const read = (participants: ChatParticipant[]) => readRound(store, worldId, chat, people, newInput, participants)
+  const read = (participants: ChatParticipant[]) =>
+    readRound(store, worldId, chat, people, newInput, participants, draftPreset)
   const stamp = store.prompts.changeStamp()
   const round = read(members)
   function check() {

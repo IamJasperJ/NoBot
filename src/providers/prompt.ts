@@ -5,9 +5,12 @@ import { DomainError } from '../i18n/index.ts'
 import type { Block } from '../prompt/blocks.ts'
 import type { GenerationPlan } from '../prompt/generation.ts'
 import type { Preset } from '../prompt/preset.ts'
+import { completionPayload } from './completions.ts'
+import { type FormatPolicy, formatMessages } from './message-format.ts'
+import type { ResolvedModel } from './models.ts'
 
 export type OutgoingMessage = Message & { name?: string }
-export type PromptPolicy = { structured: boolean; midSystem: boolean; squash: boolean }
+export type PromptPolicy = { structured: boolean; midSystem: boolean; squash: boolean; format?: FormatPolicy }
 
 export function promptPolicy(model: Model<Api>, shared: boolean, preset: Preset): PromptPolicy {
   const supports = !!(
@@ -74,7 +77,7 @@ const standalone = new Set(['newChat', 'newGroupChat', 'groupNudge', 'dialogueEx
 
 // The transcript retains its semantic order until this projection. Placement indices refer to the projected array.
 export function adaptPrompt(system: SystemMessage, pieces: PromptPiece[], policy: PromptPolicy) {
-  const messages: OutgoingMessage[] = []
+  let messages: OutgoingMessage[] = []
   const positions = new Map<Block, number>()
   const head = { ...system }
   if (contentText(head.content) || head.sections) messages.push(head)
@@ -127,6 +130,7 @@ export function adaptPrompt(system: SystemMessage, pieces: PromptPiece[], policy
     for (const joined of piece.joined ?? []) positions.set(joined, messages.length - 1)
     previous = piece
   }
+  if (policy.format) messages = formatMessages(messages, positions, policy.format)
   // The provider folds declarations into request.tools. Keep public indices independent of the Pi header.
   const first = messages[0]
   if ((head.toolsAdded?.length || head.toolsRemoved?.length) && first !== head) {
@@ -161,7 +165,7 @@ export function applyMessageNames(payload: unknown, messages: readonly OutgoingM
 
 // Preview the first compatible request without loading any secret, raw tool results or image bytes.
 export function requestParams(
-  model: Model<Api>,
+  model: ResolvedModel,
   plan: GenerationPlan,
   system: SystemMessage,
 ): Record<string, unknown> | undefined {
@@ -170,13 +174,17 @@ export function requestParams(
     type: 'function',
     function: { name, description, parameters },
   }))
-  return {
-    model: model.id,
-    stream: true,
-    stream_options: { include_usage: true },
-    max_tokens: plan.budget.output,
-    ...(plan.options.temperature !== undefined ? { temperature: plan.options.temperature } : {}),
-    ...plan.options.samplingParams,
-    ...(tools?.length ? { tools } : {}),
-  }
+  return completionPayload(
+    {
+      model: model.id,
+      stream: true,
+      stream_options: { include_usage: true },
+      max_tokens: plan.budget.output,
+      ...(plan.options.temperature !== undefined ? { temperature: plan.options.temperature } : {}),
+      ...plan.options.samplingParams,
+      ...(tools?.length ? { tools } : {}),
+    },
+    model.requestFields,
+    plan.completion,
+  )
 }

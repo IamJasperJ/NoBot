@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import {
   type Draft,
   describeOperation,
+  type GenerationContext,
   isBusy,
   type Operation,
   type Progress,
@@ -41,7 +42,7 @@ export class Generation {
   private providerStatus?: number
   private subscribers = new Set<Subscriber>()
 
-  constructor(store: ChatStore, chat: ChatCursor, operation: Operation, t: Translator) {
+  constructor(store: ChatStore, chat: ChatCursor, operation: Operation, t: Translator, browser?: GenerationContext) {
     const model = store.options(chat).model || store.preferences.read().model || defaultModel()
     this.state = {
       id: randomUUID(),
@@ -55,7 +56,7 @@ export class Generation {
     }
     // Register the job before any hook can start or cancel another run for the same chat.
     const flow = store.hooks.snapshot()
-    this.finished = Promise.resolve().then(() => this.run(store, chat, operation, t, flow))
+    this.finished = Promise.resolve().then(() => this.run(store, chat, operation, t, flow, browser))
   }
 
   stop() {
@@ -119,12 +120,19 @@ export class Generation {
     }
   }
 
-  private async run(store: ChatStore, chat: ChatCursor, op: Operation, t: Translator, flow: HookFlow) {
+  private async run(
+    store: ChatStore,
+    chat: ChatCursor,
+    op: Operation,
+    t: Translator,
+    flow: HookFlow,
+    browser?: GenerationContext,
+  ) {
     const state = this.state
     let unwatch: (() => void) | undefined
     try {
       this.cancel.signal.throwIfAborted()
-      const session = new ChatSession(store, chat, store.preferences.read().historyLimit, 'visible')
+      const session = new ChatSession(store, chat, store.preferences.read().historyLimit, 'visible', browser)
       this.session = session
       unwatch = this.watch(session)
       if (op.type === 'auto') {
@@ -185,9 +193,9 @@ export class Generations {
     if (this.store.files.removing(chat)) throw new Conflict('HISTORY_WRITE_BUSY')
   }
 
-  start(chat: ChatCursor, operation: Operation) {
+  start(chat: ChatCursor, operation: Operation, browser?: GenerationContext) {
     this.assertIdle(chat)
-    const run = new Generation(this.store, chat, operation, this.t)
+    const run = new Generation(this.store, chat, operation, this.t, browser)
     this.jobs.set(run.state.id, run)
     this.active.set(chat.id, run)
     void run.finished.then(() => {

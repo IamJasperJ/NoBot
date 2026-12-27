@@ -1,13 +1,54 @@
 import type { Hono } from 'hono'
 import { z } from 'zod'
-import { pluginChange, pluginId } from '../../shared/plugins.ts'
+import {
+  actionInput,
+  actionOptions,
+  inputSource,
+  pluginId,
+  pluginUpdate,
+  resourceRequest,
+} from '../../shared/plugins.ts'
 import type { PluginHost } from '../plugins/host.ts'
 import { cursor, id, input, rev, type Services } from './input.ts'
 
+import { pluginDataRoutes } from './plugin-data.ts'
+
 export function pluginRoutes(app: Hono, host: PluginHost, services: Services) {
+  pluginDataRoutes(app, services)
   app.get('/api/plugins/issues', (c) => c.json(host.issues))
-  app.post('/api/worlds/:world/chats/:chat/plugin-actions/:pluginId/:actionId', async (c) => {
-    const { revision, messageId } = await input(c, z.strictObject({ revision: rev, messageId: id.optional() }))
+  app.post('/api/plugins/:pluginId/resources', async (c) =>
+    c.json(
+      await host.resource(pluginId.parse(c.req.param('pluginId')), await input(c, resourceRequest), c.req.raw.signal),
+    ),
+  )
+  const path = '/api/worlds/:world/chats/:chat/plugin-actions/:pluginId/:actionId'
+  const base = z.strictObject({ revision: rev, messageId: id.optional(), actor: z.string().uuid().optional() })
+  app.post(`${path}/prepare`, async (c) => {
+    const data = await input(
+      c,
+      base.extend({
+        task: z.union([z.strictObject({ source: inputSource }), z.strictObject({ rewrite: actionInput })]),
+      }),
+    )
+    const chat = cursor(c, services, data.revision)
+    const text = await host.prepare(
+      pluginId.parse(c.req.param('pluginId')),
+      pluginId.parse(c.req.param('actionId')),
+      chat,
+      data.messageId,
+      c.req.raw.signal,
+      data.actor,
+      data.task,
+    )
+    return c.json({ text })
+  })
+  app.post(path, async (c) => {
+    const {
+      revision,
+      messageId,
+      input: value,
+      ...options
+    } = await input(c, base.extend({ input: actionInput.optional(), ...actionOptions.shape }))
     const chat = cursor(c, services, revision)
     return c.json(
       await host.execute(
@@ -16,11 +57,13 @@ export function pluginRoutes(app: Hono, host: PluginHost, services: Services) {
         chat,
         messageId,
         c.req.raw.signal,
+        value,
+        options,
       ),
     )
   })
   app.get('/api/plugins', (c) => c.json(host.list()))
   app.put('/api/plugins/:id', async (c) =>
-    c.json(await host.update(pluginId.parse(c.req.param('id')), await input(c, pluginChange))),
+    c.json(await host.update(pluginId.parse(c.req.param('id')), await input(c, pluginUpdate))),
   )
 }

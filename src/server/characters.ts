@@ -29,6 +29,11 @@ export function characterRoutes(app: Hono, { store, jobs, cardImports }: Service
     const query = filters.parse(c.req.query())
     return sendPage(c, characters.catalog({ ...query, limit: query.limit + 1 }), query.limit)
   })
+  app.get('/api/characters/tags', (c) => {
+    const world = id.parse(Number(c.req.query('world')))
+    store.worlds.get(world)
+    return c.json(characters.tags(world))
+  })
   app.post('/api/characters', async (c) => c.json(characters.create(await input(c, editableCard)), 201))
   const remoteInput = z.union([z.strictObject({ source: importSource }), z.strictObject({ ticket: key })])
   async function importCard(c: Context, online: boolean) {

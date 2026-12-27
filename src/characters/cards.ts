@@ -6,7 +6,9 @@ import { imagePrefix, maxUploadBytes as maxBytes } from '../../shared/images.ts'
 import type { CardVariant } from '../../shared/imports.ts'
 import { DomainError } from '../i18n/index.ts'
 import { patternFor } from '../lore/match.ts'
+import { isArchive } from './archive.ts'
 import { type Character, type CharacterData, parseCharacter } from './character.ts'
+import { archiveDefinitions, readDocument } from './formats.ts'
 
 const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
 const assetKey = 'chara-ext-asset_:'
@@ -23,7 +25,7 @@ export function imageType(buffer: Buffer) {
   throw new DomainError('UNSUPPORTED_IMAGE')
 }
 
-function pngParts(buffer: Buffer) {
+function pngParts(buffer: Buffer, metadata?: { key: string; values: Set<string> }) {
   if (imageType(buffer) !== 'image/png') throw new DomainError('INVALID_CARD_PNG')
   let cursor = 8
   const v2 = new Set<string>()
@@ -43,6 +45,7 @@ function pngParts(buffer: Buffer) {
       const index = data.indexOf(0)
       const key = data.toString('utf8', 0, Math.max(0, index))
       const value = data.toString('utf8', index + (type === 'tEXt' ? 1 : 5))
+      if (metadata && key.toLowerCase() === metadata.key) metadata.values.add(value)
       if (key.toLowerCase() === 'chara') v2.add(value)
       if (key.toLowerCase() === 'ccv3') v3.add(value)
       if (key.startsWith(assetKey)) assets.set(key.slice(assetKey.length), value)
@@ -50,6 +53,13 @@ function pngParts(buffer: Buffer) {
     cursor = end
   }
   throw new DomainError('PNG_CORRUPT')
+}
+
+export function pngPayload(buffer: Buffer, key: string) {
+  const values = new Set<string>()
+  pngParts(buffer, { key, values })
+  if (values.size !== 1) throw new DomainError('INVALID_LORE_FILE')
+  return Buffer.from(values.values().next().value!, 'base64')
 }
 
 // Convert PNG container references to data URIs so the asset bytes survive both PNG and JSON export.
@@ -154,32 +164,32 @@ export function exportCard(card: CharacterData, version: CardVersion = card.v3 ?
   }
 }
 
-// A PNG may contain independent revisions under the same keyword. Never combine their lore or instructions.
+// Select complete definitions. Never merge independent PNG revisions or characters from one archive.
 export function cardSource(input: Buffer) {
   if (input.length > maxBytes) throw new DomainError('IMAGE_TOO_LARGE')
-  const image = input.subarray(0, 8).equals(png) ? pngParts(input) : undefined
-  const records = image ? [...(image.v3.size ? image.v3 : image.v2)] : [input.toString('utf8')]
-  if (!records.length) throw new DomainError('CARD_DATA_MISSING')
+  const archive = isArchive(input) ? archiveDefinitions(input) : undefined
+  const image = !archive && input.subarray(0, 8).equals(png) ? pngParts(input) : undefined
+  const records = image ? [...(image.v3.size ? image.v3 : image.v2)] : []
+  const count = archive?.length ?? (image ? records.length : 1)
+  if (!count) throw new DomainError('CARD_DATA_MISSING')
 
-  function read(index: number) {
-    const record = records[index]
-    if (record === undefined) throw new DomainError('INVALID_CARD_VARIANT')
-    const text = image ? Buffer.from(record, 'base64').toString('utf8') : record
-    let raw: unknown
-    try {
-      raw = JSON.parse(text.replace(/^\uFEFF/, ''))
-    } catch {
-      throw new DomainError('CARD_READ_FAILED')
+  function read(index: number, preview = false) {
+    if (!Number.isInteger(index) || index < 0 || index >= count) throw new DomainError('INVALID_CARD_VARIANT')
+    if (archive) {
+      const { raw, avatar } = archive[index]!(preview)
+      return { card: parseCard(raw), avatar }
     }
-    const card = parseCard(raw)
+    const text = image ? Buffer.from(records[index]!, 'base64').toString('utf8') : input.toString('utf8')
+    const card = parseCard(readDocument(text))
     if (image?.v3.size && !card.v3) throw new DomainError('INVALID_CHARACTER_CARD')
-    return { card, size: Buffer.byteLength(text) }
+    if (image && !preview) embedAssets(card, image.assets, Buffer.byteLength(text))
+    return { card, avatar: image && !preview ? Buffer.concat([...image.parts, image.end]) : undefined }
   }
 
   function summaries(): CardVariant[] {
-    return records.map((_, index) => {
+    return Array.from({ length: count }, (_, index) => {
       try {
-        const { card } = read(index)
+        const { card } = read(index, true)
         return {
           index,
           name: card.name.slice(0, 120),
@@ -197,7 +207,7 @@ export function cardSource(input: Buffer) {
       }
     })
   }
-  return { image, count: records.length, read, summaries }
+  return { count, read, summaries }
 }
 
 export class ImageStore {
@@ -232,12 +242,8 @@ export class ImageStore {
   import(input: Buffer | ReturnType<typeof cardSource>, index?: number) {
     const source = Buffer.isBuffer(input) ? cardSource(input) : input
     if (index === undefined && source.count > 1) throw new DomainError('INVALID_CARD_VARIANT')
-    const { image } = source
-    const { card, size } = source.read(index ?? 0)
-    if (image) {
-      embedAssets(card, image.assets, size)
-      card.avatar = this.save('image/png', Buffer.concat([...image.parts, image.end]))
-    }
+    const { card, avatar } = source.read(index ?? 0)
+    if (avatar) card.avatar = this.add(avatar)
     return card
   }
 

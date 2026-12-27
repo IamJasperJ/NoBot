@@ -2,6 +2,7 @@ import type { Hono } from 'hono'
 import { z } from 'zod'
 import { DomainError } from '../i18n/index.ts'
 import { generationCapabilities } from '../prompt/generation.ts'
+import { completionOptions } from '../providers/completions.ts'
 import { discoverModels } from '../providers/discover.ts'
 import { endpointInput, listEndpoints, removeEndpoint, saveEndpoint } from '../providers/endpoints.ts'
 import { defaultModel, listProviders, modelRequest, models, resolveModel, saveKey } from '../providers/models.ts'
@@ -44,7 +45,7 @@ export function settingsRoutes(app: Hono, { store, auth }: Services) {
   })
   app.post('/api/providers/test', async (c) => {
     const data = await input(c, z.strictObject({ model: modelSchema }))
-    const { model, apiKey } = await modelRequest(data.model)
+    const { model, apiKey, connection } = await modelRequest(data.model)
     const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(20000)])
     try {
       const options = { apiKey, signal, maxTokens: Math.min(128, model.maxTokens) }
@@ -52,7 +53,7 @@ export function settingsRoutes(app: Hono, { store, auth }: Services) {
       const context = { messages: [message] }
       const reply =
         model.provider === 'compatible'
-          ? await models.complete(model, context, options)
+          ? await models.complete(model, context, { ...options, ...completionOptions(connection, model) })
           : await models.completeSimple(model, context, options)
       if (reply.stopReason === 'stop' || reply.stopReason === 'length') return c.json({ ok: true })
     } catch {

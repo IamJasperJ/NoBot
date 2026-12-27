@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { HookTool } from '../hooks/tools.ts'
 import { DomainError } from '../i18n/index.ts'
-import { addValue, isSharedRead, readKey, setKey } from './macros.ts'
+import { addValue, isSharedRead, readKey, scopeMacros, setKey } from './macros.ts'
 import {
   type Variable,
   type VariableChange,
@@ -13,6 +13,8 @@ import {
 
 const toolInput = z.strictObject({ scope: z.enum(['chat', 'private']), name: variableName, value: variableValue })
 const key = (owner: string | null, name: string) => `${owner ?? ''}/${name}`
+const maxVariables = 256
+const maxCharacters = 64000
 
 const mutations = new Set([
   'setvar',
@@ -30,7 +32,9 @@ export class VariableTurn {
   private readonly state: VariableView
   private readonly entries: Map<string, Variable>
   private characters: number
-  constructor(state: VariableView) {
+  private readonly scoped?: (name: string, args: readonly string[]) => string | undefined
+  constructor(state: VariableView, scoped?: (name: string, args: readonly string[]) => string | undefined) {
+    this.scoped = scoped
     this.state = state
     this.characters = state.entries.reduce((n, entry) => n + entry.value.length, 0)
     this.entries = new Map(state.entries.map((v) => [key(v.characterId, v.name), v]))
@@ -41,7 +45,7 @@ export class VariableTurn {
     const id = key(characterId, name)
     const previous = this.entries.get(id)
     const size = this.characters - (previous?.value.length ?? 0) + (value?.length ?? 0)
-    if (size > 64000 || (!previous && value !== null && this.entries.size >= 256))
+    if (size > maxCharacters || (!previous && value !== null && this.entries.size >= maxVariables))
       throw new DomainError('VARIABLE_LIMIT')
     if (value === null) this.entries.delete(id)
     else this.entries.set(id, { characterId, name, value })
@@ -49,7 +53,7 @@ export class VariableTurn {
   }
 
   // Later speakers can read prior turns. Each speaker has access only to their own private variables.
-  speaker(characterId: string | null) {
+  speaker(characterId: string | null, temporary = false) {
     const writes: VariableChange[] = []
     const change = (privateScope: boolean, name: string, value: string | null) => {
       if (privateScope && !characterId) throw new DomainError('INVALID_VARIABLE')
@@ -86,27 +90,39 @@ export class VariableTurn {
     // Lore scans may repeat. Stage writes only from approved preset blocks, once across all tool rounds.
     const pending = new Map<string, Map<string, VariableChange>>()
     const confirmed = new Map<string, VariableChange>()
+    let temporarySize = 0
     return {
       tool,
       writes,
       resolve: (name: string, args: readonly string[], block: string | undefined, writable: boolean) => {
+        if (scopeMacros.has(name)) return this.scoped?.(name, args)
         const write = mutations.has(name)
-        if (write ? !writable || !block || !this.state.macros : !isSharedRead(name) && name !== 'getprivate') return
-        const privateScope = name === 'getprivate' || name === 'setprivate'
+        const privateScope = name === 'getprivate' || name === 'setprivate' || name === 'getprivatepath'
+        const canAssign = this.state.macros || (temporary && !privateScope)
+        if (write ? !writable || !block || !canAssign : !isSharedRead(name) && !privateScope) return
         const parsed = variableName.safeParse(args[0])
         const indexed = name === 'getvarkey' || name === 'getvarindex' || name === 'setvarkey' || name === 'setvarindex'
-        const arity = indexed ? (write ? 3 : 2) : ['setvar', 'setprivate', 'addvar'].includes(name) ? 2 : 1
+        const path = name === 'getpath' || name === 'getprivatepath'
+        const arity = path
+          ? Math.max(2, args.length)
+          : indexed
+            ? write
+              ? 3
+              : 2
+            : ['setvar', 'setprivate', 'addvar'].includes(name)
+              ? 2
+              : 1
         if (!parsed.success || args.length !== arity) {
           if (write) throw new DomainError('INVALID_VARIABLE')
           return
         }
-        if (name === 'getprivate' && !characterId) return ''
+        if (privateScope && !write && !characterId) return ''
         const id = key(privateScope ? characterId : null, parsed.data)
         // A staged deletion hides the old value in this block. Messages and cards read only committed branch values.
         const staged = block ? (pending.get(block)?.get(id) ?? confirmed.get(id)) : undefined
         const previous = (staged ?? this.entries.get(id))?.value ?? undefined
         if (!write) {
-          if (indexed) return readKey(previous, args[1]!)
+          if (indexed || path) return readKey(previous, args[1]!, args.slice(2))
           if (name === 'hasvar' || name === 'varexists') return String(previous !== undefined)
           return previous ?? ''
         }
@@ -133,10 +149,16 @@ export class VariableTurn {
             value = args[1]!
         }
         const entry = change(privateScope, parsed.data, value)
-        const bucket = pending.get(block!) ?? new Map<string, VariableChange>()
+        // Temporary assignments live only in the speaker's ordered template evaluation. No value
+        // enters the tool state, the next speaker's view or the persistent write queue.
+        const bucket = temporary ? confirmed : (pending.get(block!) ?? new Map<string, VariableChange>())
+        if (temporary) {
+          temporarySize += (entry.value?.length ?? 0) - (bucket.get(id)?.value?.length ?? 0)
+          if (temporarySize > maxCharacters) throw new DomainError('VARIABLE_LIMIT')
+        }
         bucket.set(id, entry)
-        if (bucket.size > 256) throw new DomainError('VARIABLE_LIMIT')
-        pending.set(block!, bucket)
+        if (bucket.size > maxVariables) throw new DomainError('VARIABLE_LIMIT')
+        if (!temporary) pending.set(block!, bucket)
         return name === 'incvar' || name === 'decvar' ? value! : ''
       },
       // Only required blocks and assignments without output may affect later templates before budget allocation.

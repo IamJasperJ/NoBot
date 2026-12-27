@@ -15,6 +15,6 @@ export function participantNames(user: string, char: string, actors: Actor[], sp
             .map((a) => a.name)
             .join(', ')
         : char,
-    notchar: [...actors.filter((a) => a.id !== speaker).map((a) => a.name), user].join(', '),
+    notchar: [...actors.filter((a) => a.id !== speaker && !a.muted).map((a) => a.name), user].join(', '),
   }
 }

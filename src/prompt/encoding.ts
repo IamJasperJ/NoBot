@@ -36,7 +36,7 @@ function createEncoder(encoding: 'cl100k_base' | 'o200k_base') {
     }
     return total + count(text.slice(from))
   }
-  return { encoding, measure }
+  return { encoding, measure, ids: (text: string) => encoder.encode_ordinary(text) }
 }
 
 // Share a bounded cache of digests and counts per encoding, never prompt text.

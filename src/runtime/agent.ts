@@ -2,6 +2,8 @@ import { Agent } from '@earendil-works/pi-agent-core'
 import { contentText } from '@earendil-works/pi-ai'
 import { DomainError } from '../i18n/index.ts'
 import type { GenerationPlan } from '../prompt/generation.ts'
+import { type Alternative, completionOptions } from '../providers/completions.ts'
+import type { EndpointKey } from '../providers/endpoints.ts'
 import { modelRequest, models, redactKeys } from '../providers/models.ts'
 import { usageLink } from '../providers/oauth.ts'
 import { applyMessageNames, type PromptPolicy } from '../providers/prompt.ts'
@@ -18,13 +20,19 @@ export function createChatAgent() {
 }
 
 export async function configureAgent(agent: Agent, modelName: string) {
-  const { model, oauth, apiKey } = await modelRequest(modelName)
+  const { model, oauth, apiKey, connection } = await modelRequest(modelName)
   agent.state.model = model
   agent.getApiKey = () => apiKey
-  return oauth
+  return { oauth, connection }
 }
 
-export function configureGeneration(agent: Agent, plan: GenerationPlan, policy: PromptPolicy) {
+export function configureGeneration(
+  agent: Agent,
+  plan: GenerationPlan,
+  policy: PromptPolicy,
+  connection?: EndpointKey,
+) {
+  const alternatives: Alternative[] = []
   agent.state.thinkingLevel = agent.state.model.reasoning ? plan.thinking : 'off'
   // NoBot already budgets compatible requests. Pi's simplified API would reserve another 4096 tokens.
   agent.streamFunction = (selected, context, options) => {
@@ -37,9 +45,14 @@ export function configureGeneration(agent: Agent, plan: GenerationPlan, policy: 
       }
     }
     return selected.provider === 'compatible'
-      ? models.stream(selected, context, { ...request, maxTokens: plan.budget.output })
+      ? models.stream(selected, context, {
+          ...request,
+          ...completionOptions(connection, selected, plan.completion, alternatives),
+          maxTokens: plan.budget.output,
+        })
       : models.streamSimple(selected, context, request)
   }
+  return alternatives
 }
 
 // Provider text is for the requesting client only. Keep it out of exception messages and structured logs.

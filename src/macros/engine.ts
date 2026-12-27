@@ -10,7 +10,19 @@ export interface ReadOnlyOutlets {
 
 export type Variables = Record<string, string | ((args: readonly string[]) => string | undefined)>
 
+export interface MacroState {
+  visibleCount?: () => number
+  lastGenerationType?: string
+  firstIncludedMessageId?: number
+  firstDisplayedMessageId?: number
+  isMobile?: boolean
+  currentSwipeId?: () => number | undefined
+  lastSwipeId?: () => number | undefined
+}
+
 export interface MacroOptions {
+  state?: MacroState
+  pendingMessages?: number
   variables?: Pick<SpeakerVariables, 'resolve'> & Partial<Pick<SpeakerVariables, 'finishBlock'>>
   block?: string
   history?: readonly Readonly<{ role: 'user' | 'assistant'; text: string; timestamp?: number }>[]
@@ -21,6 +33,10 @@ export interface MacroOptions {
   literal?: (text: string) => string
   transformValue?: (value: string) => string
   resolve?: (name: string, args: readonly string[]) => string | undefined
+}
+
+function truth(value: string) {
+  return !/^(false|0|off|no|)$/i.test(value.trim())
 }
 
 const maxDepth = 16
@@ -54,6 +70,8 @@ function makeTag(text: string, start: number, end: number, parts: string[]): Tag
   if (id.startsWith('.') || id.startsWith('$')) {
     return { start, end, name: id[0]!, args: [text.slice(start + 2, end - 2).trim()] }
   }
+  const clock = /^time_(UTC[+-]\d{1,2})$/i.exec(id)
+  if (clock && !parts.length) return { start, end, name: 'time', args: [clock[1]!], preserve }
   const spaced = /^([\w.-]+|\/\/)(?:\s*:\s*|\s+)([\s\S]*)$/.exec(id)
   if (spaced) parts.unshift(spaced[2]!)
   let name = (spaced?.[1] ?? id).toLowerCase()
@@ -68,6 +86,9 @@ const scopeArgs = new Map([
   ['comment', 0],
   ['trim', 0],
   ['reverse', 0],
+  ['upper', 0],
+  ['lower', 0],
+  ['length', 0],
   ['setvar', 1],
   ['setprivate', 1],
   ['addvar', 1],
@@ -275,7 +296,20 @@ export function expandTemplate(
       if (count > maxLength) limit()
       return (name === 'space' ? ' ' : '\n').repeat(count)
     }
-    if (name === 'reverse' && args.length === 1) return Array.from(args[0]!).reverse().join('')
+    if (args.length === 1) {
+      const value = args[0]!
+      if (name === 'reverse') return Array.from(value).reverse().join('')
+      if (name === 'upper') return value.toUpperCase()
+      if (name === 'lower') return value.toLowerCase()
+      if (name === 'length') return String(Array.from(value).length)
+      if (name === 'not') return String(!truth(value))
+    }
+    if (args.length === 2) {
+      if (name === 'eq') return String(args[0] === args[1])
+      if (name === 'contains') return String(args[0]!.includes(args[1]!))
+      if (name === 'startswith') return String(args[0]!.startsWith(args[1]!))
+      if (name === 'endswith') return String(args[0]!.endsWith(args[1]!))
+    }
     if (name === 'roll' && args.length === 1) {
       const match = /^(?:(\d*)d)?(\d+)(?:\s*([+-])\s*(\d+))?$/i.exec(args[0]!)
       if (!match) return
@@ -291,13 +325,23 @@ export function expandTemplate(
     }
     if (!args.length) {
       if (name === 'noop') return ''
+      if (name === 'ismobile' && options?.state?.isMobile !== undefined) return String(options.state.isMobile)
+      if (name === 'lastgenerationtype') return options?.state?.lastGenerationType ?? ''
+      if (name === 'currentswipeid') return String(options?.state?.currentSwipeId?.() ?? '')
+      if (name === 'lastswipeid') return String(options?.state?.lastSwipeId?.() ?? '')
+      if (name === 'firstincludedmessageid')
+        return String(options?.state?.firstIncludedMessageId ?? (options?.history?.length ? 0 : ''))
+      if (name === 'firstdisplayedmessageid' && options?.state?.firstDisplayedMessageId !== undefined)
+        return String(options.state.firstDisplayedMessageId)
       if (name === 'lastmessage') return options?.history?.at(-1)?.text ?? ''
       if (name === 'lastusermessage' || name === 'lastcharmessage') {
         const role = name === 'lastusermessage' ? 'user' : 'assistant'
         return options?.history?.findLast((m) => m.role === role)?.text ?? ''
       }
       if (name === 'lastmessageid' || name === 'allchatrange') {
-        const length = options?.history?.length ?? 0
+        const length = options?.state?.visibleCount
+          ? options.state.visibleCount() + (options.pendingMessages ?? 0)
+          : (options?.history?.length ?? 0)
         return length ? `${name === 'allchatrange' ? '0-' : ''}${length - 1}` : ''
       }
     }
@@ -331,7 +375,7 @@ export function expandTemplate(
       append(literal(source.slice(cursor, tag.start), captures))
       const { name, args, close } = tag
       cursor = endOf(tag, source)
-      if (name === 'trim' && !args.length && !close) {
+      if (name === 'trim' && args.length <= 1 && !close) {
         trim = true
         while (pieces.length) {
           const piece = pieces.pop()!
@@ -358,8 +402,19 @@ export function expandTemplate(
       let value: string | undefined
       if (name === '//' || name === 'comment') value = ''
       else if (name === '.' && !tag.malformed) value = shorthand(args[0]!, writable)
-      else if (name === 'if') {
-        if (!tag.malformed && ((close && args.length === 1) || args.length === 2)) {
+      else if ((name === 'and' || name === 'or') && args.length && !close) {
+        const want = name === 'or'
+        for (const [index, arg] of args.entries()) {
+          const flag = child(arg, index, false, false)
+          if (unknown !== before) {
+            value = undefined
+            break
+          }
+          value = String(truth(flag))
+          if (truth(flag) === want) break
+        }
+      } else if (name === 'if') {
+        if (!tag.malformed && (close ? args.length === 1 : args.length === 2)) {
           const [test, inline] = args
           const key = test!.replace(/^!\s*/, '')
           const field = key.toLowerCase()
@@ -371,7 +426,7 @@ export function expandTemplate(
                 ? child(key, 0, false, false)
                 : lookup(field, [], position)
           if (flag !== undefined && unknown === before) {
-            const chosen = !/^(false|0|off|no|)$/i.test(flag.trim()) !== test!.startsWith('!')
+            const chosen = truth(flag) !== test!.startsWith('!')
             const branch =
               inline !== undefined
                 ? inlineBranch(inline, depth + 1, chosen)

@@ -5,6 +5,7 @@ import { deepseekProvider } from '@earendil-works/pi-ai/providers/deepseek'
 import { googleProvider } from '@earendil-works/pi-ai/providers/google'
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai'
 import { openaiCodexProvider } from '@earendil-works/pi-ai/providers/openai-codex'
+import type { RequestFields } from '../../shared/endpoints.ts'
 import { DomainError } from '../i18n/index.ts'
 import { credentials, readProviderKey, setProviderKey } from './credentials.ts'
 import { endpoint, endpointKey, redactEndpointKeys } from './endpoints.ts'
@@ -92,7 +93,8 @@ export function listModels(provider: string) {
 }
 
 // Split only at the first slash because model IDs can contain slashes.
-export function resolveModel(name: string): Model<Api> {
+export type ResolvedModel = Model<Api> & { requestFields?: RequestFields }
+export function resolveModel(name: string): ResolvedModel {
   const slash = name.indexOf('/')
   if (slash < 1 || slash === name.length - 1) {
     throw new DomainError('INVALID_MODEL_NAME')
@@ -112,7 +114,8 @@ export function resolveModel(name: string): Model<Api> {
       name: profile ? `${profile.name} · ${modelId}` : modelId,
       api: 'openai-completions',
       baseUrl: '',
-      reasoning: false,
+      reasoning: profile?.reasoning ?? false,
+      ...(profile && { requestFields: { body: profile.body, omit: profile.omit } }),
       // Custom endpoints lack standard capability metadata. Send OpenAI requests and surface any rejection to the user.
       input: ['text', 'image'],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -121,7 +124,7 @@ export function resolveModel(name: string): Model<Api> {
       compat: {
         supportsStore: false,
         supportsDeveloperRole: false,
-        supportsReasoningEffort: false,
+        supportsReasoningEffort: profile?.reasoning ?? false,
         maxTokensField: 'max_tokens',
       },
     }
@@ -161,11 +164,17 @@ export function defaultModel() {
 export async function modelRequest(name: string) {
   const model = resolveModel(name)
   if (name.startsWith('endpoint-')) {
-    const { apiKey, baseUrl } = endpointKey(name.slice(0, name.indexOf('/')))
-    return { oauth: false, apiKey, model: { ...model, baseUrl } }
+    const connection = endpointKey(name.slice(0, name.indexOf('/')))
+    // Pi's OpenAI client requires a key at construction. Anonymous requests omit authorization on the wire.
+    return {
+      oauth: false,
+      apiKey: connection.apiKey || 'unused',
+      model: { ...model, baseUrl: connection.baseUrl },
+      connection,
+    }
   }
   const { oauth, apiKey, baseUrl } = await providerConfig(model.provider)
   if (!oauth && !apiKey) throw new DomainError('MODEL_NOT_CONFIGURED')
   if (model.provider === 'compatible' && !baseUrl) throw new DomainError('MODEL_ENDPOINT_REQUIRED')
-  return { oauth, apiKey, model: apiKey && baseUrl ? { ...model, baseUrl } : model }
+  return { oauth, apiKey, connection: undefined, model: apiKey && baseUrl ? { ...model, baseUrl } : model }
 }

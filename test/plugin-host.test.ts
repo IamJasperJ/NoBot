@@ -6,6 +6,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { type PluginValues, type PluginView, pluginManifest } from '../shared/plugins.ts'
 import { ChatStore } from '../src/chats/store.ts'
+import { PluginHost } from '../src/plugins/host.ts'
+import type { PluginContext } from '../src/plugins/instance.ts'
 import { createApp } from '../src/server/app.ts'
 
 const manifest = pluginManifest.parse({
@@ -154,4 +156,240 @@ test('A new host restores enabled plugins from disk and leaves disabled plugins 
   assert.deepEqual(await host.list(), [disabled])
   assert.equal(host.loads(), 0)
   assert.equal(host.read(), 'hello')
+})
+test('Only successfully activated panels with declared settings are published', async (t) => {
+  const { service } = fixture()
+  t.after(() => service.close())
+  const { plugins } = service
+  const panel = { title: 'Palette', html: '<p>Example</p>', fields: ['prefix'] }
+  await plugins.register(manifest, async () => ({
+    activate(ctx) {
+      const mode = ctx.config.prefix
+      if (mode === 'unknown') ctx.panel({ ...panel, fields: ['missing'] })
+      else if (mode === 'oversize') ctx.panel({ ...panel, html: 'a'.repeat(512 * 1024 + 1) })
+      else {
+        ctx.panel(panel)
+        if (mode === 'duplicate') ctx.panel(panel)
+      }
+    },
+  }))
+  const save = (revision: number, prefix: string) =>
+    plugins.update(manifest.id, { enabled: true, revision, values: { prefix } })
+  assert.throws(() => plugins.panel(manifest.id, 0))
+  assert.deepEqual((await save(0, 'good')).panel, { title: panel.title, fields: panel.fields })
+  for (const mode of ['unknown', 'oversize', 'duplicate']) {
+    await assert.rejects(save(1, mode))
+    assert.equal(plugins.panel(manifest.id, 1), panel.html)
+  }
+  await save(1, 'updated')
+  assert.throws(() => plugins.panel(manifest.id, 1), { code: 'PLUGIN_SETTINGS_CONFLICT' })
+})
+
+test('Plugin secrets stay in auth storage, never echo in views, and clear when bound URL changes', async (t) => {
+  const { service } = fixture()
+  t.after(() => service.close())
+  const { plugins } = service
+  let seen: string | undefined
+  await plugins.register(
+    {
+      apiVersion: 1,
+      id: 'vault',
+      name: 'Vault',
+      version: '1.0.0',
+      settings: [
+        { key: 'baseUrl', type: 'text', label: 'URL', default: 'https://a.example/v1' },
+        { key: 'apiKey', type: 'secret', label: 'Key', urlKey: 'baseUrl' },
+      ],
+    },
+    () => ({
+      activate({ secret }) {
+        seen = secret('apiKey')
+      },
+    }),
+  )
+  const first = await plugins.update('vault', {
+    enabled: true,
+    revision: 0,
+    values: { baseUrl: 'https://a.example/v1' },
+    secrets: { apiKey: 'sk-123456' },
+  })
+  assert.equal(seen, 'sk-123456')
+  assert.deepEqual(first.secrets, ['apiKey'])
+  assert.doesNotMatch(JSON.stringify(first), /sk-123456/)
+
+  const changedUrl = await plugins.update('vault', {
+    enabled: true,
+    revision: 1,
+    values: { baseUrl: 'https://b.example/v1' },
+  })
+  assert.equal(seen, undefined)
+  assert.equal(changedUrl.secrets, undefined)
+})
+
+test('A competing revision rolls back a candidate without publishing hooks or replacing its saved secret', async (t) => {
+  const { service, read } = fixture()
+  t.after(() => service.close())
+  const { plugins, store } = service
+  const id = 'competing'
+  const secret = () => store.pluginSettings.secrets(id, new Map([['key', undefined]])).get('key')
+  const ready = Promise.withResolvers<void>()
+  const finish = Promise.withResolvers<void>()
+  const aborted: AbortSignal[] = []
+  await plugins.register(
+    { apiVersion: 1, id, name: id, version: '1', settings: [{ key: 'key', label: 'Key', type: 'secret' }] },
+    () => ({
+      async activate(context) {
+        aborted.push(context.signal)
+        context.hooks.transformInput(() => context.secret('key'))
+        context.panel({ title: 'Test', html: '<p>Example</p>' })
+        if (aborted.length === 2) {
+          ready.resolve()
+          await finish.promise
+        }
+      },
+    }),
+  )
+  const save = (revision: number, key: string) =>
+    plugins.update(id, { enabled: true, values: {}, revision, secrets: { key } })
+  await save(0, 'old')
+  const panel = plugins.surface(id, 1)
+  const pending = save(1, 'candidate')
+  await ready.promise
+  assert.equal(read(), 'old')
+  assert.equal(secret(), 'old')
+  store.pluginSettings.write(id, 1, { enabled: true, values: {} })
+  finish.resolve()
+  await assert.rejects(pending, { code: 'PLUGIN_SETTINGS_CONFLICT' })
+  assert.equal(secret(), 'old')
+  assert.equal(read(), 'old')
+  assert.equal(panel.signal.aborted, false)
+  assert.deepEqual(
+    aborted.map((a) => a.aborted),
+    [false, true],
+  )
+})
+
+test('Retired panels lose access immediately while in-flight hooks keep the original secret', async (t) => {
+  const store = new ChatStore(new DatabaseSync(':memory:'))
+  const pending = Promise.withResolvers<void>()
+  const host = new PluginHost(
+    store,
+    () => '',
+    () => [pending.promise],
+  )
+  t.after(async () => {
+    pending.resolve()
+    await host.close()
+    store.close()
+  })
+  const id = 'rotation'
+  const instances: PluginContext[] = []
+  await host.register(
+    { apiVersion: 1, id, name: id, version: '1', settings: [{ key: 'key', label: 'Key', type: 'secret' }] },
+    () => ({
+      activate(context) {
+        instances.push(context)
+        context.panel({ title: 'Panel', html: '<p>ready</p>' })
+      },
+    }),
+  )
+  await host.update(id, { enabled: true, revision: 0, values: {}, secrets: { key: 'one' } })
+  const { signal } = host.surface(id, 1)
+  await host.update(id, { enabled: true, revision: 1, values: {}, secrets: { key: 'two' } })
+  assert.equal(signal.aborted, true)
+  assert.equal(instances[0]!.signal.aborted, false)
+  assert.equal(instances[0]!.secret('key'), 'one')
+  assert.equal(instances[1]!.secret('key'), 'two')
+  assert.throws(() => instances[0]!.panel({ title: 'Late', html: 'no' }))
+  pending.resolve()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(instances[0]!.signal.aborted, true)
+  assert.equal(instances[0]!.secret('key'), undefined)
+})
+
+test('Equal-priority observers and filters retain registration order after replacement and rollback', async (t) => {
+  const { service, read } = fixture()
+  t.after(() => service.close())
+  const { store, plugins } = service
+  const events: string[] = []
+  const save = (id: string, revision: number, prefix: string) =>
+    plugins.update(id, { revision, enabled: true, values: { prefix } })
+  for (const id of ['a', 'b']) {
+    await plugins.register({ ...manifest, id }, () => ({
+      activate({ hooks, config }) {
+        hooks.transformInput(({ text }) => text + config.prefix)
+        hooks.on('chat.selected', () => events.push(String(config.prefix)))
+      },
+    }))
+    await save(id, 0, id)
+  }
+  function check(prefix: string) {
+    assert.equal(read(), `hello${prefix}b`)
+    store.hooks.emit('chat.selected', { worldId: 1, chatId: null })
+    assert.deepEqual(events.splice(0), [prefix, 'b'])
+  }
+  check('a')
+  await save('a', 1, 'A')
+  check('A')
+  store.pluginSettings.write('a', 2, { enabled: true, values: { prefix: 'race' } })
+  await assert.rejects(save('a', 2, 'failed'), { code: 'PLUGIN_SETTINGS_CONFLICT' })
+  check('A')
+})
+test('Retiring a plugin cancels resource tasks even if an unrelated generation is pending', async (t) => {
+  const store = new ChatStore(new DatabaseSync(':memory:'))
+  const running = Promise.withResolvers<void>()
+  const host = new PluginHost(
+    store,
+    () => '',
+    () => [running.promise],
+  )
+  t.after(async () => {
+    running.resolve()
+    await host.close()
+    store.close()
+  })
+  const started = Promise.withResolvers<AbortSignal>()
+  const finished = Promise.withResolvers<void>()
+  await host.register({ ...manifest, resources: { discover: 'Check' } }, () => ({
+    activate({ resource }) {
+      resource(async (_, signal) => {
+        started.resolve(signal)
+        await finished.promise
+        return { message: 'late' }
+      })
+    },
+  }))
+  const update = (revision: number, enabled: boolean) => host.update(manifest.id, { revision, enabled, values: {} })
+  await update(0, true)
+  const task = host.resource(manifest.id, { op: 'discover' }, new AbortController().signal)
+  const failure = assert.rejects(task, { code: 'PLUGIN_RESOURCE_FAILED' })
+  const signal = await started.promise
+  await update(1, false)
+  finished.resolve()
+  assert.ok(signal.aborted)
+  await failure
+})
+
+test('A changed manifest never returns obsolete fields or a value that is now a secret', async (t) => {
+  const { service } = fixture()
+  t.after(() => service.close())
+  const { store, plugins } = service
+  const id = 'changed'
+  store.pluginSettings.write(id, 0, {
+    enabled: true,
+    values: { token: 'formerly-public', gone: 'obsolete', prefix: 'keep' },
+  })
+  await plugins.register(
+    { ...manifest, id, settings: [...manifest.settings, { key: 'token', type: 'secret', label: 'Token' }] },
+    () => ({
+      activate() {
+        assert.fail('The configuration needs review')
+      },
+    }),
+  )
+  const view = plugins.list()[0]!
+  assert.equal(view.active, false)
+  assert.ok(view.error)
+  assert.deepEqual(view.values, { prefix: 'keep' })
+  assert.doesNotMatch(JSON.stringify(view), /formerly-public|obsolete/)
 })

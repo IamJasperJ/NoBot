@@ -1,12 +1,13 @@
 import type { Context } from 'hono'
 import { z } from 'zod'
-import { replyModes } from '../../shared/group.ts'
+import { groupGeneration, replyModes } from '../../shared/group.ts'
 import { characterBook } from '../characters/character.ts'
 import type { ChatStore } from '../chats/store.ts'
 import { Conflict, DomainError, type Translator } from '../i18n/index.ts'
 import type { createBookImports } from '../imports/books.ts'
 import type { createCardImports } from '../imports/cards.ts'
 import { quickReplies } from '../play/schema.ts'
+import type { PanelSessions } from '../plugins/panels.ts'
 import { noteSchema } from '../prompt/preset.ts'
 import type { Generations } from '../runtime/generations.ts'
 import type { LoginManager } from '../runtime/login.ts'
@@ -14,6 +15,7 @@ import { modelSchema } from '../storage/preferences.ts'
 
 export const importSource = z.string().trim().min(1).max(4096)
 export interface Services {
+  panels: PanelSessions
   cardImports: ReturnType<typeof createCardImports>
   bookImports: ReturnType<typeof createBookImports>
   store: ChatStore
@@ -73,6 +75,7 @@ export const options = z
     title: short.trim().min(1),
     mode: z.enum(replyModes),
     allowSelfReplies: z.boolean(),
+    groupGeneration,
     quickReplies,
     pinned: z.boolean(),
     scene: text,

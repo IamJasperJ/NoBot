@@ -1,8 +1,11 @@
 import type { Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import { z } from 'zod'
+import { browserContext } from '../../shared/generation.ts'
+import { imageUrl, messageImages } from '../../shared/images.ts'
 import { removalRequest } from '../../shared/removal.ts'
 import type { ChatCursor } from '../chats/store.ts'
+import { Conflict } from '../i18n/index.ts'
 import { exportHistory } from '../play/exchange.ts'
 import { resolveModel } from '../providers/models.ts'
 import { isBusy } from '../runtime/generations.ts'
@@ -30,6 +33,7 @@ export function chatView({ store, jobs }: Services, chat: ChatCursor) {
     objects: store.atlas.points(chat).map(({ detail: _, ...item }) => item),
     cursor: chat,
     options: store.options(chat),
+    group: store.groups.current(chat),
     members: store.participants.summary(chat),
     messages: store.timeline.page(chat),
     run: jobs.current(chat) ?? null,
@@ -52,8 +56,9 @@ export function chatRoutes(app: Hono, services: Services) {
     const matches = await store.timeline.searchWorld(worldId(c), { ...query, limit: query.limit + 1 }, c.req.raw.signal)
     return sendPage(c, matches, query.limit)
   })
+  const catalog = filters.extend({ group: key.optional() })
   app.get(root, (c) => {
-    const query = filters.parse(c.req.query())
+    const query = catalog.parse(c.req.query())
     return sendPage(c, store.timeline.list(worldId(c), { ...query, limit: query.limit + 1 }), query.limit)
   })
   app.post(root, async (c) => {
@@ -126,6 +131,28 @@ export function chatRoutes(app: Hono, services: Services) {
     const data = await input(c, z.strictObject({ revision: rev, id }))
     return c.json(store.switchTo(cursor(c, services, data.revision), data.id, false).cursor)
   })
+  app.post(`${path}/messages/:id/illustrations`, async (c) => {
+    const data = await input(
+      c,
+      z.union([
+        z.strictObject({ revision: rev, images: messageImages }),
+        z.strictObject({ revision: rev, select: imageUrl }),
+        z.strictObject({ revision: rev, remove: imageUrl }),
+      ]),
+    )
+    const chat = cursor(c, services, data.revision)
+    const messageId = id.parse(Number(c.req.param('id')))
+    if ('remove' in data) return c.json(store.timeline.removeIllustration(chat, messageId, data.remove))
+    return c.json(
+      store.timeline.illustration(chat, messageId, 'images' in data ? data.images : [data.select], 'images' in data),
+    )
+  })
+  app.get(`${path}/messages/:id/passage`, (c) => {
+    const chat = cursor(c, services)
+    const revision = rev.parse(Number(c.req.query('revision')))
+    if (chat.revision !== revision) throw new Conflict('CHAT_REVISION_CONFLICT')
+    return c.json(store.timeline.passage(chat, id.parse(Number(c.req.param('id')))))
+  })
   app.get(`${path}/messages/:id/alternatives`, (c) =>
     c.json(store.alternatives(cursor(c, services), id.parse(Number(c.req.param('id'))))),
   )
@@ -168,9 +195,10 @@ export function chatRoutes(app: Hono, services: Services) {
   })
 
   app.post(`${path}/runs`, async (c) => {
-    const data = await input(c, z.strictObject({ revision: rev, operation }))
+    const data = await input(c, z.strictObject({ revision: rev, operation, browser: browserContext.optional() }))
     const chat = cursor(c, services, data.revision)
-    return c.json(jobs.start(chat, data.operation).state, 202)
+    const context = services.panels.context(chat, data.operation, data.browser)
+    return c.json(jobs.start(chat, data.operation, context).state, 202)
   })
 
   app.delete(`${path}/runs/:id`, (c) => {

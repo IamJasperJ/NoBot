@@ -2,14 +2,16 @@ import { contentText, type Message } from '@earendil-works/pi-ai'
 import { z } from 'zod'
 import { type Activated, activateLore, insertionOrder } from '../lore/activation.ts'
 import type { LoreEntry } from '../lore/store.ts'
+import type { MacroState } from '../macros/engine.ts'
 import type { SpeakerVariables } from '../variables/runtime.ts'
 import type { Block } from './blocks.ts'
+import { dialogueExamples } from './card-fields.ts'
 import type { Round } from './context.ts'
 import { type Customization, selectLore } from './customize.ts'
 import { isDialogue, scanHistory } from './history.ts'
 import type { Definition } from './preset.ts'
 import { promptRole } from './preset.ts'
-import { dialogueExamples, macros } from './templates.ts'
+import { macros } from './templates.ts'
 import type { TokenMeter } from './token-counter.ts'
 
 const depthPrompt = z.object({
@@ -27,6 +29,7 @@ export function macroHistory(messages: Message[], now: number, text?: string) {
 }
 
 interface Context {
+  state?: MacroState
   now: number
   locale?: 'zh' | 'en'
   randomSeed?: string
@@ -47,6 +50,7 @@ export function prepareWorldInfo(
   round: Round,
   index: number,
   {
+    state,
     previous,
     scanMessages,
     text,
@@ -78,6 +82,8 @@ export function prepareWorldInfo(
     },
   }
   const macroOptions = {
+    state: state ?? { lastGenerationType: trigger },
+    pendingMessages: text === undefined ? 0 : 1,
     now,
     locale,
     randomSeed,
@@ -98,7 +104,7 @@ export function prepareWorldInfo(
   const useNote =
     !!note?.interval && (note.interval === 1 || (round.clock.turn > 0 && round.clock.turn % note.interval === 0))
   const positions = new Map<string, Activated[]>()
-  let loreKeys: string[] = []
+  const activated: { key: string; title: string; reason: Activated['reason']; position: LoreEntry['position'] }[] = []
   const books = hooks?.flow.has('lore') ? selectLore(hooks, person.books) : person.books
   if (books.length) {
     const { accepted, excluded: unused } = activateLore(books, {
@@ -122,7 +128,8 @@ export function prepareWorldInfo(
         injected: useNote && note?.scan && scanNote ? expand(note.text) : '',
       },
     })
-    loreKeys = accepted.map((item) => item.key)
+    for (const { key, entry, reason } of accepted)
+      activated.push({ key, title: entry.title, reason, position: entry.position })
     for (const item of unused) excluded.push({ id: item.key, reason: item.reason })
     for (const item of insertionOrder(accepted)) {
       const { position, outletName } = item.entry
@@ -184,7 +191,8 @@ export function prepareWorldInfo(
     ...templates,
     outletLookup,
     macroOptions,
-    loreKeys,
+    loreKeys: activated.map((item) => item.key),
+    activated,
     references,
     excluded,
     emitLore,

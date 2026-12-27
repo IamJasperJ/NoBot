@@ -21,7 +21,16 @@ export function openDatabase() {
       api_key TEXT NOT NULL, context_window INTEGER NOT NULL, max_tokens INTEGER NOT NULL,
       revision INTEGER NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS endpoint_options (
+      endpoint TEXT PRIMARY KEY REFERENCES endpoints(id) ON DELETE CASCADE,
+      headers TEXT NOT NULL CHECK(json_valid(headers)),
+      settings TEXT NOT NULL CHECK(json_valid(settings))
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS oauth (provider TEXT PRIMARY KEY, credential TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS plugin_secrets (
+      plugin TEXT NOT NULL, name TEXT NOT NULL, secret TEXT NOT NULL, base_url TEXT,
+      PRIMARY KEY (plugin, name)
+    ) STRICT;
   `)
   db.exec('PRAGMA busy_timeout=0')
   database = db

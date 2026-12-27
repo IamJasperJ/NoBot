@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { HookBus } from '../hooks/bus.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { transaction } from '../storage/database.ts'
+import { DEFAULT_WORLD_ID } from '../worlds/world.ts'
 import {
   type Character,
   type CharacterData,
@@ -58,6 +59,24 @@ export class CharacterStore {
         name: String(row.name),
         avatar: row.avatar === null ? null : String(row.avatar),
       }))
+  }
+
+  // Fetch only visible tag references when the filter opens. The normal cast list stays lightweight.
+  tags(world: number) {
+    const rows = this.db.prepare(`SELECT c.id,
+        coalesce(json_extract(w.overrides,'$.tags'),json_extract(c.definition,'$.tags')) AS tags
+      FROM characters c LEFT JOIN world_characters w ON w.character_id=c.id AND w.world_id=$world
+      WHERE c.archived_at IS NULL AND ($world=$defaultWorld OR w.character_id IS NOT NULL)
+      ORDER BY c.updated_at DESC,c.id`)
+    const tags = new Map<string, string[]>()
+    for (const row of rows.iterate({ world, defaultWorld: DEFAULT_WORLD_ID })) {
+      for (const tag of JSON.parse(String(row.tags ?? '[]')) as string[]) {
+        const ids = tags.get(tag)
+        if (ids) ids.push(String(row.id))
+        else tags.set(tag, [String(row.id)])
+      }
+    }
+    return Array.from(tags, ([tag, ids]) => ({ tag, ids }))
   }
 
   catalog(query: CatalogQuery = {}) {

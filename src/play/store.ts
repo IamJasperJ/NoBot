@@ -198,8 +198,11 @@ export class PlayStore {
         !messageId ||
         !this.db
           .prepare(`${segments} SELECT 1 FROM messages m
-        WHERE m.chat_id=$chat AND m.id=$id AND EXISTS(SELECT 1 FROM selected WHERE m.id BETWEEN first_id AND last_id)`)
-          .get({ chat: chat.id, leaf: chat.leaf, world: chat.worldId, id: messageId })
+        WHERE m.chat_id=$chat AND m.id=$id AND (
+          EXISTS(SELECT 1 FROM selected WHERE m.id BETWEEN first_id AND last_id)
+          OR EXISTS(SELECT 1 FROM checkpoints WHERE id=$replace AND chat_id=$chat AND message_id=$id)
+        )`)
+          .get({ chat: chat.id, leaf: chat.leaf, world: chat.worldId, id: messageId, replace: replace ?? null })
       )
         throw new DomainError('MESSAGE_OFF_PATH')
       const id = replace ?? randomUUID()

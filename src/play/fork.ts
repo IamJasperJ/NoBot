@@ -21,6 +21,12 @@ function copyRoster(db: DatabaseSync, from: number, to: number) {
   for (const { id } of db.prepare('SELECT id FROM chat_participants WHERE chat_id=? ORDER BY rowid').all(from))
     insert.run(randomUUID(), to, from, String(id))
   db.prepare('INSERT INTO group_chats(chat_id) SELECT ? FROM group_chats WHERE chat_id=?').run(to, from)
+  db.prepare('INSERT INTO chat_group_settings SELECT ?,generation FROM chat_group_settings WHERE chat_id=?').run(
+    to,
+    from,
+  )
+  db.prepare(`INSERT INTO group_sessions(chat_id,world_id,group_id)
+    SELECT ?,world_id,group_id FROM group_sessions WHERE chat_id=?`).run(to, from)
   // Preserve only the chat-local byline ID for former speakers. Never recreate deleted characters.
   db.prepare('INSERT INTO retired_speakers(chat_id,id) SELECT ?,id FROM retired_speakers WHERE chat_id=?').run(to, from)
 }
@@ -84,6 +90,9 @@ function copyStory(db: DatabaseSync, chat: ChatCursor, to: number, target: numbe
   db.prepare(`INSERT INTO message_images(message_id,position,image_id)
     SELECT ?+f.ordinal,i.position,i.image_id FROM temp.fork_path f
     CROSS JOIN message_images i ON i.message_id=f.source`).run(base)
+  db.prepare(`INSERT INTO message_illustrations(message_id,image_id,active)
+    SELECT ?+f.ordinal,i.image_id,i.active FROM temp.fork_path f
+    CROSS JOIN message_illustrations i ON i.message_id=f.source ORDER BY f.ordinal,i.rowid`).run(base)
   db.prepare(`INSERT INTO reply_steps(message_id,transcript,info)
     SELECT ?+f.ordinal,s.transcript,s.info FROM temp.fork_path f CROSS JOIN reply_steps s ON s.message_id=f.source`).run(
     base,
@@ -103,6 +112,9 @@ function copyStory(db: DatabaseSync, chat: ChatCursor, to: number, target: numbe
     SELECT ?,?+f.ordinal,v.character_id,v.name,v.value,v.generated FROM variable_changes v
     LEFT JOIN temp.fork_path f ON f.source=v.message_id
     WHERE v.chat_id=? AND (v.message_id IS NULL OR f.ordinal IS NOT NULL)`).run(to, base, chat.id)
+  db.prepare(`INSERT INTO variable_documents(scope,owner,world_id,message_id,version,data)
+    SELECT 'message',CAST(CAST(? AS INTEGER)+f.ordinal AS TEXT),v.world_id,?+f.ordinal,v.version,v.data FROM temp.fork_path f
+    CROSS JOIN variable_documents v ON v.message_id=f.source WHERE v.scope='message'`).run(base, base)
   copyLore(db, chat, to, base)
   db.exec('DROP TABLE temp.fork_path')
   return base + count
@@ -134,6 +146,9 @@ export function forkChat(db: DatabaseSync, { chat, messageId, title }: ForkReque
     ).run(id, chat.id)
     db.prepare(`INSERT INTO card_regex(chat_id,character_id,fingerprint,enabled)
       SELECT ?,character_id,fingerprint,enabled FROM card_regex WHERE chat_id=?`).run(id, chat.id)
+    db.prepare('INSERT INTO regex_paused SELECT ? FROM regex_paused WHERE chat_id=?').run(id, chat.id)
+    db.prepare(`INSERT INTO preset_regex(chat_id,preset_id,fingerprint,enabled)
+      SELECT ?,preset_id,fingerprint,enabled FROM preset_regex WHERE chat_id=?`).run(id, chat.id)
     const leaf = copyStory(db, chat, id, messageId)
     db.prepare('UPDATE chats SET active_leaf_id=? WHERE id=?').run(leaf, id)
     selectWorld(db, chat.worldId)

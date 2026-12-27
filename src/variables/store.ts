@@ -3,6 +3,7 @@ import { segments } from '../chats/branch-path.ts'
 import type { ChatCursor } from '../chats/store.ts'
 import { DomainError } from '../i18n/index.ts'
 import { transaction } from '../storage/database.ts'
+import { scopedReader, VariableDocuments } from './documents.ts'
 import { VariableTurn } from './runtime.ts'
 import {
   type VariableChange,
@@ -53,10 +54,12 @@ function loadVariables(db: DatabaseSync, chat: ChatCursor): VariableView {
 }
 
 export class VariableStore {
+  readonly documents: VariableDocuments
   private readonly db: DatabaseSync
   private readonly advance: (chat: ChatCursor) => ChatCursor
   constructor(db: DatabaseSync, advance: (chat: ChatCursor) => ChatCursor) {
     this.db = db
+    this.documents = new VariableDocuments(db)
     this.advance = advance
   }
 
@@ -65,14 +68,30 @@ export class VariableStore {
   }
 
   begin(chat: ChatCursor) {
-    return new VariableTurn(this.read(chat))
+    return new VariableTurn(this.read(chat), scopedReader(this.db, chat))
   }
 
   update(chat: ChatCursor, input: VariableChange | VariableSettings) {
+    if ('name' in input) return this.updateMany(chat, [input])
     return transaction(this.db, () => {
       const next = this.advance(chat)
-      if ('name' in input) {
-        const entry = variableChange.parse(input)
+      const { macros, tools } = variableSettings.parse(input)
+      this.db
+        .prepare(`INSERT INTO variable_settings VALUES(?,?,?) ON CONFLICT(chat_id)
+        DO UPDATE SET macros=excluded.macros,tools=excluded.tools`)
+        .run(chat.id, Number(macros), Number(tools))
+      return next
+    })
+  }
+
+  // A batch is one branch edit. Resolve the path and publish its revision only once.
+  updateMany(chat: ChatCursor, changes: readonly VariableChange[]) {
+    if (!changes.length) throw new DomainError('INVALID_VARIABLE')
+    return transaction(this.db, () => {
+      const next = this.advance(chat)
+      const turn = this.begin(chat)
+      const entries = changes.map((raw) => {
+        const entry = variableChange.parse(raw)
         if (
           entry.characterId &&
           !this.db
@@ -81,15 +100,10 @@ export class VariableStore {
             .get(chat.id, entry.characterId)
         )
           throw new DomainError('INVALID_VARIABLE')
-        this.begin(chat).apply(entry)
-        this.record(chat, [entry], false)
-      } else {
-        const { macros, tools } = variableSettings.parse(input)
-        this.db
-          .prepare(`INSERT INTO variable_settings VALUES(?,?,?) ON CONFLICT(chat_id)
-          DO UPDATE SET macros=excluded.macros,tools=excluded.tools`)
-          .run(chat.id, Number(macros), Number(tools))
-      }
+        turn.apply(entry)
+        return entry
+      })
+      this.record(chat, entries, false)
       return next
     })
   }

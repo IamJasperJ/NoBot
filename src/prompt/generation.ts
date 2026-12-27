@@ -1,5 +1,6 @@
 import type { Api, Model, SimpleStreamOptions } from '@earendil-works/pi-ai'
 import { z } from 'zod'
+import { generationKeys } from '../../shared/prompt-exchange.ts'
 import { DomainError } from '../i18n/index.ts'
 import type { Preferences } from '../storage/preferences.ts'
 import { limits } from './budget.ts'
@@ -28,6 +29,33 @@ export const generationSchema = z
   .partial()
   .refine((s) => !s.maxTokens || !s.contextWindow || s.maxTokens < s.contextWindow)
 
+export const completionSchema = z
+  .strictObject({
+    processing: z.enum([
+      '',
+      'claude',
+      'merge',
+      'merge_tools',
+      'semi',
+      'semi_tools',
+      'strict',
+      'strict_tools',
+      'single',
+    ]),
+    stream: z.boolean(),
+    n: z.number().int().min(1).max(8),
+    reasoningEffort: z.enum(['auto', 'none', 'min', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']),
+    showThoughts: z.boolean(),
+    biasName: z.string().max(160),
+    biasTerms: z.array(z.object({ text: z.string().min(1).max(512), value: z.number().min(-100).max(100) })).max(256),
+    logitBias: z.record(z.string().regex(/^\d+$/), z.number().min(-100).max(100)),
+    prefill: z.string().max(40000),
+    impersonationPrefill: z.string().max(40000),
+    continuePrefill: z.boolean(),
+    continuePostfix: z.string().max(1024),
+  })
+  .partial()
+export type CompletionSettings = z.infer<typeof completionSchema>
 export type GenerationSettings = z.infer<typeof generationSchema>
 
 const samplingFields = {
@@ -42,17 +70,10 @@ const samplingFields = {
   repetitionPenalty: 'repetition_penalty',
 } as const
 
-const imports = {
-  contextWindow: 'openai_max_context',
-  maxTokens: 'openai_max_tokens',
-  temperature: 'temperature',
-  ...samplingFields,
-} as const
-
 export function importGeneration(source: unknown) {
   const raw = z.record(z.string(), z.unknown()).parse(source)
   const values: Record<string, unknown> = {}
-  for (const [field, key] of Object.entries(imports)) {
+  for (const [field, key] of Object.entries(generationKeys)) {
     const value = raw[key]
     if (value == null || (field === 'seed' && value === -1)) continue
     values[field] = value
@@ -92,6 +113,7 @@ export function planGeneration(
   counter?: TokenCounter,
   mode: SamplingMode = 'standard',
   structured = false,
+  completion: CompletionSettings = {},
 ) {
   const window = Math.min(model.contextWindow, settings.contextWindow ?? model.contextWindow)
   const output = settings.maxTokens ?? preferences.maxTokens
@@ -118,7 +140,19 @@ export function planGeneration(
       : structured
         ? new TokenMeter(completionCounter(model.id), true)
         : undefined
-  return { budget, options, unsupported, thinking: preferences.thinking, createMeter }
+  if (model.provider === 'compatible' && completion.biasTerms?.length) {
+    const encoder = completionCounter(model.id)
+    const bias: Record<string, number> = {}
+    for (const term of completion.biasTerms) {
+      for (const id of encoder.ids(term.text)) bias[String(id)] = term.value
+    }
+    completion = { ...completion, logitBias: { ...bias, ...completion.logitBias } }
+  }
+  if (model.provider !== 'compatible') {
+    for (const k of ['stream', 'n', 'reasoningEffort', 'showThoughts', 'logitBias', 'biasTerms'] as const)
+      if (completion[k] !== undefined) unsupported.push(k)
+  }
+  return { budget, options, unsupported, completion: { ...completion }, thinking: preferences.thinking, createMeter }
 }
 
 export type GenerationPlan = ReturnType<typeof planGeneration>

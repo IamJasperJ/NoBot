@@ -1,4 +1,15 @@
 export const bookSchema = `
+  CREATE TABLE IF NOT EXISTS card_book_filters (
+    world_id INTEGER NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
+    character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+    bindings TEXT NOT NULL CHECK(json_valid(bindings) AND json_type(bindings)='array'),
+    revision INTEGER NOT NULL CHECK(revision>0),
+    PRIMARY KEY(world_id,character_id)
+  ) STRICT, WITHOUT ROWID;
+  CREATE TRIGGER IF NOT EXISTS unlink_card_filters AFTER DELETE ON world_characters
+  BEGIN
+    DELETE FROM card_book_filters WHERE world_id=OLD.world_id AND character_id=OLD.character_id;
+  END;
   CREATE TABLE IF NOT EXISTS lorebooks (
     id TEXT PRIMARY KEY,
     world_id INTEGER NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,

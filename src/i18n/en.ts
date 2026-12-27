@@ -1,5 +1,22 @@
+import { cardErrors } from './card.ts'
+import { groupErrors } from './group.ts'
+import { loreErrors } from './lore.ts'
+import { pluginErrors } from './plugin.ts'
+
 // The first value is the Chinese translation key. The second is the English diagnostic.
 export const errors = {
+  ...groupErrors,
+  ...loreErrors,
+  ...pluginErrors,
+  ...cardErrors,
+  INVALID_CUSTOM_REQUEST: [
+    '自定义请求包含无效字段、保留字段或不安全的请求头。',
+    'Custom request contains invalid or reserved fields or unsafe headers.',
+  ],
+  INVALID_COMPLETION: [
+    '端点返回的补全格式无效，请检查流式设置。',
+    'Invalid completion response. Check the streaming setting.',
+  ],
   INVALID_IMPORT_CONFIG: [
     '外部导入的域名或虚拟 DNS 地址池配置无效。',
     'Invalid import domain list or virtual DNS address pool.',

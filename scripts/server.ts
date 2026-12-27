@@ -17,7 +17,7 @@ async function start() {
   if (!localHost(host) && (dev || !password || !origin)) throw new DomainError('REMOTE_ACCESS_CONFIG_REQUIRED')
 
   const backend = createApp(undefined, { password, origin })
-  backend.plugins.issues = await loadPlugins(backend.plugins, process.env.NOBOT_PLUGIN_DIR)
+  backend.plugins.issues = await loadPlugins(backend.plugins, process.env.NOBOT_PLUGIN_DIR, new Set(['tavern-bridge']))
   const listener = getRequestListener(backend.app.fetch, { overrideGlobalObjects: false })
   const server = createServer((req, res) => {
     res.setHeader('Referrer-Policy', 'no-referrer')

@@ -2,6 +2,7 @@ import { contentText, type Message } from '@earendil-works/pi-ai'
 import type { PlayerMessage } from '../chats/images.ts'
 import { localReply } from '../chats/message.ts'
 import { labelMessage, type Speakers, withSpeaker } from '../chats/participant.ts'
+import { DomainError } from '../i18n/index.ts'
 import type { OutgoingMessage } from '../providers/prompt.ts'
 import { applyRules, type MacroRenderer } from '../regex/apply.ts'
 import type { Round } from './context.ts'
@@ -14,6 +15,12 @@ export function isDialogue(message: Message): message is Extract<Message, { role
       message.stopReason !== 'toolUse' &&
       !message.content.some((b) => b.type === 'toolCall'))
   )
+}
+
+export function replaceLastReply(previous: Message[], text: string): Message[] {
+  const last = previous.at(-1)
+  if (last?.role !== 'assistant' || !isDialogue(last)) throw new DomainError('PLUGIN_DATA_INVALID')
+  return [...previous.slice(0, -1), { ...last, content: [{ type: 'text', text }] }]
 }
 
 // Project dialogue for this prompt while retaining bylines, images and tool history in the original session.

@@ -68,6 +68,28 @@ export function draftPrompt(
         .join('\n'),
     )
   }
+  // A draft has no private actor context. Only explicit draft triggers may contribute custom instructions.
+  const definitions = new Map(round.selected.preset.prompts.map((p) => [p.identifier, p]))
+  let after = false
+  for (const slot of round.selected.preset.order) {
+    if (slot.identifier === 'chatHistory') after = true
+    const p = definitions.get(slot.identifier)!
+    if (!slot.enabled || !(p.triggers.includes(kind) || (summary && p.triggers.includes('quiet')))) continue
+    info.references.clear()
+    const content = expand(p.content)
+    if (content.trim())
+      blocks.push({
+        id: p.identifier,
+        source: p.identifier,
+        role: p.role,
+        text: content,
+        placement: p.depth ?? (after ? 'after' : 'before'),
+        order: p.order,
+        priority: 70,
+        required: false,
+        outlets: [...info.references],
+      })
+  }
   info.references.clear()
   const text = summary ? expand(formats.summary) : [expand(formats.impersonation), hint].filter(Boolean).join('\n')
   if (text.trim())

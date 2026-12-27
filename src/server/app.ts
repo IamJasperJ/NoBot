@@ -8,6 +8,7 @@ import { createBookImports } from '../imports/books.ts'
 import { createCardImports } from '../imports/cards.ts'
 import { createDownloader } from '../imports/remote.ts'
 import { PluginHost } from '../plugins/host.ts'
+import { PanelSessions } from '../plugins/panels.ts'
 import { redactKeys } from '../providers/models.ts'
 import { Generations } from '../runtime/generations.ts'
 import { logFailure } from '../runtime/log.ts'
@@ -17,7 +18,9 @@ import { atlasRoutes } from './atlas.ts'
 import { bookRoutes } from './books.ts'
 import { characterRoutes } from './characters.ts'
 import { chatRoutes, chatView } from './chats.ts'
+import { groupRoutes } from './groups.ts'
 import { loreRoutes } from './lore.ts'
+import { macroRoutes } from './macros.ts'
 import { playRoutes } from './play.ts'
 import { pluginRoutes } from './plugins.ts'
 import { promptRoutes } from './prompts.ts'
@@ -46,7 +49,8 @@ export function createApp(store = new ChatStore(), access: Access = {}, download
   const plugins = new PluginHost(store, t, () => jobs.pendingRuns())
   const cardImports = createCardImports(store, downloader)
   const bookImports = createBookImports(store, downloader)
-  const services = { store, jobs, auth, t, cardImports, bookImports }
+  const panels = new PanelSessions(plugins, store, (chat) => jobs.assertIdle(chat))
+  const services = { store, jobs, auth, t, cardImports, bookImports, panels }
   installAccess(app, access, t)
   // The Node adapter can supply a stream even for an empty DELETE. Count bytes when the length is unknown.
   // Rebuild the request from its URL and headers because the original stream has already been consumed.
@@ -104,7 +108,9 @@ export function createApp(store = new ChatStore(), access: Access = {}, download
   atlasRoutes(app, services)
   worldRoutes(app, services)
   chatRoutes(app, services)
+  groupRoutes(app, services)
   loreRoutes(app, services)
+  macroRoutes(app, services)
   bookRoutes(app, services)
   app.all('/api/*', (c) => c.json({ error: t('接口不存在。') }, 404))
   return {
@@ -112,6 +118,7 @@ export function createApp(store = new ChatStore(), access: Access = {}, download
     ...services,
     plugins,
     async close() {
+      panels.close()
       await Promise.all([jobs.close(), auth.stop(), store.files.drain()])
       cardImports.close()
       await plugins.close()

@@ -1,7 +1,7 @@
 import { z } from 'zod'
-import { bookData } from '../../shared/lorebook.ts'
+import { bookData, externalFilter, filterKey, type ImportIssue, type Mappings } from '../../shared/lorebook.ts'
 import { patternFor } from './match.ts'
-import { type LoreEntry, readBook, restricted } from './store.ts'
+import { type LoreEntry, mappingIndex, readBook, restricted } from './store.ts'
 
 const record = z.record(z.string(), z.unknown())
 const metadata = z.object({
@@ -28,22 +28,34 @@ function validPattern(key: string) {
   }
 }
 
-export function decodeBook(raw: unknown) {
+export function decodeBook(raw: unknown, bindings: Mappings = []) {
   const source = bookData(raw)
   const { entries: items, spec: _spec, ...meta } = book.parse(source)
   const entries: { entry: LoreEntry; original: Original }[] = []
-  if (restricted(source) || restricted(meta.extensions)) return { ...meta, entries, skipped: Object.keys(items).length }
-  let skipped = 0
-  for (const item of Object.values(items)) {
-    // Keep each entry paired with its own extensions even when earlier entries are filtered out.
-    const [entry] = readBook({ ...meta, entries: [item] })
-    if (!entry || (entry.useRegex && !entry.keys.every(validPattern))) {
-      skipped++
-      continue
+  const issues: ImportIssue[] = []
+  const resolved = mappingIndex(bindings)
+  const blocked = restricted(source)
+  for (const [index, item] of Object.values(items).entries()) {
+    const filter = externalFilter(item)
+    const data = record.safeParse(item).data
+    const label = data?.name || data?.comment
+    const title = typeof label === 'string' ? label.slice(0, 120) : ''
+    let reason: ImportIssue['reason']
+    if (blocked || !filter) reason = 'unsupported'
+    else if (filter.some((f) => !resolved.has(filterKey(f.type, f.name)))) reason = 'unmapped'
+    else if (typeof data?.content !== 'string' || !data.content.trim()) reason = 'empty'
+    else {
+      const [entry] = readBook({ ...meta, entries: [item] }, () => resolved)
+      if (!entry) reason = 'invalid'
+      else if (entry.useRegex && !entry.keys.every(validPattern)) reason = 'regex'
+      else {
+        entries.push({ entry, original: data })
+        continue
+      }
     }
-    entries.push({ entry, original: record.parse(item) })
+    issues.push({ index, title, reason })
   }
-  return { ...meta, entries, skipped }
+  return { ...meta, entries, skipped: issues.length, ...(issues.length && { issues }) }
 }
 
 // V3 has one regex flag per entry. Escape literal keys when an entry also contains regex keys.
@@ -91,7 +103,7 @@ const extraFields = [
 ] as const
 
 function encodeEntry(meta: BookMeta, entry: LoreEntry, original: Original = {}) {
-  if (entry.personaId || entry.characterIds.length || restricted(original)) return
+  if (entry.personaId || entry.characterIds.length || entry.visibility?.length || restricted(original)) return
   const match = keywords(entry)
   if (!match || match.keys.some((k) => k.length > 2048) || (match.use_regex && !match.keys.every(validPattern))) return
   const extensions = record.parse(original.extensions ?? {})

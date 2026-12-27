@@ -44,8 +44,14 @@ export function timeValue(name: string, args: string[], options?: MacroOptions) 
   }
   if (options?.now === undefined || !Number.isFinite(options.now)) return
   if (name === 'idleduration' || name === 'idle_duration') {
-    const last = options.history?.findLast((m) => m.role === 'user' && m.timestamp)?.timestamp
-    return last ? duration(options.now - last, zh, false) : zh ? '刚刚' : 'just now'
+    const history = options.history
+    const end = (history?.length ?? 0) - (options.pendingMessages ?? 0)
+    const last = history?.findLast((m, i) => i < end && m.role === 'user' && m.timestamp !== undefined)?.timestamp
+    return last !== undefined ? duration(options.now - last, zh, false) : zh ? '刚刚' : 'just now'
+  }
+  function localTime(hour: number, minute: number, seconds?: number) {
+    const time = `${options?.locale === 'en' ? hour % 12 || 12 : pad(hour)}:${pad(minute)}${seconds === undefined ? '' : `:${pad(seconds)}`}`
+    return options?.locale === 'en' ? `${time} ${hour < 12 ? 'AM' : 'PM'}` : time
   }
   const date = new Date(options.now)
   const h = date.getHours()
@@ -55,15 +61,20 @@ export function timeValue(name: string, args: string[], options?: MacroOptions) 
   const y = date.getFullYear()
   const weekday = zh ? `星期${'日一二三四五六'[date.getDay()]}` : weekdays[date.getDay()]!
   if (name === 'time' && args.length === 1) {
-    const zone = /^utc([+-]\d{1,2})$/i.exec(args[0]!)
-    if (!zone || Math.abs(Number(zone[1])) > 14) return
-    return `${pad((date.getUTCHours() + Number(zone[1]) + 24) % 24)}:${pad(date.getUTCMinutes())}`
+    const zone = /^utc(?:([+-])(\d{1,2})(?::(\d{2}))?)?$/i.exec(args[0]!)
+    if (!zone) return
+    const minutes = Number(zone[3] ?? 0)
+    const offset = Number(zone[2] ?? 0) * 60 + minutes
+    if (minutes > 59 || offset > 14 * 60) return
+    const time = new Date(options.now + (zone[1] === '-' ? -1 : 1) * offset * 60000)
+    return localTime(time.getUTCHours(), time.getUTCMinutes())
   }
   if (name !== 'datetimeformat' && args.length) return
-  const clock = `${pad(h)}:${pad(m)}`
+  const clock = localTime(h, m)
   const long = zh ? `${y}年${mo}月${d}日` : `${months[mo - 1]} ${d}, ${y}`
   if (name === 'weekday') return weekday
-  if (name === 'time' || name === 'isotime') return clock
+  if (name === 'time') return clock
+  if (name === 'isotime') return `${pad(h)}:${pad(m)}`
   if (name === 'isodate') return `${y}-${pad(mo)}-${pad(d)}`
   if (name === 'date') return long
   if (args.length !== 1 || !args[0] || args[0].length > 512) return
@@ -71,7 +82,18 @@ export function timeValue(name: string, args: string[], options?: MacroOptions) 
   const zone = `${(off < 0 ? '-' : '+') + pad(Math.floor(Math.abs(off) / 60))}:${pad(Math.abs(off) % 60)}`
   const month = zh ? `${mo}月` : months[mo - 1]!
   const shortDay = zh ? `周${weekday.at(-1)}` : weekday.slice(0, 3)
+  const quarter = Math.ceil(mo / 3)
+  const day = (Date.UTC(y, mo - 1, d) - Date.UTC(y, 0, 1)) / 86400000 + 1
+  const ordinal = (value: number) =>
+    `${value}${value % 100 >= 11 && value % 100 <= 13 ? 'th' : (['th', 'st', 'nd', 'rd'][value % 10] ?? 'th')}`
+  const milliseconds = String(date.getMilliseconds()).padStart(3, '0')
   const tokens: Record<string, string | number> = {
+    Q: quarter,
+    Qo: zh ? `${quarter}季` : ordinal(quarter),
+    DDD: day,
+    DDDD: String(day).padStart(3, '0'),
+    Do: zh ? `${d}日` : ordinal(d),
+    E: date.getDay() || 7,
     YYYY: y,
     YY: pad(y % 100),
     MMMM: month,
@@ -92,7 +114,9 @@ export function timeValue(name: string, args: string[], options?: MacroOptions) 
     m,
     ss: pad(date.getSeconds()),
     s: date.getSeconds(),
-    SSS: String(date.getMilliseconds()).padStart(3, '0'),
+    S: milliseconds[0]!,
+    SS: milliseconds.slice(0, 2),
+    SSS: milliseconds,
     A: h < 12 ? 'AM' : 'PM',
     a: h < 12 ? 'am' : 'pm',
     Z: zone,
@@ -100,13 +124,14 @@ export function timeValue(name: string, args: string[], options?: MacroOptions) 
     X: Math.floor(date.getTime() / 1000),
     x: date.getTime(),
     LT: clock,
-    LTS: `${clock}:${pad(date.getSeconds())}`,
+    LTS: localTime(h, m, date.getSeconds()),
     L: zh ? `${y}/${pad(mo)}/${pad(d)}` : `${pad(mo)}/${pad(d)}/${y}`,
     LL: long,
     LLL: `${long} ${clock}`,
     LLLL: zh ? `${long}${weekday} ${clock}` : `${weekday}, ${long} ${clock}`,
   }
-  return args[0].replace(/\[[^\]]*\]|YYYY|YY|M{1,4}|DD?|d{1,4}|HH?|hh?|mm?|ss?|SSS|[AaXx]|ZZ?|LTS?|L{1,4}/g, (key) =>
-    key.startsWith('[') ? key.slice(1, -1) : String(tokens[key]),
+  return args[0].replace(
+    /\[[^\]]*\]|YYYY|YY|Qo?|M{1,4}|Do|D{1,4}|d{1,4}|E|HH?|hh?|mm?|ss?|S{1,3}|[AaXx]|ZZ?|LTS?|L{1,4}/g,
+    (key) => (key.startsWith('[') ? key.slice(1, -1) : String(tokens[key])),
   )
 }

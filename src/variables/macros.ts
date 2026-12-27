@@ -1,6 +1,18 @@
+import { publicScopes, readPath } from '../../shared/variables.ts'
 import { DomainError } from '../i18n/index.ts'
 
-const sharedReads = new Set(['getvar', 'hasvar', 'varexists', 'getvarkey', 'getvarindex'])
+export const scopeMacros = new Map<string, (typeof publicScopes)[number]>(
+  publicScopes.map((scope) => [`get${scope}var`, scope]),
+)
+const sharedReads = new Set([
+  'getvar',
+  'hasvar',
+  'varexists',
+  'getvarkey',
+  'getvarindex',
+  'getpath',
+  ...scopeMacros.keys(),
+])
 export function isSharedRead(name: string) {
   return sharedReads.has(name)
 }
@@ -92,13 +104,11 @@ function parseCollection(source: string): Record<string, unknown> | unknown[] | 
   }
 }
 
-export function readKey(source: string | undefined, key: string) {
+export function readKey(source: string | undefined, key: string, tail: readonly string[] = []) {
   if (source === undefined) return ''
   const data = parseCollection(source)
   if (!data) return
-  if (!Object.hasOwn(data, key)) return ''
-  const item: unknown = (data as Record<string, unknown>)[key]
-  return typeof item === 'string' ? item : JSON.stringify(item)
+  return readPath(data, [key, ...tail])
 }
 
 export function setKey(source: string | undefined, key: string, value: string) {

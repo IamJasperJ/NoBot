@@ -1,3 +1,4 @@
+import type { GroupGeneration } from '../../shared/group.ts'
 import { mentions, type ReplyMode } from '../../shared/group.ts'
 import { DomainError } from '../i18n/index.ts'
 import type { QuickReply } from '../play/schema.ts'
@@ -21,6 +22,7 @@ export interface ChatOptions {
   quickReplies: QuickReply[]
   syncWorldTime: boolean
   scene: string
+  groupGeneration?: GroupGeneration
   promptPreset: string | null
   authorNote: AuthorNote | null
 }

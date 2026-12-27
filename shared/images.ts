@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+export type MessagePart = { type: 'text'; text: string } | { type: 'image'; url: string }
 export const maxImages = 4
 export const maxImageBytes = 3 * 1024 * 1024
 export const maxUploadBytes = 12 * 1024 * 1024

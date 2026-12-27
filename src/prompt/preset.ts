@@ -1,12 +1,23 @@
 import { z } from 'zod'
+import { promptBlockLimit } from '../../shared/prompt-exchange.ts'
+import { presetRegex } from '../../shared/regex.ts'
 import { loreSettings } from '../lore/settings.ts'
 import { DEFAULT_WORLD_ID } from '../worlds/world.ts'
-import { generationSchema } from './generation.ts'
+import { completionSchema, generationSchema } from './generation.ts'
 
 export const promptRole = z.enum(['system', 'user', 'assistant'])
 export const trigger = z.enum(['ask', 'retry', 'follow', 'continue', 'impersonate', 'summarize'])
+// The same generation type drives macros, world info and prompt triggers.
+export function generationType(operation: Trigger, mode?: 'swipe' | 'regenerate') {
+  if (operation === 'retry') return mode ?? 'swipe'
+  if (operation === 'summarize') return 'quiet'
+  if (operation === 'ask' || operation === 'follow') return 'normal'
+  return operation
+}
 export type PromptRole = z.infer<typeof promptRole>
 export type Trigger = z.infer<typeof trigger>
+export const promptTrigger = trigger.or(z.enum(['swipe', 'regenerate', 'quiet']))
+export type PromptTrigger = z.infer<typeof promptTrigger>
 
 const identifier = z.string().trim().min(1).max(128)
 const template = z.string().max(40000)
@@ -42,12 +53,16 @@ export type AuthorNote = z.infer<typeof noteSchema>
 // A null depth follows preset order. Numeric depths count back from the last visible message.
 export const definitionSchema = z.strictObject({
   identifier,
+  metadata: z
+    .record(z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/), z.string().max(256))
+    .refine((v) => Object.keys(v).length <= 16)
+    .optional(),
   name: z.string().max(160).optional(),
   role: promptRole.default('system'),
   content: z.string().max(40000).default(''),
   depth: z.number().int().min(0).max(500).nullable().default(null),
   order: z.number().int().min(-100000).max(100000).default(100),
-  triggers: z.array(trigger).max(6).default([]),
+  triggers: z.array(promptTrigger).max(9).default([]),
   forbidOverrides: z.boolean().default(false),
 })
 export type Definition = z.infer<typeof definitionSchema>
@@ -57,12 +72,16 @@ export const presetSchema = z
     name: z.string().trim().min(1).max(120),
     formats: formats.prefault({}),
     generation: generationSchema.optional(),
+    completion: completionSchema.optional(),
+    keepPrompt: z.boolean().default(false),
+    regex: presetRegex.optional(),
+    temporaryVariables: z.boolean().default(false),
     names: z.enum(['default', 'none', 'content', 'completion']).default('default'),
     squashSystemMessages: z.boolean().default(false),
     messageMode: z.enum(['auto', 'preserve', 'singleSystem']).default('auto'),
     samplingMode: z.enum(['standard', 'extended']).optional(),
-    prompts: z.array(definitionSchema).min(1).max(128),
-    order: z.array(slot).min(1).max(128),
+    prompts: z.array(definitionSchema).min(1).max(promptBlockLimit),
+    order: z.array(slot).min(1).max(promptBlockLimit),
     groupMode: z.enum(['swap', 'join']).default('swap'),
     includeMuted: z.boolean().default(true),
     preferCardPrompt: z.boolean().default(true),

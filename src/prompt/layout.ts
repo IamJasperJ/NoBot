@@ -72,6 +72,7 @@ function allocate(
   }
   // Reserve the current input before fitting pinned examples, lore, and other high-priority blocks.
   // Preserve entire turns on single-system protocols and individual messages on structured ones.
+  let historyCost = 0
   let remainingImages = 12
   let start = history.length
   while (start > 0) {
@@ -89,11 +90,12 @@ function allocate(
       for (const b of optional) if (b.priority >= 75) fit(b)
     } else if (amount > left || images > remainingImages) break
     else left -= amount
+    historyCost += amount
     remainingImages -= images
     start = from
   }
   for (const b of optional) if (b.priority < 75 || !history.length) fit(b)
-  return { chosen, start }
+  return { chosen, start, historyCost }
 }
 
 const roleOrder = { assistant: 0, user: 1, system: 2 }
@@ -168,8 +170,23 @@ export function prepareLayout(
   })
   return (pending: Message[]) => {
     const pendingCost = pending.reduce((n, m) => n + messageCost(m), 0)
-    const { chosen, start } = allocate(system, history, pendingCost, prepared, budget, meter, policy.structured)
+    const { chosen, start, historyCost } = allocate(
+      system,
+      history,
+      pendingCost,
+      prepared,
+      budget,
+      meter,
+      policy.structured,
+    )
     const selected = prepared.filter((b) => chosen.has(b))
+    // Attribute lore injections and chat markers to their editable parent block before merging messages.
+    const blockTokens: Record<string, number> = Object.create(null)
+    for (const b of selected) {
+      const key = b.owner ?? b.id
+      blockTokens[key] = (blockTokens[key] ?? 0) + b.cost
+    }
+    blockTokens.chatHistory = (blockTokens.chatHistory ?? 0) + historyCost
     const { before, after, depth } = place(selected, history.length - start, policy.structured)
     const pieces: PromptPiece[] = []
     function emit(block: PreparedBlock, joined?: Block[]) {
@@ -207,6 +224,7 @@ export function prepareLayout(
     return {
       messages,
       placements,
+      blockTokens,
       tokens,
       omittedMessages: start,
       effects: [

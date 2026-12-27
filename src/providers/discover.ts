@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { DomainError } from '../i18n/index.ts'
-import { endpointKey } from './endpoints.ts'
+import { endpointKey, protectedValues } from './endpoints.ts'
 import { providerConfig } from './models.ts'
 
 const modelList = z.object({ data: z.array(z.unknown()) })
@@ -29,12 +29,18 @@ async function readList(response: Response) {
 // Read only the selected connection. Keep its address, credentials and raw response on the server.
 export async function discoverModels(id: string, parent: AbortSignal) {
   if (!id.startsWith('endpoint-') && id !== 'compatible') throw new DomainError('MODEL_LIST_UNAVAILABLE')
-  const { apiKey, baseUrl } = id === 'compatible' ? await providerConfig(id) : endpointKey(id)
-  if (!baseUrl || !apiKey) throw new DomainError('MODEL_NOT_CONFIGURED')
+  const connection = id === 'compatible' ? undefined : endpointKey(id)
+  const { apiKey, baseUrl } = connection ?? (await providerConfig(id))
+  if (!baseUrl || (!connection && !apiKey)) throw new DomainError('MODEL_NOT_CONFIGURED')
+  const secrets = protectedValues([apiKey ?? '', ...Object.values(connection?.headers ?? {})])
   const timeout = AbortSignal.timeout(12000)
   try {
     const response = await fetch(`${baseUrl.replace(/\/+$/, '')}/models`, {
-      headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+      headers: {
+        ...(apiKey && { Authorization: `Bearer ${apiKey}` }),
+        Accept: 'application/json',
+        ...connection?.headers,
+      },
       signal: AbortSignal.any([parent, timeout]),
       redirect: 'error',
     })
@@ -47,8 +53,7 @@ export async function discoverModels(id: string, parent: AbortSignal) {
         !name ||
         name.length + id.length + 1 > 200 ||
         /[\s\p{Cc}]/u.test(name) ||
-        name === apiKey ||
-        (apiKey.length >= 8 && name.includes(apiKey))
+        secrets.some((s) => name === s || (s.length >= 8 && name.includes(s)))
       )
         continue
       names.add(name)

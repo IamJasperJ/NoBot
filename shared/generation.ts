@@ -3,6 +3,20 @@ import { hasContent, playerContent } from './images.ts'
 
 const id = z.number().int().positive()
 const key = z.string().uuid()
+
+// A projection is valid for one submitted turn. The original input and stored dialogue are never replaced.
+export const dialogue = z.strictObject({
+  text: z.string().min(1).max(40000),
+  previous: z.strictObject({ id, text: z.string().min(1).max(80000) }).optional(),
+})
+export type Dialogue = z.infer<typeof dialogue>
+export const browserContext = z.strictObject({
+  isMobile: z.boolean(),
+  firstDisplayed: id.optional(),
+  projection: z.strictObject({ token: key, dialogue }).optional(),
+})
+export type BrowserContext = z.infer<typeof browserContext>
+export type GenerationContext = Omit<BrowserContext, 'projection'> & { dialogue?: Dialogue }
 const ask = z.strictObject({ type: z.literal('ask'), target: key.optional() })
 const impersonate = z.strictObject({ type: z.literal('impersonate') })
 const otherOperations = [

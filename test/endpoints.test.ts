@@ -6,6 +6,7 @@ import { type TestContext, test } from 'node:test'
 import { type Endpoint, endpointBase } from '../shared/endpoints.ts'
 import { ChatStore } from '../src/chats/store.ts'
 import { modelRequest, redactKeys } from '../src/providers/models.ts'
+import { ChatSession } from '../src/runtime/session.ts'
 import { createApp } from '../src/server/app.ts'
 
 async function fixture(t: TestContext) {
@@ -140,4 +141,217 @@ test('Model discovery refuses redirects and never exposes upstream errors or hea
   }
   assert.equal(redirected, false)
   await api('/providers/openai/models', 'POST', undefined, 400)
+})
+test('Anonymous endpoints use a private header policy and the same custom fields for test, preview and live replies', async (t) => {
+  const { api, host, mock, store } = await fixture(t)
+  const calls: {
+    url: string
+    headers: typeof import('node:http').IncomingMessage.prototype.headers
+    body: Record<string, unknown>
+  }[] = []
+  mock.on('request', async (req, res) => {
+    let raw = ''
+    for await (const part of req) raw += part
+    const body = JSON.parse(raw || '{}')
+    calls.push({ url: req.url!, headers: req.headers, body })
+    if (req.url?.endsWith('/models')) {
+      res.end(JSON.stringify({ data: [{ id: 'rp' }] }))
+      return
+    }
+    if (body.stream === false) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          id: 'ok',
+          object: 'chat.completion',
+          model: 'rp',
+          created: 1,
+          choices: ['first', 'second', 'third'].map((content, index) => ({
+            index,
+            message: { role: 'assistant', content },
+            finish_reason: 'stop',
+          })),
+          usage: { prompt_tokens: 8, completion_tokens: 10, total_tokens: 18 },
+        }),
+      )
+    } else {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.end(
+        `data: ${JSON.stringify({ id: 'ok', object: 'chat.completion.chunk', model: 'rp', created: 1, choices: [{ index: 0, delta: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
+      )
+    }
+  })
+  const config = {
+    name: 'Local',
+    baseUrl: host,
+    auth: 'none',
+    headers: { 'X-Client-Token': 'secret-private-sample' },
+    body: { min_p: 0.2, custom: { feature: 1 } },
+    omit: ['top_p', 'stream_options'],
+  }
+  const item = await api('/endpoints', 'POST', config, 201)
+  const model = `${item.id}/rp`
+  assert.doesNotMatch(JSON.stringify(item), /secret-private-sample/)
+  assert.equal(redactKeys('secret-private-sample'), '***')
+  await api(`/providers/${item.id}/models`, 'POST')
+  await api('/providers/test', 'POST', { model })
+  const { preset } = store.prompts.get('tavern')
+  const id = store.prompts.create({
+    ...preset,
+    keepPrompt: true,
+    generation: { topP: 0.7 },
+    completion: { n: 3, stream: false, reasoningEffort: 'low', showThoughts: false },
+  }).id
+  const chat = store.start(1, { actors: [], muted: [] }, { promptPreset: id, model })
+  const path = `/worlds/1/chats/${chat.id}`
+  const op = { type: 'ask', text: 'Question' }
+  const preview = await api(`${path}/prompt-preview`, 'POST', { revision: chat.revision, operation: op })
+  assert.equal(preview.requestParams.stream, false)
+  assert.equal(preview.requestParams.min_p, 0.2)
+  assert(!('top_p' in preview.requestParams))
+  const session = new ChatSession(store, chat)
+  await session.ask(model, op.text)
+  assert.equal(calls.length, 3)
+  for (const c of calls) {
+    assert.equal(c.headers.authorization, undefined)
+    assert.equal(c.headers['x-client-token'], 'secret-private-sample')
+  }
+  assert.equal(calls[1]!.body.min_p, 0.2)
+  assert.deepEqual(calls[2]!.body, { ...preview.requestParams, messages: preview.messages })
+  const next = session.currentChat!
+  const alternatives = store.alternatives(next, next.leaf!)
+  assert.deepEqual(
+    alternatives.map((m) => m.preview),
+    ['first', 'second', 'third'],
+  )
+  const reports = await api(`${path}/messages/${next.leaf}/prompts`, 'GET')
+  assert.equal(reports.length, 1)
+  assert.equal(reports[0].prompt.at(-1).content, 'Question')
+  assert.equal((await api(`${path}/messages/${alternatives[1]!.id}/prompts`, 'GET')).length, 0)
+  assert.equal(store.history(next).at(-1)?.content, 'first')
+  await api('/endpoints', 'POST', { ...config, name: 'unsafe', headers: { Host: 'other' } }, 400)
+  await api('/endpoints', 'POST', { ...config, name: 'unsafe', body: { messages: [] } }, 400)
+  const updated = await api(`/endpoints/${item.id}`, 'PUT', {
+    name: config.name,
+    baseUrl: `${host}/changed`,
+    revision: item.revision,
+    auth: 'none',
+  })
+  assert.deepEqual(updated.headerNames, [])
+})
+
+test('Nested custom request data is bounded and cannot expose credentials in public connection fields', async (t) => {
+  const { api, host } = await fixture(t)
+  const data = { name: 'Bounded', auth: 'none', baseUrl: host }
+  const secret = 'hidden-value-for-a-private-field'
+  let nested: unknown = 0
+  for (let n = 0; n < 300; n++) nested = [nested]
+  for (const body of [
+    { options: { api_key: secret } },
+    { items: [{ ApiKey: secret }] },
+    { extra: { authorization: secret } },
+    { extra: { 'access-token': secret } },
+    { context: { headers: { 'X-Credential': secret } } },
+    { meta: { password: secret } },
+    { flags: { constructor: secret } },
+    { extra: { token: secret } },
+    { nested },
+    { options: Array(2050).fill(false) },
+  ]) {
+    const result = await api('/endpoints', 'POST', { ...data, body }, 400)
+    assert(!JSON.stringify(result).includes(secret))
+  }
+  const safe = {
+    options: { stop_token_ids: [1, 2, 3], reasoning: { enabled: false }, weights: { '10': 0.25 }, threshold: null },
+  }
+  const added = await api('/endpoints', 'POST', { ...data, body: safe }, 201)
+  assert.deepEqual(added.body, safe)
+  assert(!JSON.stringify(await api('/providers', 'GET')).includes(secret))
+})
+
+test('Overlapping private headers are redacted and changing URL resets credentials and custom fields on every request', async (t) => {
+  const { api, host, mock, store } = await fixture(t)
+  const calls: { path: string; authorization?: string; private?: string; field?: string }[] = []
+  mock.on('request', async (req, res) => {
+    let raw = ''
+    for await (const part of req) raw += part
+    const path = req.url!
+    const custom = String(req.headers['x-test-client'] ?? '')
+    calls.push({
+      path,
+      authorization: req.headers.authorization,
+      private: custom,
+      field: raw ? JSON.parse(raw).hint : undefined,
+    })
+    if (path.endsWith('/models'))
+      return res.end(
+        JSON.stringify({
+          data: [
+            { id: 'model' },
+            { id: 'secret-value-private' },
+            { id: 'bare-token-only' },
+            { id: 'x-bare-token-only' },
+          ],
+        }),
+      )
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    const event = {
+      id: 'id',
+      object: 'chat.completion.chunk',
+      created: 1,
+      model: 'model',
+      choices: [{ index: 0, delta: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }],
+    }
+    res.end(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`)
+  })
+  const name = 'Overlap'
+  const first = await api(
+    '/endpoints',
+    'POST',
+    {
+      name,
+      auth: 'none',
+      baseUrl: `${host}/original/v1`,
+      headers: {
+        'X-Test-Client': 'secret-value-private',
+        'X-Test-Short': 'secret-value',
+        Authorization: 'Bearer bare-token-only',
+      },
+      body: { hint: 'first' },
+      omit: ['stream_options'],
+      reasoning: true,
+    },
+    201,
+  )
+  assert.equal(
+    redactKeys('secret-value-private secret-value Bearer bare-token-only bare-token-only'),
+    '*** *** *** ***',
+  )
+  const model = `${first.id}/model`
+  const list = `/providers/${first.id}/models`
+  assert.deepEqual(await api(list, 'POST'), ['model'])
+  await api('/providers/test', 'POST', { model })
+  const chat = store.start(1, { actors: [], muted: [] }, { model })
+  await new ChatSession(store, chat).ask(model, 'First')
+  const edited = await api(`/endpoints/${first.id}`, 'PUT', {
+    name,
+    auth: 'none',
+    baseUrl: `${host}/other/v1`,
+    revision: first.revision,
+  })
+  assert.deepEqual(edited.headerNames, [])
+  assert.equal(edited.body, undefined)
+  assert.equal(edited.omit, undefined)
+  assert.equal(edited.reasoning, undefined)
+  await api(list, 'POST')
+  await api('/providers/test', 'POST', { model })
+  await new ChatSession(store, store.cursor(chat.id, 1)).ask(model, 'Next')
+  assert.equal(calls.length, 6)
+  for (const [index, call] of calls.entries()) {
+    const old = index < 3
+    assert.equal(call.private, old ? 'secret-value-private' : '')
+    assert.equal(call.authorization, old ? 'Bearer bare-token-only' : undefined)
+    assert.equal(call.field, old && index !== 0 ? 'first' : undefined)
+    assert.ok(call.path.startsWith(old ? '/original/' : '/other/'))
+  }
 })

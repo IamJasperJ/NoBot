@@ -192,7 +192,7 @@ test('Previews apply imported order, triggers, roles, and depth without changing
       { character_id: 100001, order: ids.map((identifier) => ({ identifier, enabled: identifier !== 'disabled' })) },
     ],
   })
-  assert.deepEqual(unsupported, ['quiet'])
+  assert.deepEqual(unsupported, [])
   assert.ok(!JSON.stringify(preset).includes('never-store'))
   const saved = store.prompts.create(preset)
   const chat = store.start(1, roster, { promptPreset: saved.id })
@@ -206,6 +206,11 @@ test('Previews apply imported order, triggers, roles, and depth without changing
   assert.equal(JSON.stringify(session.agent.state.messages), before)
   const text = preview.messages.map((m) => m.content).join('\n')
   assert.match(text, /Before the question.*首问.*NEW ROUTE/s)
+  assert.doesNotMatch(
+    JSON.stringify(session.preview(model, { type: 'retry', id: leaf, mode: 'regenerate' }).messages),
+    /NEW ROUTE/,
+  )
+  assert.match(JSON.stringify(session.preview(model, { type: 'summarize' }).messages), /background/)
   assert.doesNotMatch(text, /旧路线|下文|not selected|background/)
   assert.doesNotMatch(JSON.stringify(session.preview(model, { type: 'ask', text: '再问' }).messages), /NEW ROUTE/)
 })

@@ -1,5 +1,6 @@
 import type { Hono } from 'hono'
 import { z } from 'zod'
+import { browserContext } from '../../shared/generation.ts'
 import { DomainError } from '../i18n/index.ts'
 import { importPreset } from '../prompt/import.ts'
 import { presetSchema } from '../prompt/preset.ts'
@@ -22,11 +23,19 @@ export function promptRoutes(app: Hono, services: Services) {
         name: z.string().max(120).optional(),
         orderId: z.string().optional(),
         includeGeneration: z.boolean().optional(),
+        merge: z.strictObject({ preset: presetSchema, replace: z.boolean(), useOrder: z.boolean() }).optional(),
       }),
     )
     try {
-      const { preset, unsupported } = importPreset(body.source, body.name, body.orderId, body.includeGeneration)
-      return c.json({ ...presets.create(preset), unsupported }, 201)
+      const { preset, ...report } = importPreset(
+        body.source,
+        body.name,
+        body.orderId,
+        body.includeGeneration,
+        body.merge,
+      )
+      if (body.merge) return c.json({ preset, ...report })
+      return c.json({ ...presets.create(preset), ...report }, 201)
     } catch (error) {
       if (!(error instanceof z.ZodError)) throw error
       const field = error.issues[0]?.path.join('.') || 'prompt_order'
@@ -48,13 +57,21 @@ export function promptRoutes(app: Hono, services: Services) {
   })
   const base = '/api/worlds/:world/chats/:chat'
   app.post(`${base}/prompt-preview`, async (c) => {
-    const body = await input(c, z.strictObject({ revision: rev, operation }))
+    const body = await input(
+      c,
+      z.strictObject({ revision: rev, operation, preset: presetSchema.optional(), browser: browserContext.optional() }),
+    )
     const chat = cursor(c, services, body.revision)
+    const context = services.panels.context(chat, body.operation, body.browser)
     const preferences = store.preferences.read()
     const model = store.options(chat).model || preferences.model || defaultModel()
-    const session = new ChatSession(store, chat, preferences.historyLimit, 'visible')
+    const session = new ChatSession(store, chat, preferences.historyLimit, 'visible', context)
     c.header('Cache-Control', 'no-store')
-    return c.json(await session.previewAsync(model, body.operation, c.req.raw.signal))
+    return c.json(await session.previewAsync(model, body.operation, c.req.raw.signal, body.preset))
+  })
+  app.get(`${base}/messages/:id/prompts`, (c) => {
+    const previous = z.enum(['true', 'false']).optional().parse(c.req.query('previous'))
+    return c.json(store.reports(cursor(c, services), id.parse(Number(c.req.param('id'))), previous === 'true'))
   })
   app.get(`${base}/runs/:id/prompts`, (c) => {
     const job = jobs.find(cursor(c, services), uuid(c))

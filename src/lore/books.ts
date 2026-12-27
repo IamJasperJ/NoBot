@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
+import type { Mappings } from '../../shared/lorebook.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { transaction } from '../storage/database.ts'
 import { DEFAULT_WORLD_ID } from '../worlds/world.ts'
@@ -83,8 +84,8 @@ export class BookLibrary {
         Date.now(),
       )
   }
-  create(world: number, data: z.input<typeof bookDetails>, raw?: unknown) {
-    const parsed = raw === undefined ? null : decodeBook(raw)
+  create(world: number, data: z.input<typeof bookDetails>, raw?: unknown, bindings?: Mappings) {
+    const parsed = raw === undefined ? null : decodeBook(raw, bindings)
     const { name, description } = bookDetails.parse({
       name: data.name,
       description: data.description ?? parsed?.description,
@@ -92,6 +93,7 @@ export class BookLibrary {
     const {
       entries,
       skipped,
+      issues = [],
       name: _title,
       description: _desc,
       ...metadata
@@ -105,7 +107,7 @@ export class BookLibrary {
         .run(id, world, name, description, JSON.stringify(metadata), Date.now())
       this.insertEntries(world, id, entries)
       this.lore.bookChanged(world, id)
-      return { id, count: entries.length, skipped }
+      return { id, count: entries.length, skipped, ...(issues.length && { issues }) }
     })
   }
 
@@ -277,6 +279,27 @@ export class BookLibrary {
       })),
     )
     return { book, skipped: rows.length - book.data.entries.length }
+  }
+
+  publicPage(world: number, book: string, chat: number, offset: number) {
+    const { info } = bookView(this.db, world, book, chat)
+    if (!info.linked && !info.worldLinked) throw new DomainError('BOOK_NOT_FOUND')
+    const rows = this.db
+      .prepare(`${bookEntries}
+      SELECT id,definition FROM resolved
+      WHERE json_extract(definition,'$.personaId') IS NULL
+        AND coalesce(json_array_length(definition,'$.visibility'),0)=0
+        AND coalesce(json_array_length(definition,'$.characterIds'),0)=0
+      ORDER BY depth,seq LIMIT 33 OFFSET $offset`)
+      .all({ world, book, chat, offset })
+    return {
+      revision: info.revision,
+      more: rows.length > 32,
+      entries: rows.slice(0, 32).map((row) => {
+        const { title, content, keys, enabled, constant } = entrySchema.parse(JSON.parse(String(row.definition)))
+        return { id: String(row.id), title, content, keys, enabled, constant }
+      }),
+    }
   }
 
   page(world: number, id: string, query: string, offset: number, limit: number, chat?: number) {

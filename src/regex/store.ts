@@ -14,10 +14,11 @@ import { Conflict, DomainError } from '../i18n/index.ts'
 import { transaction } from '../storage/database.ts'
 import { type ProjectionRule, usesRegexMacros, validateRule } from './apply.ts'
 import { parseCardRules } from './card.ts'
+import { presetRules } from './preset.ts'
 
 function readRules(db: DatabaseSync, chat: ChatCursor): RuleSet {
   const row = db
-    .prepare(`SELECT r.rules,r.revision FROM chats c LEFT JOIN regex_rules r ON r.chat_id=c.id
+    .prepare(`SELECT r.rules,r.revision,EXISTS(SELECT 1 FROM regex_paused WHERE chat_id=c.id) AS paused FROM chats c LEFT JOIN regex_rules r ON r.chat_id=c.id
     WHERE c.id=? AND c.world_id=?`)
     .get(chat.id, chat.worldId)
   if (!row) throw new DomainError('CHAT_NOT_FOUND')
@@ -26,6 +27,7 @@ function readRules(db: DatabaseSync, chat: ChatCursor): RuleSet {
     : {
         revision: Number(row.revision),
         rules: storedRules.parse(JSON.parse(String(row.rules))),
+        ...(row.paused && { paused: true }),
       }
 }
 
@@ -66,11 +68,14 @@ function cardRules(db: DatabaseSync, chat: ChatCursor, activeOnly: boolean) {
 }
 
 export function projections(db: DatabaseSync, chat: ChatCursor, scope: RegexRule['scope']) {
-  const { revision, rules } = readRules(db, chat)
+  const { revision, rules, paused } = readRules(db, chat)
+  if (paused) return { revision, active: [], depthLimit: 0 }
   const active: (RegexRule | ProjectionRule)[] = rules.filter((r) => r.enabled && r.scope === scope)
   const cards = revision ? cardRules(db, chat, true) : []
   for (const card of cards)
     for (const rule of card.active) if (rule.scope === scope || rule.scope === 'both') active.push(rule)
+  const preset = revision ? presetRules(db, chat, true) : undefined
+  for (const rule of preset?.active ?? []) if (rule.scope === scope || rule.scope === 'both') active.push(rule)
   // Names, personas and rules affect earlier pages. Only depth-sensitive rules depend on new messages.
   const depthLimit = active.reduce(
     (max, r) => ('minDepth' in r ? Math.max(max, r.minDepth ?? 0, (r.maxDepth ?? -1) + 1) : max),
@@ -78,12 +83,19 @@ export function projections(db: DatabaseSync, chat: ChatCursor, scope: RegexRule
   )
   const dynamic = scope === 'display' && usesRegexMacros(active)
   const version =
-    scope === 'display' && (cards.length || dynamic)
+    scope === 'display' && (cards.length || preset?.active.length || dynamic)
       ? createHash('sha256')
           .update(JSON.stringify([revision, depthLimit || dynamic ? chat.revision : 0, active]))
           .digest('hex')
       : revision
   return { revision: version, active, depthLimit }
+}
+
+function setSelection(source: Pick<CardRuleSet, 'rules'>, enabled: number[]) {
+  const selected = new Set(enabled)
+  if (selected.size !== enabled.length || enabled.some((index) => !source.rules[index] || source.rules[index].problem))
+    throw new DomainError('REGEX_INVALID')
+  for (const rule of source.rules) rule.enabled = selected.has(rule.index)
 }
 
 export class RegexStore {
@@ -96,7 +108,8 @@ export class RegexStore {
   list(chat: ChatCursor): RuleSet {
     const local = readRules(this.db, chat)
     const cards = cardRules(this.db, chat, false).map((c) => c.view)
-    return cards.length ? { ...local, cards } : local
+    const preset = presetRules(this.db, chat, false)?.view
+    return { ...local, ...(cards.length ? { cards } : {}), ...(preset && { preset }) }
   }
 
   context(chat: ChatCursor) {
@@ -116,14 +129,37 @@ export class RegexStore {
     })
   }
 
+  setPaused(chat: ChatCursor, revision: number, paused: boolean) {
+    return this.update(chat, revision, (state) => {
+      if (paused) {
+        this.db.prepare('INSERT OR IGNORE INTO regex_paused(chat_id) VALUES(?)').run(chat.id)
+        state.paused = true
+      } else {
+        this.db.prepare('DELETE FROM regex_paused WHERE chat_id=?').run(chat.id)
+        delete state.paused
+      }
+    })
+  }
+
+  selectPreset(chat: ChatCursor, revision: number, presetId: string, fingerprint: string, enabled: number[]) {
+    return this.update(chat, revision, ({ preset }) => {
+      if (!preset || preset.presetId !== presetId || preset.fingerprint !== fingerprint)
+        throw new Conflict('REGEX_CONFLICT')
+      setSelection(preset, enabled)
+      if (enabled.length)
+        this.db
+          .prepare(`INSERT INTO preset_regex(chat_id,preset_id,fingerprint,enabled) VALUES(?,?,?,?)
+        ON CONFLICT(chat_id,preset_id) DO UPDATE SET fingerprint=excluded.fingerprint,enabled=excluded.enabled`)
+          .run(chat.id, presetId, fingerprint, JSON.stringify(enabled))
+      else this.db.prepare('DELETE FROM preset_regex WHERE chat_id=? AND preset_id=?').run(chat.id, presetId)
+    })
+  }
+
   selectCard(chat: ChatCursor, revision: number, characterId: string, fingerprint: string, enabled: number[]) {
     return this.update(chat, revision, ({ cards }) => {
       const card = cards?.find((item) => item.characterId === characterId)
       if (!card || card.fingerprint !== fingerprint) throw new Conflict('REGEX_CONFLICT')
-      const selected = new Set(enabled)
-      if (selected.size !== enabled.length || enabled.some((index) => !card.rules[index] || card.rules[index].problem))
-        throw new DomainError('REGEX_INVALID')
-      for (const rule of card.rules) rule.enabled = selected.has(rule.index)
+      setSelection(card, enabled)
       if (enabled.length)
         this.db
           .prepare(`INSERT INTO card_regex(chat_id,character_id,fingerprint,enabled) VALUES (?,?,?,?)

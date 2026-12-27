@@ -4,16 +4,19 @@ export { expandTemplate, type MacroOptions } from '../macros/engine.ts'
 
 import type { ChatParticipant, Speakers } from '../chats/participant.ts'
 import { participantNames } from '../macros/names.ts'
+import type { Limits } from './budget.ts'
+import { formatExamples, groupCards } from './card-fields.ts'
 import type { Round } from './context.ts'
 
-// Keep or drop each example dialogue as a whole, preserving multiline speech and actions.
-export function dialogueExamples(text: string, expand: (value: string) => string) {
-  return text
-    .split(/<START>/gi)
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .slice(0, 100)
-    .map(expand)
+export function budgetFields(budget: Limits) {
+  return {
+    maxcontext: String(budget.window),
+    maxcontexttokens: String(budget.window),
+    maxprompt: String(budget.available),
+    maxprompttokens: String(budget.available),
+    maxresponse: String(budget.output),
+    maxresponsetokens: String(budget.output),
+  }
 }
 
 // Greetings, presets, and cards share the same names. In groups, {{char}} always means the current speaker.
@@ -89,7 +92,7 @@ export function cardVariables(
     charfirstmessage: first,
     greeting: first,
     mesexamplesraw: examples,
-    mesexamples: () => dialogueExamples(examples(), (part) => `<START>\n${part}\n`).join(''),
+    mesexamples: () => formatExamples(examples()),
   }
 }
 
@@ -103,7 +106,14 @@ export function macros(
   const unsupported = new Set<string>()
   const persona = personaText(user, round.shared)
   const variables = new Map<ChatParticipant | undefined, Variables>()
-  const expand = (text: string, original = '', as = assistant, fields: Record<string, string> = {}, block?: string) => {
+  function expand(
+    text: string,
+    original = '',
+    as = assistant,
+    fields: Record<string, string> = {},
+    block?: string,
+    memberOnly = false,
+  ): string {
     let vars = variables.get(as)
     if (!vars) {
       vars = cardVariables({ user, assistant: as }, actors, persona, round.scene, false, options)
@@ -113,6 +123,7 @@ export function macros(
       text,
       {
         ...vars,
+        ...(!memberOnly && as === assistant && cards?.variables),
         ...options?.fields,
         original,
         world: round.world?.name ?? '',
@@ -125,6 +136,7 @@ export function macros(
       block && options?.variables ? { ...options, block } : options,
     )
   }
+  const cards = groupCards(round, actors, assistant, (text, member) => expand(text, '', member, {}, undefined, true))
   function format(field: 'personality' | 'scenario' | 'worldInfo', value: string, actor = assistant) {
     const pattern = round.selected.preset.formats[field]
     if (!pattern) return value
@@ -144,5 +156,5 @@ export function macros(
       options?.variables?.finishBlock?.(id)
     return result
   }
-  return { persona, expand, presetText, format, example, exampleMarker, unsupported }
+  return { persona, expand, presetText, format, example, exampleMarker, unsupported, cards }
 }

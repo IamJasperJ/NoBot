@@ -1,10 +1,13 @@
 import { type AssistantMessage, contentText, type Message } from '@earendil-works/pi-ai'
 import { DomainError } from '../i18n/index.ts'
+import type { PromptReport } from '../prompt/compile.ts'
 import type { LoreEffects } from '../prompt/store.ts'
 import type { VariableChange } from '../variables/schema.ts'
 import type { ChatParticipant } from './participant.ts'
 
 export interface Reply {
+  reports?: PromptReport[]
+  siblings?: Pick<Reply, 'steps' | 'original'>[]
   original?: string
   loreEffects?: LoreEffects
   variableWrites?: VariableChange[]

@@ -127,3 +127,16 @@ test('Only a named activate export is accepted and a broken module cannot block 
   assert.equal(good?.active, true)
   assert.equal(read(), 'goodhello')
 })
+
+test('A different installation cannot opt into direct access by declaring the bridge ID', async (t) => {
+  const { root, plugins, add } = setup(t)
+  add(
+    'different-directory',
+    'tavern-bridge',
+    `export function activate({panel}){panel({title:'Test',html:'<p>Test</p>',permissions:['variables.write']})}`,
+  )
+  assert.deepEqual(await loadPlugins(plugins, root, new Set(['tavern-bridge'])), [])
+  const view = await plugins.update('tavern-bridge', { revision: 0, enabled: true, values: {} })
+  assert.ok(view.panel)
+  assert.equal(view.panel.direct, undefined)
+})

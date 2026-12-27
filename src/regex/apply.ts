@@ -1,5 +1,10 @@
 import { Script } from 'node:vm'
-import type { CardRuleView, RegexRule } from '../../shared/regex.ts'
+import {
+  type CardRuleView,
+  importedPatternLimit,
+  importedReplacementLimit,
+  type RegexRule,
+} from '../../shared/regex.ts'
 import { DomainError } from '../i18n/index.ts'
 import { expandTemplate, hasMacros, splitTemplate } from '../macros/engine.ts'
 import { participantNames } from '../macros/names.ts'
@@ -23,6 +28,7 @@ export interface MacroRenderer {
 
 export type ProjectionRule = Pick<CardRuleView, 'role' | 'scope' | 'minDepth' | 'maxDepth'> &
   Pick<RegexRule, 'pattern' | 'flags' | 'replacement' | 'substituteRegex'> & {
+    origin?: 'card' | 'preset'
     speakerId?: string
     names: { char: string; user: string }
     trimStrings: string[]
@@ -66,8 +72,8 @@ export function validateRule(rule: Rule) {
   compileRule(rule, standalone(rule, true))
 }
 
-function expression(pattern: string, flags: string) {
-  if (pattern.length > 512) throw new DomainError('REGEX_OUTPUT_LIMIT')
+function expression(pattern: string, flags: string, maxLength: number) {
+  if (pattern.length > maxLength) throw new DomainError('REGEX_OUTPUT_LIMIT')
   if (!pattern || !/^[gimsu]*$/.test(flags)) throw new DomainError('REGEX_INVALID')
   try {
     return new RegExp(pattern, flags.includes('g') ? flags : `${flags}g`)
@@ -91,6 +97,8 @@ export function compileRule(rule: Rule, render?: MacroRenderer, speakerId?: stri
   const { pattern, flags, replacement, substituteRegex } = rule
   const global = flags.includes('g')
   const card = 'trimStrings' in rule ? rule : undefined
+  const preset = card?.origin === 'preset'
+  const maxReplacement = preset ? importedReplacementLimit : 4000
   function expand(source: string, escaped = false, literal?: (text: string) => string) {
     if (!hasMacros(source)) return source
     if (/\{\{\s*(?:last(?:user|char)?message|input|original)\s*\}\}/i.test(source)) throw new DomainError('REGEX_MACRO')
@@ -98,10 +106,14 @@ export function compileRule(rule: Rule, render?: MacroRenderer, speakerId?: stri
     render ??= standalone(rule)
     const value = render(source, card?.speakerId ?? speakerId, escaped, unknown, literal)
     if (unknown.size) throw new DomainError('REGEX_MACRO')
-    if (!literal && value.length > 4000) throw new DomainError('REGEX_OUTPUT_LIMIT')
+    if (!literal && value.length > maxReplacement) throw new DomainError('REGEX_OUTPUT_LIMIT')
     return value
   }
-  const regex = expression(substituteRegex ? expand(pattern, substituteRegex === 2) : pattern, flags)
+  const regex = expression(
+    substituteRegex ? expand(pattern, substituteRegex === 2) : pattern,
+    flags,
+    preset ? importedPatternLimit : 512,
+  )
   const trims = card?.trimStrings.map((s) => expand(s)).filter(Boolean) ?? []
   function capture(match: RegExpMatchArray, part: Capture) {
     if (!card && typeof part === 'number' && part >= match.length) return `$${part}`
@@ -135,7 +147,7 @@ export function compileRule(rule: Rule, render?: MacroRenderer, speakerId?: stri
   const parts = compileParts()
   if (
     trims.some((s) => s.length > 512) ||
-    parts.reduce<number>((n, p) => n + (typeof p === 'string' ? p.length : 0), 0) > 4000
+    parts.reduce<number>((n, p) => n + (typeof p === 'string' ? p.length : 0), 0) > maxReplacement
   )
     throw new DomainError('REGEX_OUTPUT_LIMIT')
   // Expand captures incrementally to avoid allocating a replacement larger than the output limit.
@@ -164,7 +176,7 @@ export function applyRules<T>(rules: Rule[], work: (transform: Transform) => T, 
   // Load shared variables and speakers before matching so database reads do not consume the regex time budget.
   let actors: readonly string[] | undefined
   const compiled = rules.map((rule) => {
-    if ('trimStrings' in rule || rule.role === 'user' || !dynamic(rule)) {
+    if (('trimStrings' in rule && rule.origin !== 'preset') || rule.role === 'user' || !dynamic(rule)) {
       const apply = compileRule(rule, render)
       return { rule, select: () => apply }
     }

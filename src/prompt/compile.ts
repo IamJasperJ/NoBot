@@ -1,7 +1,8 @@
 import { type Api, contentText, type Message, type Model, type SystemMessage } from '@earendil-works/pi-ai'
-import { imageRefs } from '../chats/images.ts'
+import { imageRefs, type PlayerMessage } from '../chats/images.ts'
 import type { ChatParticipant } from '../chats/participant.ts'
 import { DomainError } from '../i18n/index.ts'
+import type { MacroState } from '../macros/engine.ts'
 import { type PromptPolicy, requestParams, toolHeader } from '../providers/prompt.ts'
 import type { MacroRenderer } from '../regex/apply.ts'
 import type { SpeakerVariables } from '../variables/runtime.ts'
@@ -10,14 +11,17 @@ import type { Round } from './context.ts'
 import { type Customization, customize, requirePrepared } from './customize.ts'
 import { draftPrompt } from './drafts.ts'
 import type { GenerationPlan } from './generation.ts'
-import { contextMessages, playerMessage, visibleHistory } from './history.ts'
+import { contextMessages, playerMessage, replaceLastReply, visibleHistory } from './history.ts'
 import { prepareLayout } from './layout.ts'
-import type { Trigger } from './preset.ts'
+import { generationType, type Trigger } from './preset.ts'
 import type { LoreEffects } from './store.ts'
+import { budgetFields } from './templates.ts'
 import type { TokenMeter } from './token-counter.ts'
 import { prepareWorldInfo } from './world-info.ts'
 
 export interface PromptInput {
+  dialogue?: import('../../shared/generation.ts').Dialogue
+  state?: MacroState
   system: SystemMessage
   previous: Message[]
   scanMessages?: Message[]
@@ -44,21 +48,47 @@ export interface PromptInput {
 export function compilePrompt(round: Round, index: number, input: PromptInput) {
   const { system, operation, model, hooks } = input
   const { speakers, cooling } = round.participants[index]!
+  const rules = round.regex.filter((rule) => !('speakerId' in rule) || rule.speakerId === speakers.assistant?.id)
   const { previous, text, scanMessages } = contextMessages(
-    round.regex.filter((rule) => !('speakerId' in rule) || rule.speakerId === speakers.assistant?.id),
+    rules,
     input.previous,
     input.text,
     input.scanMessages,
     input.renderRegex,
   )
   const preset = round.selected.preset
-  const { generation, policy, meter } = input
+  const { generation, meter } = input
+  const mode = generation.completion.processing
+  const policy =
+    mode && input.policy.structured
+      ? {
+          ...input.policy,
+          format: {
+            mode,
+            user: speakers.user?.data.name ?? 'User',
+            assistant: speakers.assistant?.data.name ?? 'NoBot',
+            members: round.actors.map((a) => a.data.name),
+          },
+        }
+      : input.policy
+  if (mode && !input.policy.structured) generation.unsupported.push('processing')
   const names = !policy.structured && preset.names === 'completion' ? 'content' : preset.names
-  const history = visibleHistory(previous, names, speakers, round.actors.length > 1)
+  // Give plugins a projection for the context only. Lore and macros still scan the original input.
+  const projected = input.dialogue
+    ? contextMessages(
+        rules,
+        input.dialogue.previous ? replaceLastReply(input.previous.slice(-1), input.dialogue.previous.text) : [],
+        input.dialogue.text,
+        undefined,
+        input.renderRegex,
+      )
+    : undefined
+  const dialogueHistory = projected?.previous.length ? [...previous.slice(0, -1), ...projected.previous] : previous
+  const history = visibleHistory(dialogueHistory, names, speakers, round.actors.length > 1)
   if (text !== undefined)
     history.push(
       playerMessage(
-        text,
+        projected?.text ?? text,
         names === 'content' || names === 'completion' ? (speakers.user?.data.name ?? 'User') : undefined,
         input.images,
         names === 'completion',
@@ -66,28 +96,17 @@ export function compilePrompt(round: Round, index: number, input: PromptInput) {
     )
   if (operation === 'summarize' && !history.length) throw new DomainError('NOTHING_TO_SUMMARIZE')
   const { budget, unsupported } = generation
-  const trigger = {
-    ask: 'normal',
-    follow: 'normal',
-    retry: input.retryMode ?? 'swipe',
-    continue: 'continue',
-    impersonate: 'impersonate',
-    summarize: 'quiet',
-  }[operation]
+  const trigger = generationType(operation, input.retryMode)
   const info = prepareWorldInfo(round, index, {
     variables: input.variables,
+    state: input.state,
     now: input.now ?? Date.now(),
     randomSeed: input.seed,
     locale: input.locale,
     fields: {
       input: text ?? '',
       model: model.id,
-      maxcontext: String(budget.window),
-      maxcontexttokens: String(budget.window),
-      maxprompt: String(budget.available),
-      maxprompttokens: String(budget.available),
-      maxresponse: String(budget.output),
-      maxresponsetokens: String(budget.output),
+      ...budgetFields(budget),
     },
     previous,
     scanMessages,
@@ -102,7 +121,35 @@ export function compilePrompt(round: Round, index: number, input: PromptInput) {
     operation === 'impersonate' || operation === 'summarize'
       ? draftPrompt(round, operation, info, input.player, input.hint)
       : null
-  const result = draft ?? buildBlocks(round, index, history, operation, info, policy.structured)
+  const result = draft ?? buildBlocks(round, index, history, operation, info, policy.structured, input.retryMode)
+  const completion = generation.completion
+  const prefill = operation === 'impersonate' ? completion.impersonationPrefill : completion.prefill
+  if (operation === 'continue' && completion.continuePrefill && history.at(-1)?.role === 'assistant') {
+    const text = contentText(history.pop()!.content) + (completion.continuePostfix ?? ' ')
+    result.blocks.push({
+      id: 'continuePrefill',
+      source: 'continuePrefill',
+      text,
+      role: 'assistant',
+      placement: 'after',
+      order: 0,
+      priority: 100,
+      required: true,
+    })
+  } else if (prefill && operation !== 'summarize') {
+    const text = info.expand(prefill)
+    if (text)
+      result.blocks.push({
+        id: 'assistantPrefill',
+        source: 'assistantPrefill',
+        text,
+        role: 'assistant',
+        placement: 'after',
+        order: 0,
+        priority: 100,
+        required: true,
+      })
+  }
   // Providers run once per speaker. Tool rounds reuse their blocks, including asynchronous contributions.
   let pendingHooks =
     hooks && !draft && (hooks.flow.has('prompt') || hooks.flow.has('asyncPrompt') || hooks.flow.has('blocks'))
@@ -136,6 +183,22 @@ export function compilePrompt(round: Round, index: number, input: PromptInput) {
         preset: round.selected.id,
         revision: round.selected.revision,
         operation,
+        trigger,
+        includedMessages:
+          history.length -
+          packed.omittedMessages +
+          Number(operation === 'continue' && completion.continuePrefill === true),
+        // Save text only when requested. Never retain raw tool exchanges, headers, image bytes or reasoning.
+        prompt:
+          preset.keepPrompt && !pending.length
+            ? packed.messages
+                .filter((m) => !toolHeader(m) && m.role !== 'toolResult')
+                .map((m) => ({
+                  role: m.role,
+                  ...(m.name && { name: m.name }),
+                  content: contentText(m.content),
+                }))
+            : undefined,
         estimated: true,
         tokenSource: meter?.source ?? 'estimate',
         encoding: meter?.encoding,
@@ -144,6 +207,8 @@ export function compilePrompt(round: Round, index: number, input: PromptInput) {
         omittedMessages: packed.omittedMessages,
         ...(input.historyTruncated && { historyTruncated: true }),
         placements: packed.placements,
+        blockTokens: packed.blockTokens,
+        activated: info.activated,
         excluded: [...result.excluded, ...packed.excluded],
         unsupportedMacros: [...new Set([...(input.unresolved ?? []), ...result.unsupported])],
         unsupportedGeneration: unsupported,
@@ -172,7 +237,7 @@ export function compilePrompt(round: Round, index: number, input: PromptInput) {
             ? { parts: m.content.flatMap((c) => (c.type === 'text' ? [c.text] : [])) }
             : {}),
           content: contentText(m.content),
-          ...(imageRefs(m) && { images: imageRefs(m) }),
+          ...(imageRefs(m) && { images: imageRefs(m), ordered: (m as PlayerMessage).ordered }),
         })),
         tools: draft ? [] : (system.toolsAdded?.map((t) => t.name) ?? []),
       }

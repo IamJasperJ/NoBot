@@ -1,6 +1,16 @@
 import { z } from 'zod'
 
 export const ruleLimit = 32
+export const presetRuleLimit = 128
+export const importedPatternLimit = 4096
+export const importedReplacementLimit = 32768
+export const presetRegex = z.strictObject({
+  source: z.enum(['regex_scripts', 'SPreset']),
+  scripts: z.array(z.record(z.string(), z.unknown()).nullable()).max(presetRuleLimit),
+  conflicts: z.array(z.number().int().nonnegative()).max(presetRuleLimit),
+  truncated: z.number().int().nonnegative(),
+})
+export type PresetRegex = z.infer<typeof presetRegex>
 const substitution = z.union([z.literal(0), z.literal(1), z.literal(2)])
 export const regexRule = z.strictObject({
   name: z.string().trim().min(1).max(80),
@@ -18,6 +28,9 @@ export const storedRules = regexRule.extend({ id: z.string().uuid() }).array().m
 export type RegexRule = z.infer<typeof regexRule>
 export type StoredRule = z.infer<typeof storedRules>[number]
 export type CardRuleView = {
+  id?: string
+  trimStrings?: string[]
+  runOnEdit?: boolean
   index: number
   name: string
   pattern: string
@@ -29,7 +42,8 @@ export type CardRuleView = {
   maxDepth: number | null
   enabled: boolean
   defaultEnabled: boolean
-  problem?: 'invalid' | 'placement' | 'macro' | 'limit'
+  problem?: 'invalid' | 'placement' | 'macro' | 'limit' | 'interactive'
+  staticText?: boolean
   partial?: boolean
 }
 export type CardRuleSet = {
@@ -39,4 +53,12 @@ export type CardRuleSet = {
   rules: CardRuleView[]
   truncated: number
 }
-export type RuleSet = { revision: number; rules: StoredRule[]; cards?: CardRuleSet[] }
+export type PresetRuleSet = Omit<CardRuleSet, 'characterId'> &
+  Pick<PresetRegex, 'source' | 'conflicts'> & { presetId: string }
+export type RuleSet = {
+  revision: number
+  rules: StoredRule[]
+  cards?: CardRuleSet[]
+  preset?: PresetRuleSet
+  paused?: boolean
+}

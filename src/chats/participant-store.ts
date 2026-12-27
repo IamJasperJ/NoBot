@@ -102,8 +102,10 @@ export class ParticipantStore {
       upsert.run(randomUUID(), chat.id, id, i === 0 ? 'human' : 'ai', i, Number(roster.muted.includes(id)))
     }
     // Remember group status even after members leave so deleting a card cannot remove a former group as a direct chat.
-    if (roster.actors.length > 1)
-      this.db.prepare('INSERT INTO group_chats(chat_id) VALUES(?) ON CONFLICT DO NOTHING').run(chat.id)
+    const becameGroup =
+      roster.actors.length > 1 &&
+      !!this.db.prepare('INSERT INTO group_chats(chat_id) VALUES(?) ON CONFLICT DO NOTHING').run(chat.id).changes
+    return { becameGroup }
   }
 
   // ChatStore commits the participant change and the chat revision in one transaction.

@@ -1,4 +1,4 @@
-import type { Hooks } from '../hooks/bus.ts'
+import type { HookScope, Hooks } from '../hooks/bus.ts'
 
 // Stage declarations until activation so a failed swap can restore the old bindings without rerunning the plugin.
 export class Bindings {
@@ -6,7 +6,8 @@ export class Bindings {
   private state: 'preparing' | 'attached' | 'detached' | 'closed' = 'preparing'
   readonly hooks: Hooks
 
-  constructor(target: Hooks) {
+  constructor(target: Hooks, order: HookScope) {
+    const scoped = (scope?: HookScope) => ({ ...scope, ...order })
     const add = (install: () => () => void) => {
       if (this.state !== 'preparing') throw new Error('Register plugin hooks during activation.')
       const item: { install: () => () => void; remove?: () => void } = { install }
@@ -16,15 +17,15 @@ export class Bindings {
       }
     }
     const hooks: Hooks = {
-      on: (...args) => add(() => target.on(...args)),
-      use: (...args) => add(() => target.use(...args)),
-      transformInput: (...args) => add(() => target.transformInput(...args)),
-      transformReply: (...args) => add(() => target.transformReply(...args)),
-      addPrompt: (...args) => add(() => target.addPrompt(...args)),
-      addAsyncPrompt: (...args) => add(() => target.addAsyncPrompt(...args)),
-      registerCommand: (...args) => add(() => target.registerCommand(...args)),
-      registerTool: (...args) => add(() => target.registerTool(...args)),
-      registerMacro: (...args) => add(() => target.registerMacro(...args)),
+      on: (id, fn, scope) => add(() => target.on(id, fn, scoped(scope))),
+      use: (id, fn, scope) => add(() => target.use(id, fn, scoped(scope))),
+      transformInput: (fn, scope) => add(() => target.transformInput(fn, scoped(scope))),
+      transformReply: (fn, scope) => add(() => target.transformReply(fn, scoped(scope))),
+      addPrompt: (id, fn, scope) => add(() => target.addPrompt(id, fn, scoped(scope))),
+      addAsyncPrompt: (id, fn, scope) => add(() => target.addAsyncPrompt(id, fn, scoped(scope))),
+      registerCommand: (id, fn, scope) => add(() => target.registerCommand(id, fn, scoped(scope))),
+      registerTool: (fn, scope) => add(() => target.registerTool(fn, scoped(scope))),
+      registerMacro: (id, fn, scope) => add(() => target.registerMacro(id, fn, scoped(scope))),
       registerTokenCounter: (...args) => add(() => target.registerTokenCounter(...args)),
     }
     this.hooks = Object.freeze(hooks)

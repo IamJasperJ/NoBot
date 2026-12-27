@@ -1,7 +1,24 @@
 import { z } from 'zod'
+import { variableName } from '../../shared/variables.ts'
+
+export { variableName }
 
 // Initial values have no message anchor. Later changes belong to messages. Null deletes a key. Empty strings are valid.
 export const variableSchema = `
+  CREATE TABLE IF NOT EXISTS variable_documents (
+    scope TEXT NOT NULL CHECK(scope IN ('global','world','preset','message','plugin')),
+    owner TEXT NOT NULL,
+    world_id INTEGER REFERENCES worlds(id) ON DELETE CASCADE,
+    message_id INTEGER REFERENCES messages(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    data TEXT NOT NULL CHECK(json_valid(data) AND json_type(data)='object'),
+    PRIMARY KEY(scope,owner)
+  ) STRICT, WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS variable_documents_by_world ON variable_documents(world_id);
+  CREATE INDEX IF NOT EXISTS variable_documents_by_message ON variable_documents(message_id);
+  CREATE TRIGGER IF NOT EXISTS clear_preset_variables AFTER DELETE ON prompt_presets BEGIN
+    DELETE FROM variable_documents WHERE scope='preset' AND owner=world_id||'/'||OLD.id;
+  END;
   CREATE TABLE IF NOT EXISTS variable_settings (
     chat_id INTEGER PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
     macros INTEGER NOT NULL CHECK(macros IN (0,1)),
@@ -35,12 +52,6 @@ export const variableSchema = `
   END;
 `
 
-export const variableName = z
-  .string()
-  .trim()
-  .min(1)
-  .max(64)
-  .regex(/^[\p{L}\p{N}_.-]+$/u)
 export const variableValue = z.string().max(4000)
 export const variableChange = z.strictObject({
   characterId: z.string().uuid().nullable(),

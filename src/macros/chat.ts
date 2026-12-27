@@ -1,19 +1,30 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { ancestors } from '../chats/branch-path.ts'
+import type { GenerationContext } from '../../shared/generation.ts'
+import { ancestors, segments } from '../chats/branch-path.ts'
 import type { Speakers } from '../chats/participant.ts'
 import { joinMembers, memberFace } from '../chats/participant-store.ts'
 import type { ChatCursor } from '../chats/store.ts'
 import { DomainError } from '../i18n/index.ts'
+import { lastPromptState } from '../prompt/receipts.ts'
 import type { MacroRenderer } from '../regex/apply.ts'
 import { PreferenceStore } from '../storage/preferences.ts'
+import { scopedReader } from '../variables/documents.ts'
 import { isSharedRead } from '../variables/macros.ts'
 import { VariableTurn } from '../variables/runtime.ts'
 import { readVariables } from '../variables/store.ts'
 import { DEFAULT_WORLD_ID } from '../worlds/world.ts'
-import { expandTemplate, hasMacros, type MacroOptions, type Variables } from './engine.ts'
+import { expandTemplate, hasMacros, type MacroOptions, type MacroState, type Variables } from './engine.ts'
 import { participantNames } from './names.ts'
 
 type Settings = {
+  trigger?: string
+  fields?: (options: MacroOptions) => Variables
+  stagedCount?: number
+  useWindowRange?: boolean
+  pendingInput?: boolean
+  swipeMessageId?: number
+  firstIncludedMessageId?: number
+  browser?: GenerationContext
   now?: number
   model?: string
   input?: string
@@ -89,21 +100,89 @@ export function chatMacros(db: DatabaseSync, chat?: ChatCursor, settings: Settin
     }
     return vars
   }
+  // Outside generation only the latest message of each public role is needed. Keep text out of the walk.
   function history() {
     if (!chat?.leaf) return []
-    const limit = context!.preferences.historyLimit || 1000
-    return db
-      .prepare(`${ancestors()} SELECT m.role,m.content,m.created_at FROM path p
+    const limit = context!.preferences.historyLimit ?? 1000
+    const rows = db.prepare(`${ancestors()} SELECT m.id,m.role,m.created_at FROM path p
       CROSS JOIN messages m ON m.id=p.id WHERE m.chat_id=$chat AND m.excluded=0 LIMIT $limit`)
-      .all({ world: chat.worldId, chat: chat.id, leaf: chat.leaf, limit })
-      .reverse()
-      .map((m) => ({
-        role: m.role === 'user' ? ('user' as const) : ('assistant' as const),
-        text: String(m.content),
+    const content = db.prepare('SELECT content FROM messages WHERE id=?')
+    const recent: { role: 'assistant' | 'user'; timestamp: number; text: string }[] = []
+    for (const m of rows.iterate({ world: chat.worldId, chat: chat.id, leaf: chat.leaf, limit })) {
+      if (m.role === recent[0]?.role) continue
+      recent.unshift({
+        role: m.role === 'user' ? 'user' : 'assistant',
         timestamp: Number(m.created_at),
-      }))
+        text: String(content.get(Number(m.id))!.content),
+      })
+      if (recent.length === 2) break
+    }
+    return recent
+  }
+  // Query sibling metadata only when a swipe macro is actually evaluated.
+  const target = settings.swipeMessageId ?? chat?.leaf
+  let swipes: { current: number; count: number } | null | undefined
+  function swipe() {
+    if (swipes !== undefined || !chat || !target || settings.useWindowRange) return swipes
+    const row = db
+      .prepare(`SELECT count(*) n, sum(s.id<=m.id) AS current FROM messages m
+      JOIN chats c ON c.id=m.chat_id JOIN messages s ON s.chat_id=m.chat_id AND s.parent_id IS m.parent_id
+      AND s.speaker_id IS m.speaker_id AND (m.speaker_id IS NOT NULL OR s.speaker_name IS m.speaker_name)
+      WHERE m.chat_id=$chat AND c.world_id=$world AND m.id=$id AND m.role='assistant'
+      AND m.kind IN ('dialogue','character') AND m.excluded=0 AND s.role='assistant' AND s.kind IN ('dialogue','character') AND s.excluded=0`)
+      .get({ chat: chat.id, world: chat.worldId, id: target })
+    swipes = row?.n ? { current: Number(row.current), count: Number(row.n) } : null
+    return swipes
+  }
+  let previous: ReturnType<typeof lastPromptState> | null
+  function receipt() {
+    if (!chat?.leaf || settings.useWindowRange) return
+    if (previous === undefined) previous = lastPromptState(db, chat) ?? null
+    return previous
+  }
+  let count: number | undefined
+  function visibleCount() {
+    if (count !== undefined) return count
+    const total = chat?.leaf
+      ? db
+          .prepare(`${segments} SELECT count(*) AS n FROM selected s CROSS JOIN messages m
+      WHERE m.chat_id=$chat AND m.id BETWEEN s.first_id AND s.last_id AND m.excluded=0`)
+          .get({ chat: chat.id, world: chat.worldId, leaf: chat.leaf })
+      : null
+    count = Number(total?.n ?? 0) + (settings.stagedCount ?? 0)
+    return count
+  }
+  let displayed: number | null | undefined
+  function firstDisplayed() {
+    const id = settings.browser?.firstDisplayed
+    if (!id || !chat?.leaf || settings.useWindowRange) return
+    if (displayed === undefined) {
+      const row = db
+        .prepare(`${segments} SELECT count(*) AS n FROM selected s CROSS JOIN messages m
+        WHERE m.chat_id=$chat AND m.excluded=0 AND m.id BETWEEN s.first_id AND min(s.last_id,$first)
+        HAVING max(m.id)=$first`)
+        .get({ world: chat.worldId, chat: chat.id, leaf: chat.leaf, first: id })
+      displayed = row ? Number(row.n) - 1 : null
+    }
+    return displayed ?? undefined
+  }
+  const state: MacroState = {
+    visibleCount: settings.useWindowRange ? undefined : visibleCount,
+    get lastGenerationType() {
+      return settings.trigger ?? receipt()?.lastGenerationType
+    },
+    get firstIncludedMessageId() {
+      return settings.firstIncludedMessageId ?? receipt()?.firstIncludedMessageId ?? (chat?.leaf ? 0 : undefined)
+    },
+    isMobile: settings.browser?.isMobile,
+    get firstDisplayedMessageId() {
+      return firstDisplayed()
+    },
+    currentSwipeId: () => swipe()?.current,
+    lastSwipeId: () => swipe()?.count,
   }
   const options: MacroOptions = {
+    state,
     now,
     seed,
     randomSeed,
@@ -112,6 +191,7 @@ export function chatMacros(db: DatabaseSync, chat?: ChatCursor, settings: Settin
         if (!isSharedRead(name)) return
         variables ??= new VariableTurn(
           chat ? readVariables(db, chat) : { entries: [], macros: false, tools: false },
+          chat ? scopedReader(db, chat) : undefined,
         ).speaker(null)
         return variables.resolve(name, args, undefined, false)
       },
@@ -134,23 +214,20 @@ export function chatMacros(db: DatabaseSync, chat?: ChatCursor, settings: Settin
     if (!hasMacros(text) && !text.includes('\\{') && !text.includes('\\}')) return text
     const vars = environment(speakerId)
     let recent: MacroOptions['history']
-    const body = expandTemplate(
-      text,
-      role === 'user' ? { ...vars, input: settings.input ?? '' } : vars,
-      unsupported,
-      undefined,
-      {
-        ...options,
-        locale: context!.preferences.language,
-        get history() {
-          if (role !== 'user' && !settings.history) return undefined
-          recent ??= settings.history ? settings.history(role) : history()
-          return recent
-        },
+    const scope: MacroOptions = {
+      ...options,
+      locale: context!.preferences.language,
+      pendingMessages: role === 'assistant' && settings.pendingInput ? 1 : 0,
+      get history() {
+        if (role !== 'user' && !settings.history) return undefined
+        recent ??= settings.history ? settings.history(role) : history()
+        return recent
       },
-    )
+    }
+    const fields = role === 'user' ? { ...vars, ...settings.fields?.(scope), input: settings.input ?? '' } : vars
+    const body = expandTemplate(text, fields, unsupported, undefined, scope)
     if (body.length > (role === 'user' ? 40000 : 80000)) throw new DomainError('PROMPT_EXPANSION_TOO_LARGE')
     return body
   }
-  return { message, regex }
+  return { message, regex, state }
 }

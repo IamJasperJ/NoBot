@@ -17,8 +17,9 @@ export function imageInput(store: ImageStore) {
   return (messages: Message[]) =>
     messages.map((message): Message => {
       if (message.role !== 'user') return message
-      const { images, content, ...meta } = message as PlayerMessage
+      const { images, content, ordered, ...meta } = message as PlayerMessage
       if (!images?.length) return message
+      if (ordered) return { ...meta, content: ordered.map((p) => (p.type === 'text' ? p : load(p.url))) }
       const blocks: (TextContent | ImageContent)[] =
         typeof content === 'string' ? (content ? [{ type: 'text', text: content }] : []) : content
       return { ...meta, content: [...blocks, ...images.map(load)] }

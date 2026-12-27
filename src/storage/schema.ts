@@ -1,6 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { assetSchema } from '../characters/asset-schema.ts'
+import { groupSchema } from '../chats/group-schema.ts'
+import { illustrationSchema } from '../chats/illustrations.ts'
 import { bookSchema } from '../lore/book-schema.ts'
+import { receiptSchema } from '../prompt/receipts.ts'
 import { regexSchema } from '../regex/schema.ts'
 import { variableSchema } from '../variables/schema.ts'
 import { DEFAULT_WORLD_ID } from '../worlds/world.ts'
@@ -45,6 +48,8 @@ export function initializeChatDatabase(db: DatabaseSync) {
 }
 
 const additionalSchema = `
+  ${illustrationSchema}
+  CREATE INDEX IF NOT EXISTS visible_messages_by_chat ON messages(chat_id,id) WHERE excluded=0;
   CREATE INDEX IF NOT EXISTS participants_by_character ON chat_participants(character_id,chat_id);
   CREATE TABLE IF NOT EXISTS group_chats (
     chat_id INTEGER PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE
@@ -72,7 +77,9 @@ const additionalSchema = `
     image_id TEXT NOT NULL REFERENCES images(id),
     PRIMARY KEY(message_id,position)
   ) STRICT, WITHOUT ROWID;
+  ${groupSchema}
   ${bookSchema}
+  ${receiptSchema}
   ${assetSchema}
   ${variableSchema}
   ${regexSchema}

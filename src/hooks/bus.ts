@@ -24,7 +24,9 @@ import { defineTool, type HookTool } from './tools.ts'
 
 export type { PromptContribution, Stages } from './stages.ts'
 
+const position = Symbol('hook group order')
 export interface HookScope {
+  [position]?: number
   worldId?: number
   chatId?: number
   characterId?: string
@@ -179,6 +181,11 @@ export class HookBus implements Hooks {
   }
   readonly counters = new TokenCounters()
   readonly registerTokenCounter = this.counters.register.bind(this.counters)
+  // A group keeps its place among equal-priority hooks across reconfiguration and rollback.
+  private sequence = 0
+  reserveGroup(): HookScope {
+    return { [position]: this.sequence++ }
+  }
   private entries: Entries = {}
   private flow = new HookFlow()
 
@@ -206,7 +213,7 @@ export class HookBus implements Hooks {
       signal?.removeEventListener('abort', remove)
       replace(active.filter((item) => item !== registration))
     }
-    const registration = { callback, scope: { ...scope }, id, remove }
+    const registration = { order: scope[position] ?? this.sequence++, callback, scope: { ...scope }, id, remove }
     replace([...(this.entries[stage] ?? []), registration].sort(priority))
     signal?.addEventListener('abort', remove, { once: true })
     return remove
@@ -244,7 +251,7 @@ export class HookBus implements Hooks {
   }
 
   on<K extends keyof HookEvents>(name: K, callback: Listener<K>, scope?: HookScope) {
-    return subscribe<Listener<K>>(this.listeners[name], callback, scope)
+    return subscribe<Listener<K>>(this.listeners[name], callback, scope ?? {}, scope?.[position] ?? this.sequence++)
   }
 
   use<K extends Exclude<Stage, NamedStage>>(stage: K, callback: Stages[K], scope?: HookScope) {

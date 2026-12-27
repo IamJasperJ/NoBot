@@ -16,7 +16,11 @@ function entryURL(root: string, name: string) {
   return pathToFileURL(file).href
 }
 
-export async function loadPlugins(host: PluginHost, directory = join(import.meta.dirname, '../../plugins')) {
+export async function loadPlugins(
+  host: PluginHost,
+  directory = join(import.meta.dirname, '../../plugins'),
+  directPanels: ReadonlySet<string> = new Set(),
+) {
   const root = resolve(directory)
   const issues: DiscoveryIssue[] = []
   const report = (directory: string, error: unknown, pluginId = 'unknown') => {
@@ -58,7 +62,9 @@ export async function loadPlugins(host: PluginHost, directory = join(import.meta
       if (groups.get(manifest.id)!.length > 1) throw new DomainError('PLUGIN_DUPLICATE')
       entryURL(root, name)
       // Recheck the directory and entry point before import to catch symlinks substituted after discovery.
-      await host.register(manifest, () => import(entryURL(root, name)))
+      // Direct mode is host policy, never a permission a manifest can request.
+      const direct = name === manifest.id && directPanels.has(name)
+      await host.register(manifest, () => import(entryURL(root, name)), direct)
     } catch (error) {
       report(name, error, manifest.id)
     }

@@ -1,4 +1,12 @@
-export interface Endpoint {
+export interface RequestFields {
+  body?: Record<string, unknown>
+  omit?: string[]
+}
+
+export interface Endpoint extends RequestFields {
+  auth?: 'bearer' | 'none'
+  headerNames?: string[]
+  reasoning?: boolean
   id: string
   name: string
   baseUrl: string

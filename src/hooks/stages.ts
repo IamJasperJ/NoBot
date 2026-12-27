@@ -87,12 +87,12 @@ export interface Stages {
 export type NamedStage = 'toolDefinition' | 'macro' | 'command' | 'prompt' | 'asyncPrompt'
 export type Stage = keyof Stages
 export type Unsubscribe = () => void
-export type Registration<T> = { callback: T; scope: HookScope; remove: Unsubscribe; id?: string }
+export type Registration<T> = { order: number; callback: T; scope: HookScope; remove: Unsubscribe; id?: string }
 
-export function subscribe<T>(set: Set<Registration<T>>, callback: T, scope: HookScope = {}) {
+export function subscribe<T>(set: Set<Registration<T>>, callback: T, scope: HookScope, order: number) {
   const { signal } = scope
   if (signal?.aborted) return () => {}
-  const registration = { callback, scope: { ...scope }, remove }
+  const registration = { order, callback, scope: { ...scope }, remove }
   function remove() {
     if (!set.delete(registration)) return
     signal?.removeEventListener('abort', remove)
@@ -110,8 +110,11 @@ export function applies(scope: HookScope, target: Target) {
   )
 }
 
-export function priority(a: { scope: HookScope }, b: { scope: HookScope }) {
-  return (b.scope.priority ?? 0) - (a.scope.priority ?? 0)
+export function priority(
+  a: Pick<Registration<unknown>, 'scope' | 'order'>,
+  b: Pick<Registration<unknown>, 'scope' | 'order'>,
+) {
+  return (b.scope.priority ?? 0) - (a.scope.priority ?? 0) || a.order - b.order
 }
 
 export function invalid(): never {

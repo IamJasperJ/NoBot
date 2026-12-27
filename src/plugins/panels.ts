@@ -1,0 +1,111 @@
+import { randomUUID } from 'node:crypto'
+import type { BrowserContext, Operation } from '../../shared/generation.ts'
+import type { DataPermission } from '../../shared/plugins.ts'
+import type { ChatCursor, ChatStore } from '../chats/store.ts'
+import { Conflict, DomainError } from '../i18n/index.ts'
+import { pluginData } from './data.ts'
+import type { PluginHost } from './host.ts'
+
+type Grant = {
+  id: string
+  version: number
+  world: number
+  chat: number
+  signal: AbortSignal
+  permissions: ReadonlySet<DataPermission>
+  expires: number
+}
+const ttl = 30 * 60 * 1000
+function denied(): never {
+  throw new DomainError('PLUGIN_ACCESS_DENIED')
+}
+
+// A panel is tied to one selected chat and one installed instance, even if its ID is reused.
+export class PanelSessions {
+  private readonly grants = new Map<string, Grant>()
+  private readonly host: PluginHost
+  private readonly store: ChatStore
+  private readonly assertIdle: (chat: ChatCursor) => void
+  private readonly unsubscribe: () => void
+  constructor(host: PluginHost, store: ChatStore, assertIdle: (chat: ChatCursor) => void) {
+    this.host = host
+    this.store = store
+    this.assertIdle = assertIdle
+    this.unsubscribe = store.hooks.on('chat.selected', ({ worldId, chatId }) => {
+      for (const [key, g] of this.grants) if (g.world !== worldId || g.chat !== chatId) this.grants.delete(key)
+    })
+  }
+  close() {
+    this.unsubscribe()
+    this.grants.clear()
+  }
+  private selected(chat: ChatCursor) {
+    if (this.store.worlds.selectedId() !== chat.worldId || this.store.selectedChatId(chat.worldId) !== chat.id) denied()
+  }
+  open(chat: ChatCursor, id: string, version: number, permissions: DataPermission[]) {
+    this.selected(chat)
+    const { panel, signal } = this.host.surface(id, version)
+    const now = Date.now()
+    for (const [key, g] of this.grants) if (g.signal.aborted || g.expires <= now) this.grants.delete(key)
+    if (!permissions.length || permissions.some((op) => !panel.permissions?.includes(op)) || this.grants.size >= 128)
+      denied()
+    const token = randomUUID()
+    this.grants.set(token, {
+      id,
+      version,
+      world: chat.worldId,
+      chat: chat.id,
+      signal,
+      permissions: new Set(permissions),
+      expires: now + ttl,
+    })
+    return { token }
+  }
+  revoke(token: string, world: number, chat: number, id: string) {
+    const g = this.grants.get(token)
+    if (g && (g.id !== id || g.world !== world || g.chat !== chat)) denied()
+    this.grants.delete(token)
+  }
+  private authorize(chat: ChatCursor, token: string, permission: DataPermission, id?: string) {
+    const g = this.grants.get(token)
+    if (
+      !g ||
+      g.signal.aborted ||
+      g.expires <= Date.now() ||
+      !g.permissions.has(permission) ||
+      g.world !== chat.worldId ||
+      g.chat !== chat.id ||
+      (id !== undefined && id !== g.id)
+    )
+      denied()
+    this.selected(chat)
+    const { panel, signal } = this.host.surface(g.id, g.version)
+    if (signal !== g.signal) denied()
+    g.expires = Date.now() + ttl
+    return { panel, grant: g }
+  }
+  execute(chat: ChatCursor, id: string, call: { token: string; op: DataPermission; args: unknown; revision: number }) {
+    const { grant } = this.authorize(chat, call.token, call.op, id)
+    if (call.revision !== chat.revision) throw new Conflict('CHAT_REVISION_CONFLICT')
+    if (call.op.endsWith('.write')) this.assertIdle(chat)
+    const result = pluginData(this.store, chat, id, grant.signal, call.op, call.args)
+    return { result, revision: this.store.cursor(chat.id, chat.worldId).revision }
+  }
+  checkDialogue(chat: ChatCursor, token: string, id?: string) {
+    const { panel } = this.authorize(chat, token, 'messages.read', id)
+    if (!panel.filters?.includes('dialogue')) denied()
+  }
+  // Strip the bearer token at the HTTP boundary. The generation pipeline sees only a checked text projection.
+  context(chat: ChatCursor, operation: Operation, browser?: BrowserContext) {
+    if (!browser?.projection) return browser && { isMobile: browser.isMobile, firstDisplayed: browser.firstDisplayed }
+    const { token, dialogue } = browser.projection
+    this.checkDialogue(chat, token)
+    if (operation.type !== 'ask' || !operation.text.trim()) denied()
+    if (dialogue.previous) {
+      if (chat.leaf !== dialogue.previous.id) denied()
+      const row = this.store.timeline.actionMessage(chat, dialogue.previous.id)
+      if (row.role !== 'assistant' || row.kind === 'narrator') denied()
+    }
+    return { isMobile: browser.isMobile, firstDisplayed: browser.firstDisplayed, dialogue }
+  }
+}

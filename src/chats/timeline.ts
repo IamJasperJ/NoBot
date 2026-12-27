@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { setImmediate as yieldToServer } from 'node:timers/promises'
+import { imagePrefix } from '../../shared/images.ts'
 import type { HookBus } from '../hooks/bus.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { chatMacros } from '../macros/chat.ts'
@@ -7,6 +8,7 @@ import type { MessageKind } from '../play/schema.ts'
 import { applyRules } from '../regex/apply.ts'
 import { projections } from '../regex/store.ts'
 import { ancestors, segments } from './branch-path.ts'
+import { hydrateIllustrations, removeIllustration, setIllustrations } from './illustrations.ts'
 import { attachments, imageColumn } from './images.ts'
 import type { ReplyInfo } from './message.ts'
 import { memberFace } from './participant-store.ts'
@@ -31,9 +33,11 @@ export interface ChatListQuery {
   limit?: number
   after?: number
   character?: string
+  group?: string
   q?: string
 }
 export interface ChatSummary {
+  groupAvatar?: string
   revision: number
   id: number
   title: string
@@ -46,6 +50,7 @@ export interface ChatSummary {
 }
 
 export interface VisibleMessage {
+  illustrations?: { urls: string[]; index: number }
   images?: string[]
   id: number
   parentId: number | null
@@ -112,6 +117,10 @@ export class Timeline {
       conditions.push('(c.pinned,c.updated_at,c.id)<($pinned,$time,$after)')
       Object.assign(args, { pinned: anchor.pinned, time: anchor.updated_at, after: query.after })
     }
+    if (query.group) {
+      conditions.push('c.id IN (SELECT chat_id FROM group_sessions WHERE group_id=$group AND world_id=$world)')
+      args.group = query.group
+    }
     if (query.character) {
       conditions.push(
         `c.id IN (SELECT chat_id FROM chat_participants WHERE character_id=$character AND controller='ai')`,
@@ -125,6 +134,7 @@ export class Timeline {
     const rows = this.db
       .prepare(`
       SELECT c.id, c.revision, c.title, c.active_leaf_id AS leaf, c.pinned, c.updated_at,
+        (SELECT g.avatar_id FROM group_sessions s JOIN group_details g ON g.group_id=s.group_id WHERE s.chat_id=c.id) AS group_avatar,
         substr(m.content,1,100) AS preview, m.speaker_name
       FROM chats c LEFT JOIN messages m ON m.id=c.active_leaf_id
       WHERE ${conditions.join(' AND ')} ORDER BY c.pinned DESC,c.updated_at DESC,c.id DESC LIMIT $size
@@ -158,7 +168,25 @@ export class Timeline {
       updatedAt: Number(row.updated_at),
       pinned: Boolean(row.pinned),
       actors: byChat.get(Number(row.id)) ?? [],
+      ...(row.group_avatar && { groupAvatar: imagePrefix + String(row.group_avatar) }),
     }))
+  }
+
+  // Locate a hit without loading every page between it and the current leaf.
+  passage(chat: ChatCursor, message: number) {
+    const row = this.db
+      .prepare(`${segments}, following(id) AS (
+      SELECT id FROM messages m WHERE chat_id=$chat AND id=$message AND excluded=0
+        AND EXISTS(SELECT 1 FROM selected WHERE m.id BETWEEN first_id AND last_id)
+      UNION ALL
+      SELECT m.id FROM following f JOIN messages m ON m.chat_id=$chat AND m.parent_id=f.id
+        WHERE EXISTS(SELECT 1 FROM selected WHERE m.id BETWEEN first_id AND last_id)
+      LIMIT 13
+    )
+    SELECT count(*) AS n,max(id) AS tail FROM following`)
+      .get({ chat: chat.id, world: chat.worldId, leaf: chat.leaf, message })
+    if (!row?.n) throw new DomainError('MESSAGE_NOT_FOUND')
+    return this.page(chat, row.n === 13 ? Number(row.tail) : undefined, 24).filter((m) => !m.excluded)
   }
 
   page(chat: ChatCursor, before?: number, limit = 60) {
@@ -199,6 +227,7 @@ export class Timeline {
       }),
     )
     if (!messages.length) return messages
+    hydrateIllustrations(this.db, messages)
     const { revision, active, depthLimit } = projections(this.db, chat, 'display')
     if (!active.length) return messages
     // Count only newer messages on this path. The exact depth no longer matters beyond the last rule boundary.
@@ -232,6 +261,16 @@ export class Timeline {
     return messages
   }
 
+  illustration(chat: ChatCursor, id: number, urls: string[], append: boolean) {
+    this.actionMessage(chat, id)
+    return setIllustrations(this.db, id, urls, append)
+  }
+
+  removeIllustration(chat: ChatCursor, id: number, url: string) {
+    this.actionMessage(chat, id)
+    return removeIllustration(this.db, id, url)
+  }
+
   // Reject message IDs from other branches, excluded messages and private comments before invoking menu actions.
   actionMessage(chat: ChatCursor, id: number) {
     const row = this.db
@@ -256,6 +295,43 @@ export class Timeline {
       .prepare(`${segments} SELECT first_id,last_id FROM selected ORDER BY last_id`)
       .all({ chat: chat.id, world: chat.worldId, leaf: chat.leaf })
       .map((row) => ({ first: Number(row.first_id), last: Number(row.last_id) }))
+  }
+
+  // Number only public messages on this branch. Do not decode hidden text, images or alternate turns.
+  pluginHistory(chat: ChatCursor, limit: number) {
+    const list: { id: number; role: string; name: string | null; text: string }[] = []
+    const ranges = this.ranges(chat)
+    const count = this.db.prepare(
+      "SELECT count(*) AS n FROM messages WHERE chat_id=? AND id BETWEEN ? AND ? AND excluded=0 AND kind<>'comment'",
+    )
+    const read = this.db.prepare(
+      "SELECT id,role,speaker_name,content FROM messages WHERE chat_id=? AND id BETWEEN ? AND ? AND excluded=0 AND kind<>'comment' ORDER BY id DESC LIMIT ?",
+    )
+    let total = 0
+    let size = 0
+    let full = false
+    for (const range of ranges.reverse()) {
+      const args = [chat.id, range.first, range.last]
+      if (!full) {
+        let seen = 0
+        for (const row of read.iterate(...args, limit - list.length + 1)) {
+          const text = String(row.content)
+          if (list.length === limit || size + text.length > 512000) {
+            full = true
+            break
+          }
+          size += text.length
+          list.push({ id: Number(row.id), role: String(row.role), name: stringOrNull(row.speaker_name), text })
+          seen++
+        }
+        if (!full) {
+          total += seen
+          continue
+        }
+      }
+      total += Number(count.get(...args)!.n)
+    }
+    return { total, messages: list.reverse().map((m, i) => ({ ...m, index: total - list.length + i })) }
   }
 
   *visible(chat: ChatCursor, includeSwipes = false) {

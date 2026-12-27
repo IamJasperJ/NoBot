@@ -3,13 +3,19 @@ import { type Panel, type PanelProps, request, useAction } from './api.ts'
 import { Backgrounds, type Look, Preferences } from './appearance.tsx'
 import { Connections } from './connections/index.tsx'
 import { useT } from './i18n.ts'
+import { ImportChat } from './library/ImportChat.tsx'
 import { Characters, Chats, Personas } from './library/index.tsx'
 import { Plugins } from './plugins/index.tsx'
 import { RegexRules } from './regex/index.tsx'
 import { Formatting, Generation, Lore } from './settings/index.tsx'
 import { Variables } from './variables/index.tsx'
+import { AtlasPanel } from './world/AtlasPanel.tsx'
+import { WorldSettings } from './world/WorldSettings.tsx'
 
 const content = {
+  world: WorldSettings,
+  atlas: AtlasPanel,
+  importChat: ImportChat,
   regex: RegexRules,
   variables: Variables,
   plugins: Plugins,
@@ -58,7 +64,7 @@ export default function DrawerContents({ id, label, look, props, lock, dismiss }
     if (id === 'scene') return <Backgrounds look={look} onError={props.onError} />
     if (id === 'prefs') return <Preferences look={look} {...props} />
     const Content = content[id]
-    return <Content {...props} />
+    return <Content key={props.world.world.id} {...props} />
   }
   return (
     <>

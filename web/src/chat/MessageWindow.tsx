@@ -78,7 +78,6 @@ function Block({ pinned, children }: { pinned: boolean; children: () => ReactNod
   const ref = useRef<HTMLDivElement>(null)
   const [height, collapse] = useState<number>()
   const hidden = !pinned && height !== undefined
-  const previous = useRef<number>(undefined)
   useLayoutEffect(() => {
     if (pinned) {
       collapse(undefined)
@@ -99,25 +98,6 @@ function Block({ pinned, children }: { pinned: boolean; children: () => ReactNod
     observer.observe(node)
     return () => observer.disconnect()
   }, [pinned])
-  useLayoutEffect(() => {
-    if (hidden) {
-      previous.current = height
-      return
-    }
-    const node = ref.current!
-    const root = node.parentElement!
-    const measure = () => {
-      const { height: size, top } = node.getBoundingClientRect()
-      const before = previous.current
-      if (!size) return
-      if (before && size !== before && top + size <= root.getBoundingClientRect().top) root.scrollTop += size - before
-      previous.current = size
-    }
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [hidden, height])
   return (
     <div className="message-block" ref={ref} style={hidden ? { height } : undefined}>
       {!hidden && children()}

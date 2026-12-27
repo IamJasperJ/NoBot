@@ -12,18 +12,20 @@ import {
 } from '@fortawesome/free-solid-svg-icons'
 import { useQuery } from '@tanstack/react-query'
 import { type FormEvent, Fragment, type Ref, useId, useImperativeHandle, useRef, useState } from 'react'
+import { maxUploadBytes } from '../../../shared/images.ts'
 import type { Character } from '../../../src/characters/character.ts'
 import type { ChatParticipant } from '../../../src/chats/participant.ts'
 import type { WorldCharacter } from '../../../src/worlds/overrides.ts'
 import { sessionURL } from '../accounts/session.ts'
-import { chatPath, type PanelProps, request, useAction } from '../api.ts'
+import { chatPath, type PanelProps, request, sendRequest, useAction } from '../api.ts'
 import { useConfirm } from '../Confirm.tsx'
 import { IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
 import { people } from '../queries/resources.ts'
+import { saveFile } from '../settings/controls.tsx'
 import { useCardImport } from './CardImport.tsx'
 import { ManageCard } from './ManageCard.tsx'
-import { Portrait, Tags } from './ProfileFields.tsx'
+import { CardMetadata, Portrait, Tags } from './ProfileFields.tsx'
 import { ReplaceCard } from './ReplaceCard.tsx'
 
 type Props = PanelProps & {
@@ -45,9 +47,24 @@ const fields = [
   ['postHistoryInstructions', '历史后指令'],
 ] as const
 
-function ExportCard({ card }: { card: Character }) {
+function ExportCard({ card, onError }: { card: Character; onError: PanelProps['onError'] }) {
   const t = useT()
   const [version, choose] = useState(card.v3 ? '3' : '2')
+  const [pending, wait] = useState(false)
+  const input = useRef<HTMLInputElement>(null)
+  async function cover(file: File) {
+    wait(true)
+    try {
+      if (!file.size || file.size > maxUploadBytes) throw new Error(t('请选择不超过 12 MB 的 PNG 图片。'))
+      const response = await sendRequest(`/characters/${card.id}/png?version=${version}`, 'POST', file)
+      if (!response.headers.get('content-type')?.startsWith('image/png')) throw new Error(t('没有收到 PNG 角色卡。'))
+      saveFile(`${card.name}.png`, await response.blob())
+    } catch (error) {
+      onError(error)
+    } finally {
+      wait(false)
+    }
+  }
   const url = sessionURL(`/api/characters/${card.id}/export?version=${version}`)
   return (
     <div className="stack">
@@ -65,6 +82,21 @@ function ExportCard({ card }: { card: Character }) {
         </a>
       </div>
       <small>{t('仅导出已保存的原卡。PNG 仅保留 PNG 头像。')}</small>
+      <input
+        ref={input}
+        type="file"
+        accept=".png,image/png"
+        hidden
+        aria-label={t('选择导出封面')}
+        onChange={(e) => {
+          const file = e.target.files?.[0]
+          e.target.value = ''
+          if (file) void cover(file)
+        }}
+      />
+      <button type="button" disabled={pending} onClick={() => input.current?.click()}>
+        {t('用其他 PNG 作封面导出')}
+      </button>
       {card.v3 && version === '2' && <small>{t('V2 不含昵称、群聊专用开场白、素材等 V3 字段。')}</small>}
     </div>
   )
@@ -377,7 +409,7 @@ export function Card(props: Props) {
                 />
               </div>
             </div>
-            {base && exporting && <ExportCard card={base} />}
+            {base && exporting && <ExportCard card={base} onError={props.onError} />}
             {base && <small>{t('修改原卡会影响所有继承它的会话。')}</small>}
             <Tags initial={card?.tags ?? []} />
             {scope === 'base' && (
@@ -403,6 +435,7 @@ export function Card(props: Props) {
                 </div>
               </details>
             )}
+            {base?.v3 && <CardMetadata value={base.v3} />}
             <div className="stack" hidden={!advanced}>
               <h4 className="standout">{t('高级定义')}</h4>
               <Talkativeness initial={card?.talkativeness ?? 0.5} />
@@ -423,11 +456,6 @@ export function Card(props: Props) {
                     group
                     markEdited={markEdited}
                   />
-                  {base?.v3?.assets?.length ? (
-                    <small>
-                      {t('保留的素材数量')} · {base.v3.assets.length}
-                    </small>
-                  ) : null}
                 </>
               )}
               {fields.slice(3).map(field)}

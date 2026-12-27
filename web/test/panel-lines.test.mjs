@@ -21,6 +21,7 @@ test('Generation controls align without overflowing or shifting the chat in eith
     await nav('用户设置')
     for (const width of [1440, 360]) {
       await page.setViewportSize({ width, height: 780 })
+      await page.locator(`.workspace[data-mode="${width === 360 ? 'mobile' : 'wide'}"]`).waitFor()
       const before = await chat.boundingBox()
       await nav('生成设置')
       await advanced.click()

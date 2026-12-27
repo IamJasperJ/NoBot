@@ -5,8 +5,9 @@ import { apiFetch, fixture } from './fixture.mjs'
 async function open({ page, base }) {
   await page.setViewportSize({ width: 375, height: 740 })
   await page.goto(base)
+  await page.getByRole('button', { name: '展开信息栏' }).click()
   await page.locator('nav').getByRole('button', { name: '世界书' }).click()
-  const pane = page.locator('aside.panel.left')
+  const pane = page.getByRole('complementary', { name: '世界书', exact: true })
   const button = (name) => pane.getByRole('button', { name, exact: true })
   await button('世界书库').click()
   return { pane, button }

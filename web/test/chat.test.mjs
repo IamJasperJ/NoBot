@@ -179,6 +179,26 @@ test('Reloading an active chat restores its SSE snapshot without another model c
   assert.equal(calls.length, 1)
   assert.deepEqual(await transcript(), ['resume-input', 'streamed answer'])
 })
+test('A closed event stream resumes the same job from its snapshot without resubmitting the model request', async (t) => {
+  const { page, base, cursor, calls, send, saved, complete, transcript } = await chat(t)
+  const root = `${base}/api/worlds/1/chats/${cursor.id}/runs/`
+  const events = (url) => url.href.startsWith(root) && url.pathname.endsWith('/events')
+  await page.route(events, (route) => route.fulfill({ status: 204 }), { times: 1 })
+  await page.goto(base)
+  const snapshot = page.waitForResponse(
+    (r) => r.url().startsWith(root) && !r.url().includes('/events') && r.request().method() === 'GET',
+  )
+  await send('resume-on-close')
+  const state = await (await snapshot).json()
+  assert.equal(state.phase, 'writing')
+  const connected = await page.waitForResponse((r) => events(new URL(r.url())) && r.status() === 200)
+  assert.equal(connected.url().split('?')[0], `${root}${state.id}/events`)
+  complete()
+  await saved.waitFor()
+  assert.equal(calls.length, 1)
+  assert.deepEqual(await transcript(), ['resume-on-close', 'streamed answer'])
+})
+
 test('A rejected send restores the original draft without writing or resubmitting it', async (t) => {
   const { page, base, draft, submit, send, calls, transcript } = await chat(t)
   await page.goto(base)

@@ -130,7 +130,7 @@ export function Characters({ lock, dismiss, ...props }: PanelProps & { lock: Rea
       <header className="cast-head">
         <div>
           {lock}
-          <IconButton icon={faListUl} size={22} label={t('角色列表')} onClick={() => edit(undefined)} />
+          <IconButton icon={faListUl} size={16} label={t('角色列表')} onClick={() => edit(undefined)} />
         </div>
         <div className="quick-cast">
           {actors.length === 0 ? (
@@ -141,13 +141,13 @@ export function Characters({ lock, dismiss, ...props }: PanelProps & { lock: Rea
             actors.map((m) => (
               <button
                 type="button"
-                className="avatar"
+                className="quick-person"
                 key={m.id}
                 title={m.data.name}
                 aria-label={`${t('查看角色')} · ${m.data.name}`}
                 onClick={() => edit(m.characterId)}
               >
-                {m.data.avatar ? <img src={m.data.avatar} alt="" /> : Array.from(m.data.name)[0]}
+                <Avatar person={m.data} />
               </button>
             ))
           )}

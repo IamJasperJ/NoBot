@@ -1,6 +1,6 @@
 import type { IconDefinition } from '@fortawesome/free-solid-svg-icons'
 import { Icon, IconButton } from '../IconButton.tsx'
-import { usePopup } from './usePopup.ts'
+import { usePopup } from '../usePopup.ts'
 
 export type Action = {
   label: string
@@ -31,7 +31,7 @@ export function ActionList({ label, icon, inline, size, title, hint, actions }: 
         ref={trigger}
         label={label}
         icon={icon}
-        size={size ?? (inline ? 15 : 28.5)}
+        size={size ?? (inline ? 14 : 17)}
         aria-expanded={expanded}
         aria-controls={expanded ? id : undefined}
         onClick={() => expand(!expanded)}

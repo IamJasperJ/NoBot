@@ -6,7 +6,6 @@ import {
   faGhost,
   faPencil,
   faTrashCan,
-  faUser,
   faXmark,
 } from '@fortawesome/free-solid-svg-icons'
 import {
@@ -28,6 +27,7 @@ import { Icon, IconButton } from '../IconButton.tsx'
 import { Language, useT } from '../i18n.ts'
 import { type Tag, useDisplay } from '../plugins/filters.ts'
 import { segments } from '../plugins/markup.ts'
+import { Face } from '../workspace/face.tsx'
 import { MarkdownImage, MessageImages } from './Images.tsx'
 import { type LiveText, liveText } from './stream.ts'
 
@@ -75,6 +75,7 @@ const time = {
   zh: new Intl.DateTimeFormat('zh-CN', { dateStyle: 'long', timeStyle: 'short' }),
   en: new Intl.DateTimeFormat('en', { dateStyle: 'long', timeStyle: 'short' }),
 }
+const sameDayTime = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 const Prose = memo(({ text }: { text: string }) => (
   <Markdown components={markdown} skipHtml>
     {text}
@@ -115,6 +116,8 @@ export function MessageRow({
   children,
 }: RowProps) {
   const language = useContext(Language)
+  const date = createdAt !== undefined ? new Date(createdAt) : null
+  const stamp = date && time[language].format(date)
   const t = useT()
   return (
     <article
@@ -125,15 +128,7 @@ export function MessageRow({
       className={streamChatId ? 'stream' : undefined}
     >
       <div className="message-meta">
-        <span className="avatar" aria-hidden="true">
-          {image ? (
-            <img loading="lazy" alt="" src={image} />
-          ) : outgoing || line?.role === 'user' ? (
-            <Icon className="user-silhouette" icon={faUser} />
-          ) : (
-            Array.from(name)[0]
-          )}
-        </span>
+        <Face className="avatar" name={name} image={image} />
         {line && <small className="message-id">#{line.id}</small>}
         {!streamChatId && line?.info && (
           <small className="message-usage" title={`${t('输入')} ${line.info.input} · ${t('输出')} ${line.info.output}`}>
@@ -149,9 +144,9 @@ export function MessageRow({
               <Icon icon={faBookmark} size={14} className="starred" role="img" aria-label={t('已收藏')} />
             )}
             {line?.excluded && <Icon icon={faGhost} size={14} role="img" aria-label={t('不发给模型')} />}
-            {createdAt !== undefined && (
-              <time dateTime={new Date(createdAt).toISOString()} title={model}>
-                {time[language].format(createdAt)}
+            {date && (
+              <time dateTime={date.toISOString()} title={model ? `${stamp} · ${model}` : (stamp ?? undefined)}>
+                {date.toDateString() === new Date().toDateString() ? sameDayTime.format(date) : stamp}
               </time>
             )}
           </div>

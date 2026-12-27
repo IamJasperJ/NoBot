@@ -8,7 +8,7 @@ const geometry = (page) =>
       const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect()
       return { x, y, width, height }
     }
-    return { bar: rect('.toolbar'), middle: rect('.reading'), text: rect('.prose'), input: rect('.composer') }
+    return { bar: rect('.work-bar'), middle: rect('.reading'), text: rect('.prose'), input: rect('.composer') }
   })
 
 test('A new character can start a chat and docked tools never change its line breaks', async (t) => {
@@ -32,26 +32,29 @@ test('A new character can start a chat and docked tools never change its line br
   await click('新对话 · 图书管理员')
   await page.locator('.spoken').waitFor()
   await page.locator('.draft').fill('保留这份草稿')
-  for (const width of [1280, 1024, 760]) {
+  for (const width of [1440, 1280, 1024, 760]) {
     await page.setViewportSize({ width, height: 810 })
+    await page.locator(`.workspace[data-mode="${width >= 1040 ? 'wide' : 'split'}"]`).waitFor()
     const before = await geometry(page)
-    assert.equal(before.bar.height, 35)
-    assert.equal(before.middle.width, width / 2)
+    assert.equal(before.bar.height, 46)
+    assert.ok(before.middle.width >= 408)
+    assert.ok(before.middle.x > 0)
     await nav('生成设置')
     await page.getByRole('spinbutton', { name: '最大回复' }).waitFor()
     assert.deepEqual(await geometry(page), before)
-    await click('固定面板')
     await nav('角色管理')
-    await click('固定面板')
+    await page.getByRole('button', { name: '角色列表' }).waitFor()
     assert.deepEqual(await geometry(page), before)
-    const left = await page.locator('.left').boundingBox()
-    const right = await page.locator('.right').boundingBox()
+    const left = await page.locator('.rail-left').boundingBox()
     assert.ok(left.x + left.width <= before.middle.x)
-    assert.ok(right.x >= before.middle.x + before.middle.width)
-    await nav('生成设置')
-    assert.deepEqual(await geometry(page), before)
-    await nav('角色管理')
-    assert.deepEqual(await geometry(page), before)
+    if (width >= 1040) {
+      await nav('变量')
+      const right = await page.locator('.rail-right').boundingBox()
+      assert.ok(right.x >= before.middle.x + before.middle.width)
+      assert.deepEqual(await geometry(page), before)
+      await nav('信息追踪')
+    }
+    await nav('世界列表')
     assert.equal(await page.locator('.draft').inputValue(), '保留这份草稿')
   }
   await nav('用户设置')
@@ -62,10 +65,10 @@ test('A new character can start a chat and docked tools never change its line br
     await page.getByRole('slider', { name }).press(key)
   const type = () =>
     page.locator('article .prose').evaluate((el) => [getComputedStyle(el).fontSize, getComputedStyle(el).lineHeight])
-  assert.deepEqual(await type(), ['16px', '24.64px'])
+  assert.deepEqual(await type(), ['17px', '29.41px'])
   await page.reload()
   await page.locator('.spoken').waitFor()
-  assert.deepEqual(await type(), ['16px', '24.64px'])
+  assert.deepEqual(await type(), ['17px', '29.41px'])
   await page.setViewportSize({ width: 360, height: 780 })
   await page.locator('.draft').fill('手机草稿')
   await nav('用户设置')
@@ -88,11 +91,12 @@ test('Mobile toolbar toggles plugins and leaving a chat keeps its draft availabl
   const draft = page.locator('.draft')
   await draft.fill('Unsent')
   assert.equal(await nav.getByRole('button', { name: '历史会话' }).count(), 0)
+  await nav.getByRole('button', { name: '展开信息栏' }).click()
   await plugins.click()
   await page.getByText('暂无可用插件', { exact: true }).waitFor()
   assert.equal(await plugins.getAttribute('aria-expanded'), 'true')
   await plugins.click()
-  assert.equal(await plugins.getAttribute('aria-expanded'), 'false')
+  await nav.getByRole('button', { name: '展开信息栏' }).waitFor()
   await page.getByRole('button', { name: '会话菜单' }).click()
   await page.getByRole('button', { name: '退出对话' }).click()
   await page.getByRole('button', { name: '选择或创建角色' }).waitFor()

@@ -1,100 +1,69 @@
-import {
-  faAddressCard,
-  faClockRotateLeft,
-  faCommentDots,
-  faCubes,
-  faGear,
-  faPlug,
-} from '@fortawesome/free-solid-svg-icons'
-import type { ChatSummary } from '../../src/chats/timeline.ts'
-import { type PanelProps, request, useAction, useData } from './api.ts'
-import { Icon, IconButton } from './IconButton.tsx'
+import { faAddressCard, faArrowRight, faCubes, faPlug, faPlus } from '@fortawesome/free-solid-svg-icons'
+import { type PanelProps, request, useAction } from './api.ts'
+import { Icon } from './IconButton.tsx'
 import { useT } from './i18n.ts'
-import { Avatar, ChatPreview } from './library/controls.tsx'
 import { selection } from './queries/resources.ts'
+import { Sessions } from './workspace/Worlds.tsx'
 
 export function Welcome(props: PanelProps) {
-  const { world, open, select, onError } = props
+  const {
+    world: { world },
+    open,
+    select,
+    onError,
+    busy,
+  } = props
   const t = useT()
   const { run, pending } = useAction(props, ...selection)
-  const id = world.world.id
-  const path = `/worlds/${id}/chats`
-  const { data, error } = useData<ChatSummary[]>(`${path}?limit=5`)
+  function blank() {
+    run(() => request(`/worlds/${world.id}/chats`, 'POST', { options: {}, roster: { actors: [], muted: [] } }))
+  }
   return (
     <main className="reading">
       <section className="welcome">
-        <header className="spread">
-          <h1>
-            <img width="30" height="30" src="/favicon.svg" alt="" />
-            NoBot
-          </h1>
-          <IconButton icon={faGear} size={19} label={t('打开设置')} onClick={() => open('prefs')} />
-        </header>
-        <div className="spread">
-          <h2>{t('最近的聊天')}</h2>
-          <div className="row">
-            <button type="button" onClick={() => open('chats')}>
-              <Icon icon={faClockRotateLeft} />
-              {t('历史会话')}
+        <div className="welcome-content">
+          <h1>{world.name}</h1>
+          <p>{world.description || t('选择角色开始对话，或从历史会话继续。')}</p>
+          <div className="welcome-start">
+            <button type="button" disabled={pending || busy} onClick={() => open('cast')}>
+              <Icon icon={faAddressCard} />
+              {t('选择或创建角色')}
             </button>
-            <button
-              type="button"
-              disabled={pending}
-              onClick={() => run(() => request(path, 'POST', { options: {}, roster: { actors: [], muted: [] } }))}
-            >
-              <Icon icon={faCommentDots} />
+            <button type="button" disabled={pending || busy} onClick={blank}>
+              <Icon icon={faPlus} size={13} />
               {t('空白对话')}
             </button>
           </div>
-        </div>
-        {error ? (
-          <p role="alert">{error.message || t('读取失败，请重试。')}</p>
-        ) : !data ? (
-          <small>{t('加载中…')}</small>
-        ) : data.length === 0 ? (
-          <p className="no-chats">
-            <Icon icon={faCommentDots} />
-            {t('无最近聊天')}
-          </p>
-        ) : (
-          data.map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              className="recent list-item"
-              onClick={() => void select(id, c.id).catch(onError)}
-            >
-              <Avatar person={c.actors[0] ?? { name: c.title, avatar: null }} />
-              <span>
-                <small className="muted">{new Date(c.updatedAt).toLocaleDateString()}</small>
-                <strong>{c.title}</strong>
-                <ChatPreview chat={c} />
-              </span>
+          <header className="spread">
+            <h2>{t('最近的聊天')}</h2>
+            <button type="button" onClick={() => open('chats')}>
+              {t('历史会话')}
+              <Icon icon={faArrowRight} size={11} />
             </button>
-          ))
-        )}
-        <section className="intro">
-          <img width="50" height="50" src="/favicon.svg" alt="" />
-          <div>
-            <strong>NoBot</strong>
-            <p>{t('选择角色开始对话，或从历史会话继续。')}</p>
-            <hr />
-            <div className="row">
-              <button type="button" onClick={() => open('link')}>
-                <Icon icon={faPlug} />
-                {t('API 连接')}
-              </button>
-              <button type="button" onClick={() => open('cast')}>
-                <Icon icon={faAddressCard} />
-                {t('选择或创建角色')}
-              </button>
-              <button type="button" onClick={() => open('plugins')}>
-                <Icon icon={faCubes} />
-                {t('打开插件栏')}
-              </button>
-            </div>
-          </div>
-        </section>
+          </header>
+          <Sessions
+            id={world.id}
+            locked={busy || pending}
+            limit={4}
+            select={async (...args) => {
+              try {
+                await select(...args)
+              } catch (e) {
+                onError(e)
+              }
+            }}
+          />
+          <footer className="row">
+            <button type="button" onClick={() => open('link')}>
+              <Icon icon={faPlug} size={13} />
+              {t('API 连接')}
+            </button>
+            <button type="button" onClick={() => open('plugins')}>
+              <Icon icon={faCubes} size={13} />
+              {t('打开插件栏')}
+            </button>
+          </footer>
+        </div>
       </section>
     </main>
   )

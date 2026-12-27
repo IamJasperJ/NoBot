@@ -1,4 +1,8 @@
 export const regexEn = {
+  从捕获内容中移除: 'Remove from captured text',
+  原预设的编辑触发标记: 'Original preset runOnEdit flag',
+  '只在显示或组装上下文时处理，不修改消息原文。':
+    'Rules affect display and model context only. Stored messages remain unchanged.',
   启用本会话正则: 'Enable regex in this chat',
   '正则已暂停。已选规则会保留，重新开启后生效。':
     'Regex is paused. Selections will take effect when you turn it back on.',

@@ -54,12 +54,14 @@ export function GenerationFailure({
   failure,
   catalog,
   dismiss,
+  inspect,
   retry,
   disabled,
 }: {
   failure: RunFailure
   catalog?: Catalog
   dismiss: () => void
+  inspect: () => void
   retry?: () => void
   disabled: boolean
 }) {
@@ -80,7 +82,15 @@ export function GenerationFailure({
     <Toast
       notice={{ kind: 'error', message: `${message}  ${t(operation)}${model ? ` · ${model}` : ''}` }}
       dismiss={dismiss}
-      details={<Diagnostics failure={failure} catalog={catalog} />}
+      details={
+        <div className="stack">
+          <Diagnostics failure={failure} catalog={catalog} />
+          <button type="button" onClick={inspect}>
+            {t('查看本次请求记录')}
+          </button>
+          <small>{t('任务记录临时保留约两分钟，可能包含对话正文。')}</small>
+        </div>
+      }
       action={
         retry && (
           <button type="button" className="generation-retry" onClick={retry} disabled={disabled}>

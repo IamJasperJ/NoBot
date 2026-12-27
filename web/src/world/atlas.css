@@ -1,0 +1,129 @@
+.map-view {
+  max-height: 48dvh;
+  overflow: auto;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+}
+.map-canvas {
+  position: relative;
+  isolation: isolate;
+  background-color: var(--rail);
+  background-image: radial-gradient(var(--line) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+.map-canvas:not(:has(img)) {
+  aspect-ratio: 16 / 9;
+  min-height: 170px;
+}
+.map-canvas img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.map-canvas .map-pin {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--panel);
+  color: var(--text);
+  border: 2px solid var(--panel);
+  box-shadow:
+    0 0 0 1px var(--line),
+    0 2px 8px #0003;
+  font-size: 12px;
+  min-width: 28px;
+  height: 28px;
+  padding: 1px 5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.map-canvas .map-pin:is([aria-pressed="true"], :hover, .map-preview) {
+  background: var(--text);
+  color: var(--panel);
+  z-index: 1;
+}
+.map-pin > span {
+  position: absolute;
+  left: calc(50% + 20px);
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 2px 5px;
+  background: inherit;
+  border-radius: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  box-shadow: 0 1px 4px #0002;
+}
+.map-canvas .map-position {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  cursor: crosshair;
+  z-index: 2;
+  border: 0;
+}
+.map-canvas .map-pin.map-preview {
+  z-index: 3;
+  pointer-events: none;
+}
+.map-coords {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.map-coords small {
+  grid-column: 1 / -1;
+}
+.map-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.map-list li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  border-top: 1px solid var(--divider);
+  padding: 4px 0;
+}
+.map-list .list-item {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  background: transparent;
+  border: 0;
+  align-items: center;
+  padding: 8px;
+}
+.map-list .list-item[aria-current] {
+  background: var(--active);
+}
+.map-list .list-item > span:first-child {
+  color: var(--ui-muted);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.map-list small {
+  margin-top: 4px;
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.map-observation {
+  padding: 12px;
+  background: var(--soft);
+  border-radius: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.map-observation p {
+  line-height: 1.65;
+  margin-top: 6px;
+}

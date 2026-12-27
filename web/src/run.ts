@@ -9,7 +9,7 @@ import { useT } from './i18n.ts'
 import { generationContext } from './macro-view.ts'
 import { syncRun } from './queries/resume.ts'
 
-type Submission = { operation: Operation; revision: number; draft?: Draft }
+type Submission = { operation?: Operation; revision: number; draft?: Draft; command?: Draft }
 export type RunFailure = Pick<Progress, 'id' | 'model' | 'operation' | 'error' | 'diagnostic' | 'completedReplies'> & {
   submission?: Submission
 }
@@ -24,7 +24,7 @@ interface Options extends Pick<PanelProps, 'onError'> {
   chat: Chat
   buffer: DraftBuffer
   onSettled: (saved: boolean) => void
-  onDraft: (kind: 'impersonate' | 'summarize', text: string) => void
+  onDraft: (kind: 'impersonate' | 'summarize', text: string, revision: number) => void
 }
 
 export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
@@ -71,8 +71,11 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
         submission: replay && attempt ? attempt : undefined,
       })
     }
-    if (result?.phase === 'completed' && (op?.type === 'impersonate' || op?.type === 'summarize')) {
-      onDraft(op.type, result.drafts.at(-1)?.text ?? '')
+    if (result?.phase === 'completed') {
+      const kind = result.operation.type
+      if (kind === 'impersonate' || kind === 'summarize')
+        onDraft(kind, result.drafts.at(-1)?.text ?? '', attempt?.revision ?? revision)
+      if (attempt?.command) buffer.clear(attempt.command)
     }
     if (op?.type === 'ask' && !result?.saved) onSettled(false)
     await synchronize(result?.saved ? result : null, sent)
@@ -90,12 +93,20 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
         return
       }
     }
-    if (saved && submitted.current?.operation.type === 'ask') onSettled(true)
+    if (saved && submitted.current?.operation?.type === 'ask') onSettled(true)
     submitted.current = null
     setRun(null)
   }
   const finish = useEffectEvent(settle)
 
+  // The command endpoint can start a job. Subscribe to that job instead of submitting it again.
+  function follow(value: unknown, attempt: Submission) {
+    const next = job.parse(value)
+    if (next.worldId !== worldId || next.chatId !== chatId) throw new Error(t('任务与会话不匹配。'))
+    submitted.current = attempt
+    setFailure(undefined)
+    setRun({ stage: 'active', progress: next })
+  }
   async function start(op: Operation, expectedModel?: string) {
     if (busy || submitted.current) return
     setFailure(undefined)
@@ -106,16 +117,8 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
       // A failed browser projection cannot have started a run. Restore the draft without fetching history.
       const browser = await generationContext(chat, op.type === 'ask' ? op.text : undefined, false)
       sent = true
-      const next = job.parse(
-        await request(base, 'POST', {
-          revision,
-          operation: op,
-          expectedModel,
-          browser,
-        }),
-      )
-      if (next.worldId !== worldId || next.chatId !== chatId) throw new Error(t('任务与会话不匹配。'))
-      setRun({ stage: 'active', progress: next })
+      const next = await request(base, 'POST', { revision, operation: op, expectedModel, browser })
+      follow(next, submitted.current)
     } catch (error) {
       await settle(undefined, error, sent)
     }
@@ -215,6 +218,8 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
     stopping,
     reconnecting,
     start,
+    followCommand: (value: unknown, command?: Draft) => follow(value, { revision, command }),
+    draftOnly: operation?.type === 'summarize' || operation?.type === 'impersonate',
     stop: () => {
       if (id || run?.stage === 'starting') stop(true)
     },

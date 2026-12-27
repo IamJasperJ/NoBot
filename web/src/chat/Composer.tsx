@@ -10,13 +10,15 @@ import {
   faPaperPlane,
   faPlay,
   faSquarePollHorizontal,
+  faTerminal,
   faUser,
+  faUserPen,
   faUserSecret,
   faVolumeXmark,
   faWandMagicSparkles,
   faXmark,
 } from '@fortawesome/free-solid-svg-icons'
-import { type ReactNode, type RefObject, useLayoutEffect, useSyncExternalStore } from 'react'
+import { type ReactNode, type RefObject, useId, useLayoutEffect, useSyncExternalStore } from 'react'
 import type { Operation } from '../../../shared/generation.ts'
 import { shouldWriteOnly } from '../../../shared/group.ts'
 import { hasContent } from '../../../shared/images.ts'
@@ -43,14 +45,20 @@ type Props = {
   stopping: boolean
   status: string
   menu: ReactNode
+  modelPicker: ReactNode
   tray: ReactNode
   attachments: ReactNode
   generate: (input: Operation) => void
   stop: () => void
   focus: () => void
-  open: (id: 'preview' | 'auto') => void
+  open: (id: 'preview' | 'auto' | 'commands' | 'as' | 'hint') => void
   writeLine: (draft: Draft) => void
   onCommand: (name: string, argument: string) => boolean
+}
+
+function fitDraft(input: HTMLTextAreaElement) {
+  input.style.height = 'auto'
+  if (input.scrollHeight > input.clientHeight) input.style.height = `${input.scrollHeight}px`
 }
 
 export function Composer({
@@ -67,6 +75,7 @@ export function Composer({
   stopping,
   status,
   menu,
+  modelPicker,
   tray,
   attachments,
   generate,
@@ -76,6 +85,7 @@ export function Composer({
   writeLine,
   onCommand,
 }: Props) {
+  const formId = useId()
   const t = useT()
   const draft = useSyncExternalStore(buffer.subscribe, buffer.visible)
   const { mode, text, images } = draft
@@ -96,11 +106,18 @@ export function Composer({
       : labels[mode]
   const canFollow = !!leaf && (!group || enabled > 0)
   const toggle = reading ? t('恢复工具栏') : t('沉浸阅读')
+  useLayoutEffect(() => fitDraft(field.current!), [field, text, hidden])
   useLayoutEffect(() => {
     const input = field.current!
-    input.style.height = 'auto'
-    if (input.scrollHeight > input.clientHeight) input.style.height = `${input.scrollHeight}px`
-  }, [field, text, hidden])
+    let width = input.clientWidth
+    const observer = new ResizeObserver(() => {
+      if (!input.clientWidth || width === input.clientWidth) return
+      width = input.clientWidth
+      fitDraft(input)
+    })
+    observer.observe(input)
+    return () => observer.disconnect()
+  }, [field])
 
   function send(target?: string) {
     if (disabled) return
@@ -113,14 +130,7 @@ export function Composer({
     } else if (hasInput) writeLine(draft)
   }
   return (
-    <form
-      hidden={hidden}
-      className="composer"
-      onSubmit={(e) => {
-        e.preventDefault()
-        send()
-      }}
-    >
+    <div className="composer" hidden={hidden}>
       {running && <output>{status}</output>}
       {!busy && writeOnly && <output>{t('仅写入台词。用 @ 点名，或在写作工具中指定回复。')}</output>}
       {mode !== 'ask' && (
@@ -161,12 +171,19 @@ export function Composer({
               label: t('代拟我的台词'),
               icon: faUserSecret,
               disabled: disabled || mode !== 'ask',
-              run: () => generate({ type: 'impersonate' }),
+              run: () => open('hint'),
+            },
+            { label: t('命令与快捷回复'), icon: faTerminal, disabled, run: () => open('commands') },
+            actors.length > 0 && {
+              label: t('以角色身份写入'),
+              icon: faUserPen,
+              disabled: disabled || !!images?.length,
+              run: () => open('as'),
             },
             {
               label: t('预览提示词'),
               icon: faSquarePollHorizontal,
-              disabled: disabled || mode !== 'ask' || writeOnly || (!hasInput && !canFollow),
+              disabled: disabled || mode !== 'ask' || (!hasInput && !leaf),
               run: () => open('preview'),
             },
             ...(group && mode === 'ask'
@@ -191,48 +208,67 @@ export function Composer({
           ]}
         />
         {attachments}
-        <textarea
-          {...editorEvents('composer')}
-          className="draft"
-          ref={field}
-          rows={1}
-          maxLength={40000}
-          value={text}
-          aria-label={t('消息草稿')}
-          placeholder={
-            disconnected && mode === 'ask'
-              ? t('未连接到 API！')
-              : player
-                ? `${player.data.name} · ${t('写下动作或对白…')}`
-                : t('写下动作或对白…')
-          }
-          onChange={(e) => update(e.target.value, mode)}
-          onKeyDown={(e) => {
-            if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return
-            if (
-              !e.ctrlKey &&
-              !e.metaKey &&
-              (preferences.enter === 'modifier' ||
-                (preferences.enter === 'auto' && matchMedia('(pointer: coarse)').matches))
-            )
-              return
-            e.preventDefault()
-            if (hasInput) send()
+        <form
+          id={formId}
+          className="draft-form"
+          onSubmit={(event) => {
+            event.preventDefault()
+            send()
           }}
-        />
+        >
+          <textarea
+            {...editorEvents('composer')}
+            className="draft"
+            ref={field}
+            rows={1}
+            maxLength={40000}
+            value={text}
+            aria-label={t('消息草稿')}
+            placeholder={
+              disconnected && mode === 'ask'
+                ? t('未连接到 API！')
+                : player
+                  ? `${player.data.name} · ${t('写下动作或对白…')}`
+                  : t('写下动作或对白…')
+            }
+            onChange={(e) => update(e.target.value, mode)}
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return
+              if (
+                !e.ctrlKey &&
+                !e.metaKey &&
+                (preferences.enter === 'modifier' ||
+                  (preferences.enter === 'auto' && matchMedia('(pointer: coarse)').matches))
+              )
+                return
+              e.preventDefault()
+              if (hasInput) send()
+            }}
+          />
+        </form>
+        {modelPicker}
         <IconButton label={toggle} icon={reading ? faCompress : faExpand} onClick={focus} />
         {running ? (
-          <IconButton label={t('停止')} icon={faCircleStop} size={28.5} disabled={stopping} onClick={stop} />
+          <IconButton
+            className="send-message"
+            label={t('停止')}
+            icon={faCircleStop}
+            size={16}
+            disabled={stopping}
+            onClick={stop}
+          />
         ) : (
           <IconButton
             type="submit"
+            form={formId}
+            className="send-message"
             label={action}
             icon={faPaperPlane}
-            size={28.5}
+            size={16}
             disabled={disabled || (!hasInput && (!!text || mode !== 'ask' || !canFollow))}
           />
         )}
       </div>
-    </form>
+    </div>
   )
 }

@@ -1,0 +1,79 @@
+.welcome {
+  display: flex;
+  flex-direction: column;
+  padding: clamp(28px, 7vh, 80px) clamp(16px, 3vw, 42px);
+}
+.welcome-content {
+  width: min(100%, 530px);
+  margin: auto;
+  overflow-wrap: anywhere;
+}
+.welcome h1 {
+  font-size: 1.85rem;
+  font-weight: 620;
+  letter-spacing: -0.035em;
+}
+.welcome p {
+  margin-top: 8px;
+  color: var(--ui-muted);
+  font-size: 14px;
+  line-height: 1.65;
+}
+.welcome-start {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 22px 0 42px;
+}
+.welcome-start button {
+  padding: 10px 15px;
+  background: var(--panel);
+  font-size: 14px;
+  gap: 8px;
+  border-radius: 9px;
+}
+.welcome-start button:where(:first-child) {
+  background: var(--text);
+  color: var(--panel);
+}
+.welcome-start button:where(:hover) {
+  opacity: 0.8;
+}
+.welcome header {
+  border-bottom: 1px solid var(--rule);
+  padding-bottom: 8px;
+  margin-bottom: 7px;
+}
+.welcome header h2 {
+  font-size: 14px;
+  font-weight: 560;
+}
+.welcome .project-chats > small {
+  padding: 18px 2px;
+  margin: 0;
+}
+.welcome footer {
+  padding-top: 12px;
+  margin-top: 6px;
+  border-top: 1px solid var(--rule);
+  gap: 12px;
+}
+.welcome :where(header, footer) button {
+  font-size: 13px;
+  background: transparent;
+  border: 0;
+  color: var(--ui-muted);
+  padding: 5px 0;
+  gap: 7px;
+}
+.welcome :where(header, footer) button:hover {
+  color: var(--text);
+}
+.welcome .project-chat {
+  background: transparent;
+  border: 0;
+  padding-inline: 4px;
+}
+.welcome .project-chat:hover {
+  background: var(--soft);
+}

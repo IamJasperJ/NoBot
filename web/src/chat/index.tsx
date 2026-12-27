@@ -18,15 +18,17 @@ import {
   faMagnifyingGlass,
   faPanorama,
   faRepeat,
+  faRotateLeft,
   faScissors,
   faSquarePollHorizontal,
   faTrashCan,
   faXmark,
 } from '@fortawesome/free-solid-svg-icons'
-import { Fragment, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, lazy, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import type { Operation } from '../../../shared/generation.ts'
-import { type Removal, removalLimit } from '../../../shared/removal.ts'
+import { removalLimit } from '../../../shared/removal.ts'
 import type { VisibleMessage } from '../../../src/chats/timeline.ts'
+import { AsyncSection } from '../AsyncSection.tsx'
 import { type Chat, chatPath, type PanelProps, request } from '../api.ts'
 import type { Appearance } from '../appearance.tsx'
 import { type Catalog, describe, useBindingPending } from '../connections/catalog.ts'
@@ -35,20 +37,21 @@ import { useT } from '../i18n.ts'
 import { ActionContent, type ActionPanel } from '../plugins/Action.tsx'
 import { useRun } from '../run.ts'
 import { ActionList } from './ActionList.tsx'
-import { Checkpoints, SearchPassage } from './Checkpoints.tsx'
+import type { ChatDialogState } from './ChatDialog.tsx'
 import { Composer } from './Composer.tsx'
 import { type Draft, useDraftBuffer } from './drafts.ts'
 import { GenerationFailure } from './GenerationFailure.tsx'
 import { History } from './History.tsx'
 import { useImageUpload } from './Images.tsx'
-import { Greetings, Preview, Search, Sheet, Versions } from './Inspect.tsx'
 import { isReply, Message, MessageRow, useSwipes } from './Message.tsx'
 import type { Reveal } from './MessageWindow.tsx'
 import { ModelPicker } from './ModelPicker.tsx'
-import { Reports } from './Reports.tsx'
-import { useRemoval } from './removal.ts'
+import { type MessageRemoval, useRemoval } from './removal.ts'
+import { Sheet } from './Sheet.tsx'
 import { useChatPlugins } from './useChatPlugins.tsx'
 import './chat.css'
+
+const ChatDialog = lazy(() => import('./ChatDialog.tsx'))
 
 type Props = PanelProps & {
   chat: Chat
@@ -60,38 +63,11 @@ type Props = PanelProps & {
   effectiveModel?: string
   disconnected?: boolean
   setBusy: (busy: boolean) => void
+  inactive: boolean
   refreshChat: () => Promise<void>
   reading: boolean
   focus: () => void
   preferences: Appearance
-}
-
-function AutoReplies({ blocked, start, delay }: { blocked?: string; start: (op: Operation) => void; delay?: number }) {
-  const t = useT()
-  if (blocked) return <p>{blocked}</p>
-  return (
-    <form
-      className="stack"
-      onSubmit={(event) => {
-        event.preventDefault()
-        const data = new FormData(event.currentTarget)
-        start({ type: 'auto', count: Number(data.get('count')), delaySeconds: Number(data.get('delaySeconds')) })
-      }}
-    >
-      <label className="field">
-        {t('回复条数')}
-        <input type="number" name="count" required min={1} max={8} step={1} defaultValue={3} />
-      </label>
-      <label className="field">
-        {t('回复间隔（秒）')}
-        <input type="number" name="delaySeconds" required min={1} max={999} step={1} defaultValue={delay ?? 5} />
-      </label>
-      <small>{t('首条立即生成，不发送草稿。每次最多 8 条，停止后保留已完成的回复。')}</small>
-      <button className="primary" type="submit">
-        {t('开始自动接话')}
-      </button>
-    </form>
-  )
 }
 
 export default function ChatView({
@@ -111,6 +87,7 @@ export default function ChatView({
   open,
   select,
   setBusy,
+  inactive,
   refreshChat,
   onError,
   notify,
@@ -120,31 +97,15 @@ export default function ChatView({
   const path = chatPath(chat)
   const allow = world.rules.allowBranches
   const last = chat.messages.at(-1)
+  const previous = chat.messages.at(-2)
   const player = chat.members.find((m) => m.controller === 'human')
   const actors = chat.members.filter((m) => m.controller === 'ai')
   const { buffer, mode, images } = useDraftBuffer(id)
   const [outgoing, setOutgoing] = useState<{ draft: Draft; parent: number | null; createdAt: number }>()
   const enabled = actors.filter((m) => !m.muted).length
-  const [modal, setModal] = useState<
-    | 'report'
-    | 'checkpoints'
-    | 'passage'
-    | 'auto'
-    | 'greetings'
-    | 'preview'
-    | 'search'
-    | 'versions'
-    | 'suggestion'
-    | ActionPanel
-    | null
-  >(null)
-  const [reportId, report] = useState<number>()
-  const [checkpoint, mark] = useState<number>()
-  const [hit, locate] = useState<number>()
-  const [versionFor, selectLine] = useState<number>()
+  const [modal, setModal] = useState<ChatDialogState | ActionPanel | null>(null)
   const [editing, edit] = useState<number>()
   const [back, remember] = useState<number | null>(null)
-  const [suggestion, suggest] = useState('')
   const [saving, setSaving] = useState(false)
   const remove = useRemoval()
   const [selection, selectMessages] = useState<{ revision: number; ids: Set<number> }>()
@@ -164,11 +125,12 @@ export default function ChatView({
       buffer.settle(saved)
       setOutgoing(undefined)
     },
-    onDraft(kind, body) {
-      if (kind === 'impersonate') {
-        suggest(body)
-        setModal('suggestion')
-      }
+    onDraft(kind, body, revision) {
+      setModal(
+        kind === 'impersonate'
+          ? { kind: 'suggestion', text: body }
+          : { kind: 'summary', draft: { text: body, revision } },
+      )
     },
   })
   const upload = useImageUpload({
@@ -182,7 +144,7 @@ export default function ChatView({
   useEffect(() => generationBusy(run.busy), [run.busy])
   const switching = useBindingPending()
   const busy = saving || run.busy || upload.uploading || switching
-  const disabled = busy || upload.failed || editing !== undefined || !!picked
+  const disabled = busy || inactive || upload.failed || editing !== undefined || !!picked
   const plugins = useChatPlugins({ chat, disabled, upload, notify, onError, setModal })
   const { pictures, close } = plugins
   useLayoutEffect(() => {
@@ -201,7 +163,7 @@ export default function ChatView({
       setSaving(false)
     }
   }
-  function removeMessages(target: Exclude<Removal, { mode: 'chat' }>) {
+  function removeMessages(target: MessageRemoval) {
     void save(async () => {
       if (!(await remove(chat.cursor, chat.options.title, target))) return false
       selectMessages(undefined)
@@ -267,6 +229,7 @@ export default function ChatView({
   }
 
   const shortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (inactive) return
     if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'Escape'].includes(event.key)) return
     if (
       picked &&
@@ -292,7 +255,7 @@ export default function ChatView({
       return
     if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
     const inDraft = event.target === input || event.target === document.body
-    if (event.key === 'Escape' && run.busy && (inDraft || input.form?.contains(event.target as Node))) {
+    if (event.key === 'Escape' && run.busy && (inDraft || input.closest('.composer')?.contains(event.target as Node))) {
       event.preventDefault()
       run.stop()
       return
@@ -353,8 +316,7 @@ export default function ChatView({
       return
     }
     if (!jump(messageId)) {
-      locate(messageId)
-      setModal('passage')
+      setModal({ kind: 'passage', id: messageId })
     }
   })
   useEffect(() => {
@@ -369,8 +331,7 @@ export default function ChatView({
     })
   }
   function versions(messageId?: number) {
-    selectLine(messageId)
-    setModal('versions')
+    setModal({ kind: 'versions', id: messageId })
   }
   function illustration(
     message: number,
@@ -404,10 +365,7 @@ export default function ChatView({
             !item.excluded && {
               label: t('查看生成详情'),
               icon: faSquarePollHorizontal,
-              run: () => {
-                report(item.id)
-                setModal('report')
-              },
+              run: () => setModal({ kind: 'report', source: { messageId: item.id } }),
             },
           allow &&
             isReply(item) &&
@@ -416,6 +374,16 @@ export default function ChatView({
               icon: faList,
               disabled,
               run: () => versions(item.id),
+            },
+          allow &&
+            isReply(item) &&
+            !item.excluded &&
+            item.parentId !== null &&
+            item.id !== leaf && {
+              label: t('从此处重新生成'),
+              icon: faRepeat,
+              disabled,
+              run: () => generate({ type: 'retry', id: item.id, mode: 'regenerate' }),
             },
           {
             label: item.starred ? t('取消收藏') : t('收藏消息'),
@@ -427,19 +395,13 @@ export default function ChatView({
             label: t('在此设置检查点'),
             icon: faFlag,
             disabled,
-            run: () => {
-              mark(item.id)
-              setModal('checkpoints')
-            },
+            run: () => setModal({ kind: 'checkpoints', id: item.id }),
           },
           allow && {
             label: t('从这里另开会话'),
             icon: faCodeBranch,
             disabled,
-            run: () =>
-              void save(async () => {
-                await request(`${path}/fork`, 'POST', { revision, messageId: item.id })
-              }),
+            run: () => setModal({ kind: 'fork', id: item.id, revision }),
           },
           !!item.content && {
             label: t('复制正文'),
@@ -454,6 +416,16 @@ export default function ChatView({
             },
           },
           ...(!item.excluded && item.kind !== 'comment' ? plugins.actions(item) : []),
+          item.id === leaf &&
+            isReply(item) &&
+            previous?.kind === 'dialogue' &&
+            previous.role === 'user' &&
+            item.parentId === previous.id && {
+              label: t('撤回本轮问答'),
+              icon: faRotateLeft,
+              disabled,
+              run: () => removeMessages({ mode: 'turn', id: item.id, question: previous.id }),
+            },
           {
             label: t('删除此消息'),
             icon: faTrashCan,
@@ -474,10 +446,10 @@ export default function ChatView({
     allow && last && isReply(last) && last.parentId !== null && !last.excluded
       ? (mode: 'swipe' | 'regenerate') => generate({ type: 'retry', id: last.id, mode })
       : undefined
-  const visibleTurn = !outgoing || outgoing.parent === leaf
+  const visibleTurn = !run.draftOnly && (!outgoing || outgoing.parent === leaf)
   const { failure, replay } = run
   return (
-    <main className="reading" {...upload.events}>
+    <main className="reading" inert={inactive} {...upload.events}>
       {back !== null && (
         <button type="button" disabled={disabled} onClick={() => choose(back)}>
           {t('回到刚才的剧情')}
@@ -575,6 +547,7 @@ export default function ChatView({
         <GenerationFailure
           key={failure.id}
           failure={failure}
+          inspect={() => setModal({ kind: 'report', source: { runId: failure.id } })}
           catalog={catalog}
           dismiss={run.dismissFailure}
           retry={
@@ -603,19 +576,24 @@ export default function ChatView({
           </button>
         </div>
       )}
-      {!picked && !reading && catalog && effectiveModel && (
-        <ModelPicker
-          catalog={catalog}
-          chat={chat}
-          model={effectiveModel}
-          defaultModel={app.settings.model ?? catalog.defaultModel}
-          disabled={disabled}
-          onError={onError}
-          configure={() => open('link')}
-          done={() => field.current?.focus()}
-        />
-      )}
       <Composer
+        modelPicker={
+          !picked &&
+          !reading &&
+          catalog &&
+          effectiveModel && (
+            <ModelPicker
+              catalog={catalog}
+              chat={chat}
+              model={effectiveModel}
+              defaultModel={app.settings.model ?? catalog.defaultModel}
+              disabled={disabled}
+              onError={onError}
+              configure={() => open('link')}
+              done={() => field.current?.focus()}
+            />
+          )
+        }
         buffer={buffer}
         field={field}
         chat={chat}
@@ -631,9 +609,14 @@ export default function ChatView({
         generate={generate}
         stop={run.stop}
         focus={focus}
-        open={setModal}
+        open={(kind) => setModal({ kind })}
         writeLine={writeLine}
-        onCommand={plugins.onCommand}
+        onCommand={(name, input) => {
+          if (plugins.onCommand(name, input)) return true
+          if (!/^[a-z][\w.-]*$/i.test(name)) return false
+          setModal({ kind: 'commands', source: buffer.current() })
+          return true
+        }}
         menu={
           <ActionList
             label={t('会话菜单')}
@@ -641,16 +624,19 @@ export default function ChatView({
             title={chat.options.title}
             hint={t('草稿为空时，用左右键切换备选，上键编辑末条，Esc 停止生成。')}
             actions={() => [
-              { label: t('搜索与收藏'), icon: faMagnifyingGlass, run: () => setModal('search') },
+              { label: t('搜索与收藏'), icon: faMagnifyingGlass, run: () => setModal({ kind: 'search' }) },
+              {
+                label: t('剧情摘要'),
+                icon: faBookOpen,
+                disabled: disabled || !leaf,
+                run: () => setModal({ kind: 'summary' }),
+              },
               hasBackground && { label: t('恢复默认背景'), icon: faPanorama, run: () => background() },
               allow && {
                 label: t('剧情检查点'),
                 icon: faFlag,
                 disabled,
-                run: () => {
-                  mark(undefined)
-                  setModal('checkpoints')
-                },
+                run: () => setModal({ kind: 'checkpoints' }),
               },
               allow &&
                 leaf !== null && {
@@ -664,7 +650,7 @@ export default function ChatView({
                   label: t('切换开场白'),
                   icon: faBookOpen,
                   disabled,
-                  run: () => setModal('greetings'),
+                  run: () => setModal({ kind: 'greetings' }),
                 },
               leaf !== null && {
                 label: t('批量选择消息'),
@@ -697,7 +683,7 @@ export default function ChatView({
         tray={upload.tray}
         attachments={plugins.attachments}
       />
-      {modal && typeof modal === 'object' && (
+      {modal && 'action' in modal && (
         <Sheet
           title={modal.action.input?.images ? modal.action.label : `${modal.action.label} · ${modal.plugin.name}`}
           close={close}
@@ -725,77 +711,35 @@ export default function ChatView({
           />
         </Sheet>
       )}
-      {modal === 'auto' && (
-        <Sheet title={t('自动接话')} close={close}>
-          <AutoReplies blocked={autoBlocked} start={generate} delay={chat.options.groupGeneration?.autoDelay} />
-        </Sheet>
-      )}
-      {modal === 'report' && reportId && (
-        <Sheet title={t('查看生成详情')} close={close}>
-          <Reports chat={chat} messageId={reportId} />
-        </Sheet>
-      )}
-      {modal === 'checkpoints' && allow && (
-        <Sheet title={t('剧情检查点')} close={close}>
-          <Checkpoints
+      {modal && 'kind' in modal && (
+        <AsyncSection
+          message={t('聊天工具加载失败。')}
+          loading={
+            <Sheet title={t('加载中…')} close={close}>
+              <progress />
+            </Sheet>
+          }
+        >
+          <ChatDialog
+            key={modal.kind}
+            view={modal}
             chat={chat}
-            messageId={checkpoint}
+            allowBranches={allow}
+            autoBlocked={autoBlocked}
+            busy={busy}
+            buffer={buffer}
+            generate={generate}
+            follow={run.followCommand}
             refresh={refreshChat}
+            invalidateHistory={() => reset((k) => k + 1)}
+            choose={choose}
+            jump={jump}
+            restore={restoreCheckpoint}
             notify={notify}
             onError={onError}
-            restore={restoreCheckpoint}
             close={close}
           />
-        </Sheet>
-      )}
-      {modal === 'passage' && hit && (
-        <Sheet title={t('匹配消息及上下文')} close={close}>
-          <SearchPassage chat={chat} id={hit} />
-          <button type="button" onClick={close}>
-            {t('回到最新')}
-          </button>
-        </Sheet>
-      )}
-      {modal === 'search' && (
-        <Sheet title={t('搜索与收藏')} close={close}>
-          <Search chat={chat} jump={jump} />
-        </Sheet>
-      )}
-      {modal === 'preview' && (
-        <Sheet title={t('预览提示词')} close={close}>
-          <Preview chat={chat} text={buffer.visible().text} images={images} />
-        </Sheet>
-      )}
-      {modal === 'suggestion' && (
-        <Sheet title={t('代拟我的台词')} close={close}>
-          <p>{suggestion}</p>
-          <button
-            type="button"
-            onClick={() => {
-              update(suggestion)
-              close()
-            }}
-          >
-            {t('使用代写结果')}
-          </button>
-        </Sheet>
-      )}
-      {modal === 'greetings' && allow && actors.length > 0 && (
-        <Sheet title={t('切换开场白')} close={close}>
-          <Greetings key={revision} chat={chat} choose={choose} />
-        </Sheet>
-      )}
-      {modal === 'versions' && (
-        <Sheet title={versionFor ? t('回复备选') : t('剧情分支')} close={close}>
-          <Versions
-            chat={chat}
-            id={versionFor}
-            choose={(target) => {
-              if (target === versionFor) close()
-              else choose(target)
-            }}
-          />
-        </Sheet>
+        </AsyncSection>
       )}
     </main>
   )

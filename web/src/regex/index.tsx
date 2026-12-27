@@ -150,6 +150,19 @@ function CardRules({
                   <code>{rule.pattern}</code>
                   <small>{t('替换为')}</small>
                   <code>{rule.replacement || t('空字符串')}</code>
+                  {rule.trimStrings?.length ? (
+                    <>
+                      <small>{t('从捕获内容中移除')}</small>
+                      <code>{JSON.stringify(rule.trimStrings)}</code>
+                    </>
+                  ) : null}
+                  {rule.runOnEdit !== undefined && (
+                    <small>
+                      {t('原预设的编辑触发标记')} · {String(rule.runOnEdit)}
+                      <br />
+                      {t('只在显示或组装上下文时处理，不修改消息原文。')}
+                    </small>
+                  )}
                 </div>
               )}
             </div>

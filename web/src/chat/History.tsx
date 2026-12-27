@@ -9,6 +9,7 @@ import { useT } from '../i18n.ts'
 import { trackHistory } from '../macro-view.ts'
 import { MessageRow } from './Message.tsx'
 import { MessageWindow, type Reveal } from './MessageWindow.tsx'
+import { useReadingPosition } from './reading-position.ts'
 import type { LiveText } from './stream.ts'
 
 interface Props {
@@ -50,39 +51,23 @@ export function History({
 }: Props) {
   const t = useT()
   const [lines, replace] = useState(chat.messages)
-  const [reading, setReading] = useState(false)
+  const { reading, bottom, preserve, track, restore } = useReadingPosition(box, follow)
   const [pending, loading] = useState(false)
   const first = lines[0]
   const displayed = lines.find((line) => !line.excluded)?.id
   useLayoutEffect(() => trackHistory(chat, displayed), [chat, displayed])
   const hasOutgoing = !!outgoing
   const replacement = retryId !== undefined ? drafts?.[0]?.text || drafts?.[0]?.tool || status : undefined
-  const atEnd = useRef(true)
   const display = chat.messages[0]?.displayRevision
   const current = `${chat.cursor.revision}/${display ?? 0}`
   const version = useRef(current)
-  const anchor = useRef<{ element: Element; top: number }>(null)
-  function bottom() {
-    const node = box.current!
-    node.scrollTop = node.scrollHeight
-    atEnd.current = true
-    setReading(false)
-  }
-  function track() {
-    const node = box.current!
-    atEnd.current = node.scrollHeight - node.scrollTop - node.clientHeight < 48
-    setReading(!atEnd.current)
-  }
-  // 新页带来的行高差只影响滚动偏移，阅读中的用户不应跳到最新一条。
   async function older() {
     if (!first?.parentId || pending) return
     loading(true)
     try {
       const result = await request<VisibleMessage[]>(`${chatPath(chat)}/messages?before=${first.id}`)
       if (!box.current || version.current !== current) return
-      const element = box.current.querySelector('article[data-id]')
-      if (element) anchor.current = { element, top: element.getBoundingClientRect().top }
-      atEnd.current = false
+      preserve()
       replace((list) => [...result, ...list])
     } catch (error) {
       onError(error)
@@ -138,27 +123,7 @@ export function History({
       })
     return () => controller.abort()
   }, [lines, chat.messages, display, editedLine])
-  useLayoutEffect(() => {
-    bottom()
-  }, [])
-  // 备选按钮、输入框和屏幕尺寸都会改变可视范围。只在原本跟随末尾时滚动。
-  useLayoutEffect(() => {
-    if (!follow) return
-    const node = box.current!
-    const observer = new ResizeObserver(() => {
-      if (atEnd.current && node.clientHeight) bottom()
-    })
-    observer.observe(node)
-    if (node.lastElementChild) observer.observe(node.lastElementChild)
-    return () => observer.disconnect()
-  }, [lines, follow, media, hasOutgoing, drafts, retryId])
-  useLayoutEffect(() => {
-    const saved = anchor.current
-    if (saved?.element.isConnected) box.current!.scrollTop += saved.element.getBoundingClientRect().top - saved.top
-    anchor.current = null
-    if (follow && atEnd.current) bottom()
-    else track()
-  }, [lines, drafts, follow, hasOutgoing, media])
+  useLayoutEffect(restore, [lines, drafts, follow, hasOutgoing, media, retryId])
   return (
     <>
       <section

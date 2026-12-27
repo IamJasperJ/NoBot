@@ -1,3 +1,6 @@
+import { faTrashCan } from '@fortawesome/free-solid-svg-icons'
+import { Icon } from '../IconButton.tsx'
+import './variables.css'
 import { useState } from 'react'
 import { jsonValue, type PublicScope, publicScopes, type VariableDocument } from '../../../shared/variables.ts'
 import type { VariableChange, VariableSettings, VariableView } from '../../../src/variables/schema.ts'
@@ -106,7 +109,7 @@ function Editor({ chat, props }: { chat: Chat; props: PanelProps }) {
       </small>
       <label className="field">
         {t('变量范围')}
-        <select value={owner} disabled={!!draft} onChange={(e) => setOwner(e.target.value)}>
+        <select aria-label={t('变量范围')} value={owner} disabled={!!draft} onChange={(e) => setOwner(e.target.value)}>
           <option value="">{t('会话共享')}</option>
           {publicScopes.map((s) => (
             <option key={s} value={s} disabled={s === 'message' && !chat.cursor.leaf}>
@@ -186,7 +189,7 @@ function Editor({ chat, props }: { chat: Chat; props: PanelProps }) {
       ) : (
         <>
           {entries.map((entry) => (
-            <div key={entry.name} className="spread">
+            <div key={entry.name} className="variable-row">
               <button
                 type="button"
                 className="list-item"
@@ -195,8 +198,10 @@ function Editor({ chat, props }: { chat: Chat; props: PanelProps }) {
                 <strong>{entry.name}</strong> <small>{entry.value.slice(0, 60)}</small>
               </button>
               <button
-                className="danger"
+                className="icon variable-delete"
                 type="button"
+                aria-label={t('删除')}
+                title={`${t('删除变量')} · ${entry.name}`}
                 onClick={async () => {
                   const actor = actors.find((a) => a.characterId === owner)
                   const source = scope
@@ -215,7 +220,7 @@ function Editor({ chat, props }: { chat: Chat; props: PanelProps }) {
                     write(entry.name, true)
                 }}
               >
-                {t('删除')}
+                <Icon icon={faTrashCan} size={13} />
               </button>
             </div>
           ))}

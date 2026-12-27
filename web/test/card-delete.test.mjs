@@ -15,6 +15,7 @@ async function setup(t) {
   const button = (name, root = page) => root.getByRole('button', { name, exact: true })
   const open = async (name = '角色管理') => {
     await page.goto(base)
+    if (page.viewportSize().width < 760) await button('展开导航栏').click()
     await button(name, page.locator('nav')).click()
   }
   const dialog = page.getByRole('dialog', { name: '删除角色卡' })
@@ -60,7 +61,7 @@ test('A card without chats can be deleted from the editor, while cancellation an
 })
 
 test('Deleting the default persona removes its card across worlds but keeps direct chats, names and drafts by default', async (t) => {
-  const { page, get, post, add, chat, open, dialog, direct, remove, confirm } = await setup(t)
+  const { page, get, post, add, chat, open, dialog, direct, remove, confirm, button } = await setup(t)
   const actor = await add('秋')
   const current = await chat([actor])
   const world = await post('/worlds', { name: '远方', description: '', worldTime: null, actors: [actor.id] })
@@ -79,6 +80,7 @@ test('Deleting the default persona removes its card across worlds but keeps dire
   await page.locator('dialog').getByRole('button', { name: '取消' }).click()
   await page.getByRole('button', { name: '关闭面板' }).click()
   await page.locator('.draft').fill('未发送')
+  await button('展开导航栏').click()
   await page.locator('nav').getByRole('button', { name: '我的人设' }).click()
   await remove('秋')
   await confirm()

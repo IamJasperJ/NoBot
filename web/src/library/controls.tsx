@@ -10,6 +10,7 @@ import type { ChatSummary } from '../../../src/chats/timeline.ts'
 import { type PanelProps, request, useData, type World } from '../api.ts'
 import { IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
+import { Face as ProfileFace } from '../workspace/face.tsx'
 
 export type Face = World['cast'][number]
 
@@ -19,11 +20,7 @@ export function ChatPreview({ chat }: { chat: ChatSummary }) {
 }
 
 export function Avatar({ person }: { person: Pick<Face, 'name' | 'avatar'> }) {
-  return (
-    <span className="avatar" aria-hidden="true">
-      {person.avatar ? <img src={person.avatar} alt="" loading="lazy" /> : Array.from(person.name)[0]}
-    </span>
-  )
+  return <ProfileFace className="avatar" name={person.name} image={person.avatar} />
 }
 
 export async function start(

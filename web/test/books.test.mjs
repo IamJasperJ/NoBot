@@ -36,7 +36,7 @@ async function library(t, customWorld = false, embedded = false) {
       ).messages,
     )
   await page.setViewportSize({ width: 375, height: 740 })
-  const pane = page.locator('aside.panel.left')
+  const pane = page.getByRole('complementary', { name: '世界书', exact: true })
   const click = (name) => pane.getByRole('button', { name, exact: true }).click()
   const field = (name) => pane.getByRole('textbox', { name, exact: true })
   const row = (name) => pane.locator('.setting-entries button').filter({ hasText: name })
@@ -44,6 +44,7 @@ async function library(t, customWorld = false, embedded = false) {
   const worldLink = pane.getByRole('checkbox', { name: '本世界启用' })
   async function open() {
     await page.goto(base)
+    await page.getByRole('button', { name: '展开信息栏' }).click()
     await page.locator('nav').getByRole('button', { name: '世界书' }).click()
     await click('世界书库')
     await pane.getByRole('button', { name: '新建世界书' }).waitFor()
@@ -266,4 +267,18 @@ test('An embedded book opens directly, saves its token limit and edits the libra
   await click('返回条目列表')
   await row('卡内资料').waitFor()
   assert.match(await row('卡内资料').innerText(), /仅用总预算/)
+})
+
+test('Toggling a book entry updates the active prompt while keeping its text intact', async (t) => {
+  const ui = await library(t)
+  await createBook(ui)
+  await ui.link.click()
+  await ui.pane.getByText('会话级覆写', { exact: true }).waitFor()
+  const enabled = ui.pane.getByRole('checkbox', { name: '启用此条目 · 灯塔' })
+  await enabled.click()
+  await ui.row('LIGHTHOUSE_NOTE').filter({ hasText: '已停用' }).waitFor()
+  assert.doesNotMatch(await ui.preview(), /LIGHTHOUSE_NOTE/)
+  await enabled.click()
+  await ui.row('LIGHTHOUSE_NOTE').filter({ hasText: '已启用' }).waitFor()
+  assert.match(await ui.preview(), /LIGHTHOUSE_NOTE/)
 })

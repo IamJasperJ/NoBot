@@ -1,7 +1,82 @@
 import { faCircleXmark, faImage, faTags } from '@fortawesome/free-solid-svg-icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
+import type { Character } from '../../../src/characters/character.ts'
 import { Icon, IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
+
+function cardDate(seconds: number) {
+  const date = new Date(seconds * 1000)
+  return Number.isNaN(date.getTime()) ? String(seconds) : date.toLocaleString()
+}
+
+export function CardMetadata({ value }: { value: NonNullable<Character['v3']> }) {
+  const t = useT()
+  const [opened, show] = useState(false)
+  const {
+    creation_date: created,
+    modification_date: modified,
+    source,
+    assets,
+    creator_notes_multilingual: notes,
+  } = value
+  if (
+    created === undefined &&
+    modified === undefined &&
+    !source?.length &&
+    !assets?.length &&
+    !Object.keys(notes ?? {}).length
+  )
+    return null
+  return (
+    <details onToggle={(e) => show(e.currentTarget.open)}>
+      <summary className="standout">{t('导入信息（V3）')}</summary>
+      {opened && (
+        <div className="stack card-metadata">
+          {created !== undefined && (
+            <small>
+              {t('原卡创建时间')} · {cardDate(created)}
+            </small>
+          )}
+          {modified !== undefined && (
+            <small>
+              {t('原卡修改时间')} · {cardDate(modified)}
+            </small>
+          )}
+          {source?.length ? (
+            <div>
+              {t('角色卡来源')}
+              {source.map((s, i) => (
+                <div key={i}>{s}</div>
+              ))}
+            </div>
+          ) : null}
+          {Object.entries(notes ?? {}).map(([language, text]) => (
+            <div key={language}>
+              <small>
+                {t('多语言作者备注')} · {language}
+              </small>
+              <div>{text}</div>
+            </div>
+          ))}
+          {assets?.length ? (
+            <div>
+              <small>
+                {t('保留的素材数量')} · {assets.length}
+              </small>
+              {assets.map((asset, i) => (
+                <div key={i}>
+                  {asset.name} · {asset.type} · {asset.ext}
+                </div>
+              ))}
+            </div>
+          ) : null}
+          <small>{t('仅显示原卡记录，不会访问外部地址或加载素材。')}</small>
+        </div>
+      )}
+    </details>
+  )
+}
+
 export function Portrait({ image, children }: { image?: string | null; children?: ReactNode }) {
   const t = useT()
   const input = useRef<HTMLInputElement>(null)

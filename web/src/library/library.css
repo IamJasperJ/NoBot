@@ -296,6 +296,7 @@
   gap: 2px;
   min-width: 0;
 }
+.card-metadata > div > div,
 .group-description {
   max-height: 8em;
   overflow: auto;

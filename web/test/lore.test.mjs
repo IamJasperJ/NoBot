@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { answer } from './confirmation.mjs'
 import { apiFetch, fixture } from './fixture.mjs'
 
 test('World info keeps drafts, limits speakers, and preserves advanced fields when toggling', async (t) => {
@@ -32,7 +33,7 @@ test('World info keeps drafts, limits speakers, and preserves advanced fields wh
     )
   await page.goto(base)
   const open = () => page.locator('nav').getByRole('button', { name: '世界书' }).click()
-  const panel = page.locator('aside.panel.left')
+  const panel = page.getByRole('complementary', { name: '世界书', exact: true })
   const click = (name) => panel.getByRole('button', { name, exact: true }).click()
   const field = (name) => panel.getByLabel(name, { exact: true })
   const pick = (name, value) => panel.getByRole('combobox', { name, exact: true }).selectOption(value)
@@ -85,6 +86,11 @@ test('World info keeps drafts, limits speakers, and preserves advanced fields wh
   assert.equal((await reply).status(), 200)
   const [off] = await entries()
   assert.deepEqual(off, { ...saved, enabled: false, updatedAt: off.updatedAt })
+  await panel.getByRole('button', { name: /Atlas/ }).first().click()
+  await click('删除')
+  await answer(page, '删除世界书条目 · Atlas', '永久删除')
+  await page.getByText('条目已删除', { exact: true }).waitFor()
+  assert.equal((await entries()).length, 0)
 })
 
 test('World book import reports skipped entries and keeps regex keys intact', async (t) => {
@@ -92,7 +98,7 @@ test('World book import reports skipped entries and keeps regex keys intact', as
   const chat = await post('/worlds/1/chats', { roster: { actors: [], muted: [] }, options: {} })
   await page.goto(base)
   await page.locator('nav').getByRole('button', { name: '世界书' }).click()
-  const panel = page.locator('aside.panel.left')
+  const panel = page.getByRole('complementary', { name: '世界书', exact: true })
   const valid = {
     comment: 'Far harbor',
     key: ['/a,b/i'],

@@ -13,7 +13,7 @@ test('Connection, preset and lore choices affect the next prompt in this chat on
   const current = await create()
   await page.goto(base)
   const nav = (name) => page.locator('nav').getByRole('button', { name, exact: true }).click()
-  const panel = page.locator('aside.panel.left')
+  let panel = page.locator('aside#link')
   const click = (name) => panel.getByRole('button', { name, exact: true }).click()
 
   await nav('连接与模型')
@@ -22,12 +22,14 @@ test('Connection, preset and lore choices affect the next prompt in this chat on
   await panel.getByText('本会话 · compatible/vendor/chat').waitFor()
 
   await nav('生成设置')
+  panel = page.locator('aside#gen')
   await panel.getByRole('spinbutton', { name: '最大回复' }).fill('768')
   await panel.getByLabel('副本名称').fill('Reading test')
   await click('另存并启用')
   await page.getByText('副本已保存并启用').waitFor()
 
   await nav('世界书')
+  panel = page.locator('aside#lore')
   await click('新建条目')
   await panel.getByLabel('标题').fill('Atlas')
   await panel.getByLabel('条目内容').fill('Unique lore for this chat')

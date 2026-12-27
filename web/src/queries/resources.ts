@@ -24,13 +24,15 @@ export type Refresh = (targets?: readonly Resource[]) => Promise<void>
 export const selection = ['app', 'chat', 'world', 'history'] as const
 export const people = [...selection, 'roster', 'books', 'regex'] as const
 
-export function invalidate(cache: QueryClient, targets?: readonly Resource[]) {
+export function invalidate(cache: QueryClient, targets?: readonly Resource[], historyWorld?: number) {
   if (targets && !targets.length) return Promise.resolve()
   return cache.invalidateQueries({
     predicate: ({ queryKey: [key], meta }) => {
       if (typeof key !== 'string' || !key.startsWith('/')) return false
       if (!targets) return true
       if (meta?.versioned) return false
+      if (historyWorld !== undefined && meta?.historyWorld !== undefined && meta.historyWorld !== historyWorld)
+        return false
       const path = key.split('?')[0]!
       return targets.some((resource) => resources[resource](path))
     },

@@ -25,6 +25,9 @@ export type Panel =
   | 'chats'
   | 'regex'
   | 'variables'
+  | 'world'
+  | 'atlas'
+  | 'importChat'
 export type PanelSession = {
   id: string
   revision: number
@@ -58,13 +61,13 @@ export class ApiError extends Error {
 export function chatPath({ cursor }: Chat) {
   return `/worlds/${cursor.worldId}/chats/${cursor.id}`
 }
-export async function request<T>(
+export async function sendRequest(
   path: string,
   method = 'GET',
   data?: unknown,
   signal?: AbortSignal,
-  options?: { run?: string; cached?: { stamp: number; value: T } },
-): Promise<T> {
+  options?: { run?: string; cached?: { stamp: number } },
+): Promise<Response> {
   const headers = new Headers()
   if (options?.run) headers.set('X-NoBot-Run', options.run)
   if (options?.cached) headers.set('If-None-Match', `"${options.cached.stamp}"`)
@@ -78,12 +81,27 @@ export async function request<T>(
     signal,
     body: data instanceof Blob ? data : JSON.stringify(data),
   })
-  if (response.status === 304 && options?.cached) return options.cached.value
   if (session && response.status === 401 && !path.startsWith('/access')) location.reload()
+  if (!response.ok && !(response.status === 304 && options?.cached)) {
+    const error = response.headers.get('content-type')?.includes('application/json')
+      ? (await response.json()).error
+      : undefined
+    throw new ApiError(response.status, typeof error === 'string' ? error : '')
+  }
+  return response
+}
+
+export async function request<T>(
+  path: string,
+  method = 'GET',
+  data?: unknown,
+  signal?: AbortSignal,
+  options?: { run?: string; cached?: { stamp: number; value: T } },
+): Promise<T> {
+  const response = await sendRequest(path, method, data, signal, options)
+  if (response.status === 304 && options?.cached) return options.cached.value
   if (!response.headers.get('content-type')?.includes('application/json')) throw new ApiError(response.status, '')
-  const value = await response.json()
-  if (!response.ok) throw new ApiError(response.status, value.error)
-  return value
+  return response.json()
 }
 
 export function useData<T>(path: string | null, staleTime = 0) {

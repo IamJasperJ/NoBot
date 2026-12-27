@@ -249,15 +249,28 @@
   pointer-events: none;
   position: fixed;
   z-index: 3;
-  top: 42px;
+  top: calc(var(--bar-h) + 8px);
   right: 8px;
   width: min(320px, calc(100vw - 16px));
   max-height: calc(100dvh - 130px);
   overflow: auto;
 }
+/* Keep a running panel mounted when the inspector changes tabs or collapses. */
+:where(.workspace[data-right="true"]:not([data-mode="mobile"])) .live-plugins:where(:not(:has(.plugin-expanded))) {
+  grid-area: 4 / 3 / 5 / 4;
+  position: relative;
+  inset: auto;
+  justify-self: stretch;
+  width: 100%;
+  min-width: 0;
+  max-height: 48dvh;
+  background: var(--rail);
+  border-left: 1px solid var(--rule);
+}
 .live-plugins:has(.plugin-expanded) {
+  top: calc(var(--bar-h) + var(--tab-h) + 8px);
   width: min(740px, calc(100vw - 16px));
-  max-height: calc(100dvh - 52px);
+  max-height: calc(100dvh - var(--bar-h) - var(--tab-h) - 16px);
 }
 .plugin-expanded iframe {
   height: calc(100dvh - 144px);
@@ -273,6 +286,7 @@
   width: auto;
 }
 .workspace[data-focus="true"] .live-plugins,
+.workspace[data-mode="mobile"][data-panel="true"] .live-plugins,
 .workspace[data-panel="true"] .live-plugins:has([data-automatic]) .plugin-surface[data-automatic] {
   visibility: hidden;
 }

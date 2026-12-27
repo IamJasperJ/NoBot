@@ -27,6 +27,35 @@ async function group(t) {
   return { page, base, post, calls, members, current, button, draft }
 }
 
+test('Manual groups preview the selected speaker without sending a message or starting an unassigned job', async (t) => {
+  const { page, base, post, calls, members, current, button, draft } = await group(t)
+  await post('/worlds/1/chats', {
+    roster: { actors: members.map((m) => m.id), muted: [members[1].id] },
+    options: { mode: 'manual' },
+  })
+  const chat = await current()
+  const target = chat.members.find((m) => m.data.name === '月')
+  const previews = []
+  page.on('request', (req) => {
+    if (req.url().endsWith('/prompt-preview')) previews.push(req.postDataJSON().operation)
+  })
+  await page.goto(base)
+  await draft.fill('Which door?')
+  await button('写作工具').click()
+  await button('预览提示词').click()
+  const sheet = page.getByRole('dialog', { name: '预览提示词' })
+  await sheet.getByLabel('指定发言人').selectOption({ label: '月' })
+  await sheet
+    .getByText(/预计输入/)
+    .first()
+    .waitFor()
+  assert.deepEqual(previews, [{ type: 'ask', text: 'Which door?', target: target.id }])
+  assert.equal(calls.length, 0)
+  assert.equal((await current()).cursor.revision, chat.cursor.revision)
+  await button('关闭').click()
+  assert.equal(await draft.inputValue(), 'Which door?')
+})
+
 test('A new group starts in natural order. Rearranging and muting members preserves manual selection', async (t) => {
   const { page, base, calls, current, button, draft } = await group(t)
   await page.goto(base)

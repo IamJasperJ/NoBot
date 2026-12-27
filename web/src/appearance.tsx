@@ -19,23 +19,20 @@ const config = z.object({
   ids: z.boolean().default(false),
   tokens: z.boolean().default(false),
   colors: z.object({ dark: colors.default({}), light: colors.default({}) }).default({ dark: {}, light: {} }),
-  colorScheme: z.enum(['dark', 'light']).default('dark'),
-  size: z.number().min(12).max(26).default(15),
-  line: z
-    .number()
-    .min(1.25)
-    .max(2.4)
-    .default(23 / 15),
-  width: z.number().min(35).max(72).default(50),
+  colorScheme: z.enum(['dark', 'light']).default(matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'),
+  size: z.number().min(12).max(26).default(16),
+  line: z.number().min(1.25).max(2.4).default(1.72),
+  width: z.number().min(35).max(72).default(56),
   spacing: z.number().min(0).max(26).default(10),
   avatars: z.boolean().default(true),
   time: z.boolean().default(true),
-  portrait: z.number().min(30).max(72).default(50),
+  portrait: z.number().min(30).max(72).default(38),
   rounded: z.boolean().default(true),
   follow: z.boolean().default(true),
   enter: z.enum(['auto', 'enter', 'modifier']).default('auto'),
   stream: z.boolean().default(true),
   actions: z.boolean().default(false),
+  userRight: z.boolean().default(true),
   wallpaper: z
     .string()
     .default('plain')
@@ -191,6 +188,7 @@ export function Preferences({ look, ...props }: PanelProps & { look: Look }) {
     '显示消息序号',
     '显示生成用量',
     '常显消息操作',
+    '我的消息靠右',
     '预览',
   )
   const messages = matches(
@@ -206,7 +204,7 @@ export function Preferences({ look, ...props }: PanelProps & { look: Look }) {
     '思考强度',
   )
   const toggle = (
-    key: 'avatars' | 'time' | 'rounded' | 'follow' | 'stream' | 'actions' | 'ids' | 'tokens',
+    key: 'avatars' | 'time' | 'rounded' | 'follow' | 'stream' | 'actions' | 'userRight' | 'ids' | 'tokens',
     label: string,
   ) => <Toggle label={label} value={v[key]} change={(next) => change({ [key]: next })} />
   async function importSettings(source: File) {
@@ -278,6 +276,7 @@ export function Preferences({ look, ...props }: PanelProps & { look: Look }) {
             {toggle('ids', t('显示消息序号'))}
             {toggle('tokens', t('显示生成用量'))}
             {toggle('actions', t('常显消息操作'))}
+            {toggle('userRight', t('我的消息靠右'))}
           </div>
           {v.avatars && <Sliders look={look} fields={['portrait']} />}
           <h3 className="standout">{t('预览')}</h3>

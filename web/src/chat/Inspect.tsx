@@ -1,52 +1,17 @@
-import { faXmark } from '@fortawesome/free-solid-svg-icons'
 import { useQuery } from '@tanstack/react-query'
-import { type ReactNode, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useId, useState } from 'react'
+import type { Operation } from '../../../shared/generation.ts'
+import { shouldWriteOnly } from '../../../shared/group.ts'
 import type { ChatStore } from '../../../src/chats/store.ts'
 import type { VisibleMessage } from '../../../src/chats/timeline.ts'
 import type { ChatSession } from '../../../src/runtime/session.ts'
 import { type Chat, chatPath, request, useData } from '../api.ts'
-import { IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
 import { generationContext } from '../macro-view.ts'
 import { GreetingPicker } from './GreetingPicker.tsx'
 import { MessageImages } from './Images.tsx'
-import { alternatives, type Variant } from './Message.tsx'
+import { alternatives, isReply, type Variant } from './Message.tsx'
 import { Diagnostics } from './Reports.tsx'
-
-export function Sheet({
-  title,
-  close,
-  wide,
-  children,
-}: {
-  title: string
-  close: () => void
-  wide?: boolean
-  children: ReactNode
-}) {
-  const dialog = useRef<HTMLDialogElement>(null)
-  const t = useT()
-  useLayoutEffect(() => {
-    const node = dialog.current!
-    node.showModal()
-    return () => node.close()
-  }, [])
-  return (
-    <dialog
-      className={wide ? 'chat-sheet chat-sheet-wide' : 'chat-sheet'}
-      aria-label={title}
-      ref={dialog}
-      onCancel={close}
-      closedby="any"
-    >
-      <header className="spread chat-sheet-head">
-        <strong>{title}</strong>
-        <IconButton icon={faXmark} label={t('关闭')} onClick={close} />
-      </header>
-      <div className="stack chat-sheet-body">{children}</div>
-    </dialog>
-  )
-}
 
 export function Versions({ chat, id, choose }: { chat: Chat; id?: number; choose: (target: number) => void }) {
   const t = useT()
@@ -277,7 +242,86 @@ function requestJSON(data: PreviewData) {
   return JSON.stringify({ ...data.requestParams, messages }, null, 2)
 }
 
-export function Preview({ chat, text, images }: { chat: Chat; text: string; images?: string[] }) {
+export function Preview({
+  chat,
+  text,
+  images,
+  allowBranches,
+}: {
+  chat: Chat
+  text: string
+  images?: string[]
+  allowBranches: boolean
+}) {
+  const t = useT()
+  const last = chat.messages.at(-1)
+  const actors = chat.members.filter((m) => m.controller === 'ai')
+  const modes: { label: string; operation: Operation }[] = []
+  if (text.trim() || images?.length) modes.push({ label: t('发送'), operation: { type: 'ask', text, images } })
+  if (last) {
+    modes.push({ label: t('让角色接话'), operation: { type: 'follow' } })
+    if (isReply(last) && !last.excluded) {
+      modes.push({ label: t('续写'), operation: { type: 'continue' } })
+      if (allowBranches && last.parentId !== null)
+        modes.push(
+          { label: t('重新生成'), operation: { type: 'retry', mode: 'regenerate', id: last.id } },
+          { label: t('生成备选'), operation: { type: 'retry', mode: 'swipe', id: last.id } },
+        )
+    }
+    if (actors.filter((m) => !m.muted).length > 1 && chat.options.mode !== 'manual')
+      modes.push({ label: t('自动接话'), operation: { type: 'auto', count: 1 } })
+    modes.push({ label: t('剧情摘要'), operation: { type: 'summarize' } })
+  }
+  modes.push({ label: t('代拟我的台词'), operation: { type: 'impersonate' } })
+  const [index, set] = useState(0)
+  const [target, choose] = useState('')
+  const mode = modes[index]!
+  const selectable = mode.operation.type === 'ask' || mode.operation.type === 'follow'
+  const needsActor =
+    actors.length > 1 &&
+    (mode.operation.type === 'ask'
+      ? shouldWriteOnly(chat.options.mode, actors, text, images)
+      : mode.operation.type === 'follow' && actors.every((m) => m.muted))
+  const operation = selectable && target ? { ...mode.operation, target } : mode.operation
+  return (
+    <>
+      <label className="field">
+        {t('预览操作')}
+        <select
+          value={index}
+          onChange={(e) => {
+            set(Number(e.target.value))
+            choose('')
+          }}
+        >
+          {modes.map((m, i) => (
+            <option value={i} key={m.label}>
+              {m.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      {selectable && actors.length > 1 && (
+        <label className="field">
+          {t('指定发言人')}
+          <select value={target} onChange={(e) => choose(e.target.value)}>
+            <option value="" disabled={needsActor}>
+              {t(needsActor ? '选择发言人后预览' : '按当前调度')}
+            </option>
+            {actors.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.data.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {(!needsActor || target) && <RequestPreview key={`${index}/${target}`} chat={chat} operation={operation} />}
+    </>
+  )
+}
+
+function RequestPreview({ chat, operation }: { chat: Chat; operation: Operation }) {
   const t = useT()
   const [json, show] = useState<string>()
   const { data, error } = useReading(async (s) =>
@@ -285,9 +329,9 @@ export function Preview({ chat, text, images }: { chat: Chat; text: string; imag
       `${chatPath(chat)}/prompt-preview`,
       'POST',
       {
-        browser: await generationContext(chat, text),
+        browser: await generationContext(chat, operation.type === 'ask' ? operation.text : undefined),
         revision: chat.cursor.revision,
-        operation: text.trim() || images?.length ? { type: 'ask', text, images } : { type: 'follow' },
+        operation,
       },
       s,
     ),

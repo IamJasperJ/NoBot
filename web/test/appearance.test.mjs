@@ -17,7 +17,9 @@ test('Workspace controls use local assets and apply appearance without changing 
   await page.goto(base)
   await page.locator('.prose').waitFor()
   const icons = page.locator('nav button svg')
-  assert.equal(await icons.count(), 9)
+  assert.equal(await page.locator('nav .view-tab').count(), 8)
+  assert.equal(await page.locator('nav .rail-trigger').count(), 2)
+  assert.equal(await page.locator('nav .bar-tools button').count(), 4)
   assert.ok(
     await icons.evaluateAll((nodes) =>
       nodes.every((svg) => svg.getBoundingClientRect().width > 0 && svg.childElementCount > 0),
@@ -85,6 +87,7 @@ test('Dark and Light apply to text and native controls without resetting reading
   const { page, base, post } = await fixture(t)
   const actor = await post('/characters', { name: 'Reader', greeting: 'Hello' })
   await post('/worlds/1/chats', { roster: { actors: [actor.id], muted: [] }, options: {} })
+  await page.emulateMedia({ colorScheme: 'dark' })
   await page.goto(base)
   await page.evaluate(async () => {
     const { session } = await (await fetch('/api/access')).json()
@@ -125,12 +128,13 @@ test('Appearance search, per-theme colors and message labels stay local', async 
   const { page, base, post } = await fixture(t)
   const actor = await post('/characters', { name: 'Reader', greeting: '“Hello”' })
   await post('/worlds/1/chats', { roster: { actors: [actor.id], muted: [] }, options: {} })
+  await page.emulateMedia({ colorScheme: 'dark' })
   await page.goto(base)
   const settings = page.locator('nav').getByRole('button', { name: '用户设置' })
   const quote = page.locator('.timeline .spoken')
   const color = () => quote.evaluate((node) => getComputedStyle(node).color)
   await quote.waitFor()
-  assert.equal(await color(), 'rgb(225, 138, 36)')
+  assert.equal(await color(), 'rgb(239, 177, 108)')
   await settings.click()
   const search = page.getByPlaceholder('搜索设置')
   await search.fill('序号')
@@ -140,7 +144,7 @@ test('Appearance search, per-theme colors and message labels stay local', async 
   await search.fill('')
   await page.getByText('主题颜色', { exact: true }).click()
   const paint = page.getByLabel('对白颜色')
-  assert.equal(await paint.inputValue(), '#e18a24')
+  assert.equal(await paint.inputValue(), '#efb16c')
   await paint.fill('#cda249')
   assert.equal(await color(), 'rgb(205, 162, 73)')
   await page.reload()

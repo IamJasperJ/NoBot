@@ -20,7 +20,7 @@ import {
 } from '../connections/catalog.ts'
 import { Icon, IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
-import { usePopup } from './usePopup.ts'
+import { usePopup } from '../usePopup.ts'
 import './model-picker.css'
 
 type Props = {
@@ -39,6 +39,7 @@ export function ModelPicker(props: Props) {
   const t = useT()
   const { root, trigger, id, expanded, expand } = usePopup()
   const title = describe(catalog, model, t('连接不可用'))
+  const compactTitle = split(model).id === 'compatible' ? split(model).name : title
   const alias = catalog.library.find((p) => p.model === model)?.alias
   const scope = chat.options.model ? t('本会话') : t('跟随默认')
   return (
@@ -55,7 +56,7 @@ export function ModelPicker(props: Props) {
         onClick={() => expand(!expanded)}
       >
         <span>{scope}</span>
-        <strong>{alias ? `${alias} · ${title}` : title}</strong>
+        <strong>{alias ? `${alias} · ${compactTitle}` : compactTitle}</strong>
         <Icon icon={faChevronUp} size={10} />
       </button>
       {expanded && (

@@ -29,7 +29,7 @@ function LoadError({ error }: { error: unknown }) {
 function App() {
   const app = useData<Bootstrap>('/bootstrap')
   const resume = useData<{ worldId: number; chat: Chat | null }>('/resume')
-  const world = useData<World>(resume.data ? `/worlds/${resume.data.worldId}` : null)
+  const world = useData<World>(resume.data ? `/worlds/${resume.data.worldId}` : null, 30_000)
   const look = useAppearance(!!app.data && !app.error)
   const language = app.data?.settings.language
   useLayoutEffect(() => {

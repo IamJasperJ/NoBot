@@ -1,9 +1,8 @@
 .model-picker {
-  position: relative;
   display: flex;
-  flex: none;
+  min-width: 0;
+  max-width: 32%;
   align-items: center;
-  background: var(--glass);
   padding: 0 6px;
 }
 .model-trigger {
@@ -41,8 +40,8 @@
 .model-popup {
   position: absolute;
   z-index: 2;
-  inset-inline-start: 0;
-  bottom: 100%;
+  inset-inline-end: 0;
+  bottom: calc(100% + 6px);
   display: flex;
   flex-direction: column;
   gap: 6px;

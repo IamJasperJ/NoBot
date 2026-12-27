@@ -3,21 +3,21 @@
     15px / 1.4 system-ui,
     sans-serif;
   color-scheme: dark;
-  background: #171717;
-  --panel: #171717;
-  --text: #dcdcd2;
-  --muted: #919191;
-  --quote: #e18a24;
+  background: #1d1e20;
+  --panel: #1d1e20;
+  --text: #e5e6e8;
+  --muted: #a6a7ac;
+  --quote: #efb16c;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 :root[data-theme="light"] {
   color-scheme: light;
-  background: #f2f2f2;
-  --panel: #fafafa;
-  --text: #272727;
-  --muted: #636363;
-  --quote: #995100;
+  background: #f7f7f8;
+  --panel: #ffffff;
+  --text: #252629;
+  --muted: #6c7078;
+  --quote: #965219;
 }
 body,
 .workspace {
@@ -25,8 +25,8 @@ body,
   --danger: light-dark(#a31a21, #ffaaa6);
   --field: light-dark(#00000008, #0000004d);
   --line: light-dark(#0003, #0008);
-  --tint: color-mix(in srgb, var(--text) 12%, transparent);
-  --hover: color-mix(in srgb, var(--text) 25%, transparent);
+  --tint: color-mix(in srgb, var(--text) 8%, transparent);
+  --hover: color-mix(in srgb, var(--text) 7%, transparent);
   --shadow: light-dark(#0003, #000b);
   color: var(--text);
   accent-color: var(--text);

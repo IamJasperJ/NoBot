@@ -25,6 +25,7 @@ async function setup(t) {
   }
   async function upload(file) {
     await page.goto(base)
+    if (page.viewportSize().width < 760) await button('展开导航栏').click()
     await page.locator('nav').getByRole('button', { name: '角色管理' }).click()
     const saved = page.waitForResponse('**/characters/import')
     await page.getByLabel('选择角色卡文件').setInputFiles(file)

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { answer } from './confirmation.mjs'
 import { fixture } from './fixture.mjs'
 
 async function studio(root) {
@@ -130,6 +131,12 @@ test('Message illustrations persist under the target message, with earlier round
   assert.equal(requests[2].input, '日落')
   await button('停止等待', task).waitFor({ state: 'hidden' })
   assert.equal(await task.count(), 1)
+  await button('删除这组图片', task).click()
+  await answer(page, '删除这组图片？', '确认')
+  await task.waitFor({ state: 'detached' })
+  await page.reload()
+  await page.locator('.draft').waitFor()
+  assert.equal(await task.count(), 0)
 })
 
 test('Quick generation stays inline, keeps the composer usable and survives a refresh', async (t) => {

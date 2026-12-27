@@ -186,6 +186,7 @@ test('The preset editor and lore settings share one body per version, including 
     .getByText(/Reference · 扫描深度/)
     .waitFor()
   assert.equal(reads.length, 1)
+  await nav('信息追踪')
   await nav('生成设置')
   await page.getByRole('spinbutton', { name: '温度', exact: true }).waitFor()
   assert.equal(reads.length, 1)

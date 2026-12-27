@@ -170,16 +170,21 @@ function Compare({ before, after }: { before: PromptReport; after: PromptReport 
   )
 }
 
-export function Reports({ chat, messageId }: { chat: Chat; messageId: number }) {
+export type ReportSource = { messageId: number } | { runId: string }
+export function Reports({ chat, source }: { chat: Chat; source: ReportSource }) {
   const t = useT()
   const instance = useId()
   const [index, select] = useState(0)
   const [compare, show] = useState(false)
   const [priorIndex, pick] = useState(0)
-  const path = `${chatPath(chat)}/messages/${messageId}/prompts`
+  const messageId = 'messageId' in source ? source.messageId : undefined
+  const path =
+    'runId' in source
+      ? `${chatPath(chat)}/runs/${source.runId}/prompts`
+      : `${chatPath(chat)}/messages/${source.messageId}/prompts`
   const query = (previous: boolean) => ({
     queryKey: ['report', instance, path, chat.cursor.revision, previous],
-    enabled: !previous || compare,
+    enabled: !previous || (messageId !== undefined && compare),
     gcTime: 0,
     staleTime: Infinity,
     retry: false,
@@ -192,7 +197,8 @@ export function Reports({ chat, messageId }: { chat: Chat; messageId: number }) 
   if (!current.data) return <small>{t('加载中…')}</small>
   const report = current.data[index]
   const before = prior.data?.[priorIndex]
-  if (!report) return <small>{t('此消息没有生成记录。')}</small>
+  if (!report)
+    return <small>{t(messageId ? '此消息没有生成记录。' : '任务未进入模型请求阶段，暂无提示词记录。')}</small>
   function picker(label: string, rows: PromptReport[], value: number, set: (i: number) => void) {
     return (
       <label className="field">
@@ -210,15 +216,17 @@ export function Reports({ chat, messageId }: { chat: Chat; messageId: number }) 
   return (
     <>
       <small>
-        #{messageId} · {t('预设')} {report.preset} · {t('版本')} {report.revision}
+        {messageId ? `#${messageId}` : t('本次任务')} · {t('预设')} {report.preset} · {t('版本')} {report.revision}
       </small>
       {picker('请求轮次', current.data, index, select)}
       <Diagnostics report={report} />
       <RequestText key={index} report={report} />
-      <label className="row">
-        <input type="checkbox" checked={compare} onChange={(event) => show(event.target.checked)} />
-        {t('与上一回复对照')}
-      </label>
+      {messageId !== undefined && (
+        <label className="row">
+          <input type="checkbox" checked={compare} onChange={(event) => show(event.target.checked)} />
+          {t('与上一回复对照')}
+        </label>
+      )}
       {compare &&
         (prior.error ? (
           <p role="alert">{prior.error.message}</p>

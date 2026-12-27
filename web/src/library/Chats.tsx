@@ -15,6 +15,7 @@ import { useRemoval } from '../chat/removal.ts'
 import { Icon, IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
 import { selection } from '../queries/resources.ts'
+import { WorldForm } from '../world/WorldSettings.tsx'
 import { Avatar, ChatPreview, Listing, start } from './controls.tsx'
 import { GroupMembers, planFor } from './GroupMembers.tsx'
 import { GroupPortrait, Groups } from './Groups.tsx'
@@ -167,18 +168,6 @@ export function Chats(props: PanelProps) {
   const id = world.world.id
   const remove = useRemoval()
   const locked = pending || props.busy
-  function createWorld(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const form = new FormData(event.currentTarget)
-    run(async () => {
-      await request('/worlds', 'POST', {
-        name: form.get('name'),
-        description: form.get('description'),
-        worldTime: null,
-      })
-      props.open(null)
-    })
-  }
   return (
     <section className="stack chat-library" key={id}>
       <label className="library-bar">
@@ -194,21 +183,23 @@ export function Chats(props: PanelProps) {
       </label>
       <details>
         <summary className="standout">{t('新建世界')}</summary>
-        <form className="stack" onSubmit={createWorld}>
-          <label className="field">
-            {t('世界名称')}
-            <input name="name" maxLength={120} required />
-          </label>
-          <label className="field">
-            {t('世界描述')}
-            <textarea name="description" maxLength={40000} />
-          </label>
-          <small className="muted">{t('自建世界按单线推进，不能切换分支或备选。')}</small>
-          <button type="submit" className="primary" disabled={locked}>
-            {t('创建世界')}
-          </button>
-        </form>
+        <WorldForm {...props} created={() => props.open(null)} />
       </details>
+      <div className="row">
+        <button type="button" disabled={locked} onClick={() => props.open('importChat')}>
+          {t('导入会话')}
+        </button>
+        {!world.rules.isDefault && (
+          <>
+            <button type="button" onClick={() => props.open('world')}>
+              {t('编辑世界')}
+            </button>
+            <button type="button" onClick={() => props.open('atlas')}>
+              {t('查看地图')}
+            </button>
+          </>
+        )}
+      </div>
       <Groups key={id} {...props} />
       {chat && <Settings key={`${chat.cursor.id}:${chat.cursor.revision}`} {...props} chat={chat} />}
       <WorldSearch {...props} disabled={locked} />

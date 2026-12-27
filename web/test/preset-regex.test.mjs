@@ -50,7 +50,7 @@ async function setup(t, extensions) {
 
 test('Preset defaults require explicit approval and a chat pause preserves selected rules', async (t) => {
   const scripts = [
-    display,
+    { ...display, trimStrings: ['remove-only-this'], runOnEdit: true },
     {
       ...display,
       id: 'context',
@@ -87,6 +87,9 @@ test('Preset defaults require explicit approval and a chat pause preserves selec
   await panel.getByText(/HTML 仅显示文本/).waitFor()
   assert.equal(await rule('屏幕颜色').count(), 1)
   assert.equal(await rule('屏幕颜色').isChecked(), false)
+  await panel.getByRole('button', { name: /屏幕颜色/ }).click()
+  await panel.getByText('["remove-only-this"]', { exact: true }).waitFor()
+  await panel.getByText(/原预设的编辑触发标记 · true/).waitFor()
   assert.ok(await rule('互动界面').isDisabled())
   assert.ok(await toggle.isChecked())
   await line('raw-21').waitFor({ state: 'attached' })

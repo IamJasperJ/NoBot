@@ -1,0 +1,249 @@
+.panel {
+  --line: color-mix(in srgb, var(--text) 24%, var(--panel));
+  --divider: color-mix(in srgb, var(--text) 11%, var(--panel));
+  --field: light-dark(white, color-mix(in srgb, var(--text) 7%, var(--panel)));
+  --field-line: color-mix(in srgb, var(--text) 40%, var(--panel));
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  background: var(--panel);
+  overflow-wrap: anywhere;
+  padding: 8px 12px;
+  font-size: 14px;
+}
+.panel.dock {
+  flex: 1;
+  background: var(--rail);
+  border: 0;
+  border-radius: 0;
+}
+.panel.sheet {
+  grid-area: 2 / 2 / -1 / 3;
+  position: relative;
+  align-self: start;
+  justify-self: center;
+  z-index: 3;
+  container: settings / inline-size;
+  width: min(860px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  margin-top: 12px;
+  padding: 14px 18px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  box-shadow:
+    0 8px 36px var(--shadow),
+    0 1px 6px var(--shadow);
+}
+.panel.sheet:where(#chats) {
+  align-self: center;
+}
+.panel > header {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding-block-end: 5px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 5px;
+}
+.panel > header .icon {
+  width: 26px;
+  height: 26px;
+}
+.dock > header .icon {
+  opacity: 0.4;
+}
+.panel > header > .icon:where(:last-child) {
+  margin-left: auto;
+  opacity: 0.45;
+}
+.panel > header .icon:where(:enabled:hover, :focus-visible) {
+  opacity: 1;
+  background: none;
+}
+.panel
+  :is(input, select, textarea):not([type="range"], [type="file"], [type="radio"], [type="checkbox"], [type="color"]) {
+  border-color: var(--field-line);
+}
+.panel
+  :is(input, select, textarea):enabled:focus:not([type="range"], [type="file"], [type="checkbox"], [type="radio"]) {
+  border-color: var(--quote);
+  outline: 2px solid color-mix(in srgb, var(--quote) 23%, transparent);
+  outline-offset: 0;
+}
+.panel hr {
+  background: var(--line);
+  opacity: 1;
+}
+.panel .standout:not(summary) {
+  padding-block: 4px 7px;
+  border-bottom: 1px solid var(--line);
+}
+.panel details {
+  border-block-start: 1px solid var(--line);
+}
+.panel summary {
+  font-size: 0.95rem;
+  padding: 9px 2px 6px;
+}
+.panel details[open] > summary {
+  color: var(--quote);
+}
+.panel details[open] > .stack {
+  border-inline-start: 2px solid var(--line);
+  padding-inline-start: 11px;
+  margin-bottom: 5px;
+}
+.panel-body {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.dock .panel-body {
+  flex: 1;
+  padding: 6px 1px 8px;
+}
+.generation-head {
+  padding: 2px 3px 6px;
+}
+.generation-head small {
+  flex: 1;
+  text-align: center;
+}
+#cast .panel-body {
+  padding: 0 2px 2px;
+}
+.cast-head > div:first-child {
+  display: flex;
+  gap: 3px;
+}
+.quick-person {
+  padding: 0;
+  border: 0;
+  flex: none;
+  border-radius: var(--crop);
+  background: none;
+}
+.quick-cast {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  flex: 1;
+  gap: 6px;
+  overflow: auto;
+  --portrait: 32px;
+}
+.quick-cast small {
+  text-align: center;
+}
+.quick-cast > :first-child {
+  margin-left: auto;
+}
+.quick-cast > :last-child {
+  margin-right: auto;
+}
+.locale {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  margin-left: auto;
+}
+.locale select {
+  width: auto;
+  min-width: 96px;
+}
+.settings-search input {
+  flex: 1;
+}
+.prefs-grid section[hidden] {
+  display: none;
+}
+.prefs-grid h3 .icon {
+  width: 24px;
+  height: 23px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+.prefs-grid .spread input[type="color"] {
+  width: 38px;
+  height: 24px;
+  padding: 1px;
+  cursor: pointer;
+}
+.prefs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(209px, 100%), 1fr));
+  gap: 13px;
+  margin-top: 6px;
+}
+.prefs-grid h3 {
+  font-size: 1rem;
+}
+.prefs-grid .field {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px;
+  align-items: center;
+}
+.prefs-grid label:where(:has(> input[type="checkbox"])) {
+  font-size: 0.85rem;
+  line-height: 1.25;
+}
+.prefs-grid .toggles {
+  display: grid;
+  gap: 0;
+}
+.sliders {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 95px), 1fr));
+  gap: 5px;
+}
+.sliders label {
+  display: grid;
+  text-align: center;
+  font-size: 0.83rem;
+  color: var(--muted);
+}
+.sliders input {
+  position: relative;
+  z-index: 1;
+  top: 5px;
+}
+.sliders output {
+  font-size: 1rem;
+  color: var(--text);
+  padding: 5px 0 2px;
+  border: 1px solid var(--line);
+  margin-top: -4px;
+  background: var(--field);
+  border-radius: 5px;
+}
+.specimen {
+  padding: 5px 0;
+}
+.specimen p + p {
+  margin-top: var(--reading-gap);
+}
+.backgrounds {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 8px;
+}
+.backgrounds button {
+  display: grid;
+  grid-template-rows: 75px auto;
+  gap: 4px;
+  padding: 3px;
+}
+.backgrounds img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 4px;
+}
+.backgrounds button > span {
+  grid-row: 2;
+}

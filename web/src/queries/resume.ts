@@ -1,13 +1,24 @@
 import type { QueryClient } from '@tanstack/react-query'
 import { chatPageSize, type Progress } from '../../../shared/generation.ts'
 import type { resumeView } from '../../../src/server/chats.ts'
-import { type Chat, hasDisplayProjection, request } from '../api.ts'
+import { type Chat, hasDisplayProjection, request, type World } from '../api.ts'
 import { rememberModel } from '../connections/catalog.ts'
 import { invalidate } from './resources.ts'
 
 export type Resume = { worldId: number; chat: Chat | null }
 type Response = ReturnType<typeof resumeView>
 const key = ['/resume']
+
+// Load the destination before publishing the selection. The shell must not unmount
+// between the new chat snapshot and its world's metadata.
+export async function loadDestination(cache: QueryClient, id: number) {
+  const path = `/worlds/${id}`
+  await cache.fetchQuery({
+    queryKey: [path],
+    staleTime: 0,
+    queryFn: ({ signal }) => request<World>(path, 'GET', undefined, signal),
+  })
+}
 
 // A receipt belongs to exactly one previous revision. Never append across a swipe, another tab's edit or a selection change.
 export function mergeTurn(base: Resume, response: Response): Resume | undefined {
@@ -62,5 +73,6 @@ export async function syncRun(cache: QueryClient, current: Chat, run?: Progress)
     await invalidate(
       cache,
       run.operation.type === 'retry' || run.operation.type === 'continue' ? ['messages', 'history'] : ['history'],
+      current.cursor.worldId,
     )
 }

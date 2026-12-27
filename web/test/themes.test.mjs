@@ -78,6 +78,7 @@ test('Previewing a theme changes assistant messages without saving, and cancella
 
 test('Server themes are selected per device and safe mode can disable CSS without deleting the theme', async (t) => {
   const { page, base, post } = await fixture(t)
+  await page.emulateMedia({ colorScheme: 'dark' })
   const color = 'rgb(80, 160, 240)'
   const theme = await post('/themes', { name: '海蓝', colorScheme: 'dark', css: `.workspace { color: ${color}; }` })
   const { open, picker, button } = controls(page)

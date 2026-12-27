@@ -22,7 +22,7 @@ async function setup(t) {
     )
   await page.goto(base)
   await page.locator('nav').getByRole('button', { name: '世界书' }).click()
-  const pane = page.locator('aside.panel.left')
+  const pane = page.getByRole('complementary', { name: '世界书', exact: true })
   const click = (name) => pane.getByRole('button', { name, exact: true }).click()
   await click('世界书库')
   return { page, base, pane, click, actor, preview }

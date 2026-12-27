@@ -17,7 +17,8 @@ type Exported = ReturnType<Books['export']>
 type Revision = { revision: number }
 
 function setup(t: TestContext) {
-  const store = new ChatStore(new DatabaseSync(':memory:'))
+  const db = new DatabaseSync(':memory:')
+  const store = new ChatStore(db)
   const service = createWorkspace(store)
   const original = models.getProvider('deepseek')
   const fake = fauxProvider({ provider: 'deepseek', models: [{ id: 'books' }] })
@@ -47,7 +48,7 @@ function setup(t: TestContext) {
       .messages.map((m) => m.content)
       .join('\n')
   }
-  return { store, request, api, preview }
+  return { store, request, api, preview, db }
 }
 
 test('Book edits, entry pagination and stale writes share a single library revision', async (t) => {
@@ -211,7 +212,10 @@ test('Book links enforce world, speaker and persona visibility before recursive 
   const created = await api<Created>(root, 'POST', { name: '口令' })
   const path = `${root}/${created.id}`
   const initial = (await api<List>(root))[0]!.revision
-  assert.deepEqual(await api<List>(foreign), [])
+  assert.deepEqual(
+    (await api<List>(foreign)).map((item) => item.cardId),
+    [outside.id],
+  )
   assert.equal((await request(`${foreign}/${created.id}/export`)).status, 400)
   assert.equal((await request(`${root}/cards/${outside.id}`)).status, 400)
   assert.equal((await request(root, 'POST', { name: '越界', characterId: outside.id })).status, 400)
@@ -255,7 +259,7 @@ test('Book links enforce world, speaker and persona visibility before recursive 
   assert.doesNotMatch(JSON.stringify(exported), /SECRET_CODE/)
 })
 
-test('A V3 card book stays private until an extracted copy is linked, and further copies are independent', async (t) => {
+test('A V3 book is automatically extracted once, private until shared and independent from its source', async (t) => {
   const { store, api, request, preview } = setup(t)
   const book = {
     name: '卡内资料',
@@ -280,12 +284,23 @@ test('A V3 card book stays private until an extracted copy is linked, and furthe
   const friend = store.characters.create({ name: '北' })
   const chat = store.start(1, { actors: [actor.id, friend.id], muted: [] })
   const root = '1/books'
-  assert.deepEqual(await api<List>(root), [])
+  const catalog = await api<List>(root)
+  assert.equal(catalog.length, 1)
+  const source = catalog[0]!
+  const otherChat = store.start(1, { actors: [friend.id], muted: [] })
+  assert.deepEqual(await api<List>(`${root}/active?chat=${otherChat.id}`), [])
+  const visible = await api<ReturnType<Books['active']>>(`${root}/active?chat=${chat.id}`)
+  assert.equal(visible[0]?.id, source.id)
+  assert.equal(visible[0]?.cardBudget, 100)
+  assert.ok(!JSON.stringify(visible).includes('CARD_ONLY'))
+  assert.ok(!JSON.stringify(visible).includes('旧书'))
+  assert.equal(source.cardId, actor.id)
+  assert.deepEqual(source.actors, [actor.id])
+  assert.equal(source.cardBudget, 100)
   assert.deepEqual((await api<{ book: unknown }>(`${root}/cards/${actor.id}`)).book, book)
   assert.equal((await api<{ book: unknown }>(`${root}/cards/${friend.id}`)).book, null)
   assert.equal((await request(root, 'POST', { name: '无内嵌书', characterId: friend.id })).status, 400)
   assert.equal((await request(root, 'POST', { name: '来源冲突', characterId: actor.id, book })).status, 400)
-  const source = await api<Created>(root, 'POST', { name: '提取', characterId: actor.id })
   assert.equal(source.count, 1)
   assert.equal(source.skipped, 0)
   assert.match(preview(chat, actor.id), /CARD_ONLY/)
@@ -298,6 +313,7 @@ test('A V3 card book stays private until an extracted copy is linked, and furthe
     enabled: true,
   })
   assert.match(preview(chat, friend.id), /CARD_ONLY/)
+  assert.equal(preview(chat, actor.id).match(/CARD_ONLY/g)?.length, 1)
   const copy = await api<ReturnType<Books['copy']>>(`${path}/copy`, 'POST', { revision: linked.revision, name: '副本' })
   assert.equal(copy.count, 1)
   assert.notEqual(copy.id, source.id)
@@ -312,6 +328,7 @@ test('A V3 card book stays private until an extracted copy is linked, and furthe
     revision: linked.revision,
     entry: { ...(await api<Detail>(item)).entry, content: 'EXTRACTED_ONLY' },
   })
+  assert.doesNotMatch(preview(chat, actor.id), /CARD_ONLY/)
   const friendView = preview(chat, friend.id)
   assert.match(friendView, /EXTRACTED_ONLY/)
   assert.doesNotMatch(friendView, /CARD_ONLY/)
@@ -619,4 +636,175 @@ test('Actor-only links never widen entry restrictions, survive chat overrides an
   store.books.linkCharacter(world.id, id, info().revision, other.id, true)
   assert.match(preview(chat, other.id), /PRIVATE_KEY/)
   assert.doesNotMatch(preview(chat, actor.id), /PRIVATE_KEY/)
+})
+
+test('The card budget follows the selected book scope, including a zero limit and an explicit unlimited override', async (t) => {
+  const { store, api, request, preview } = setup(t)
+  const actor = store.characters.create({
+    name: 'Guide',
+    characterBook: { name: 'Atlas', token_budget: 500, entries: [{ constant: true, content: 'ATLAS_TEXT' }] },
+  })
+  const world = store.worlds.create('Other world')
+  store.cast.add(world.id, actor.id)
+  const roster = { actors: [actor.id], muted: [] }
+  const first = store.start(world.id, roster)
+  const second = store.start(world.id, roster)
+  const home = store.start(1, roster)
+  const [book] = store.books.list(world.id)
+  assert.ok(book)
+  assert.equal(book.originalBudget, 500)
+  assert.notEqual(book.id, store.books.list(1)[0]!.id)
+  const url = `${world.id}/books/${book.id}`
+  const update = (revision: number, budget: number | null, chat?: number) =>
+    api<Revision>(`${url}/budget${chat ? `?chat=${chat}` : ''}`, 'PUT', { revision, budget })
+  assert.match(preview(first), /ATLAS_TEXT/)
+  const initial = await update(book.revision, 600)
+  assert.equal((await request(`${url}/budget`, 'PUT', { budget: 0, revision: book.revision })).status, 409)
+  for (const budget of [-1, 3.5, '42'])
+    assert.equal((await request(`${url}/budget`, 'PUT', { budget, revision: initial.revision })).status, 400)
+  assert.equal(
+    (await request(`1/books/${book.id}/budget`, 'PUT', { budget: 0, revision: initial.revision })).status,
+    400,
+  )
+  const shared = store.books.link(world.id, book.id, initial.revision, null, true)
+  const blocked = await update(shared.revision, 0)
+  assert.doesNotMatch(preview(first), /ATLAS_TEXT/)
+  assert.doesNotMatch(preview(second), /ATLAS_TEXT/)
+  assert.match(preview(home), /ATLAS_TEXT/)
+  const linked = store.books.link(world.id, book.id, blocked.revision, first.id, true)
+  const local = await update(linked.revision, null, first.id)
+  assert.match(preview(first), /ATLAS_TEXT/)
+  assert.doesNotMatch(preview(second), /ATLAS_TEXT/)
+  assert.equal(store.books.list(world.id, first.id)[0]!.cardBudget, null)
+  assert.equal(store.books.export(world.id, book.id, first.id).book.data.token_budget, undefined)
+  assert.equal(store.books.export(world.id, book.id).book.data.token_budget, 0)
+  const renamed = store.books.rename(
+    world.id,
+    book.id,
+    local.revision,
+    { name: 'My atlas', description: 'My notes' },
+    first.id,
+  )
+  assert.equal(renamed.cardBudget, null)
+  const limited = await update(renamed.revision, 1000, first.id)
+  assert.equal(store.books.list(world.id, first.id)[0]!.name, 'My atlas')
+  const reset = store.books.reset(world.id, book.id, limited.revision, first.id)
+  assert.equal(reset.cardBudget, 0)
+  assert.doesNotMatch(preview(first), /ATLAS_TEXT/)
+  assert.equal(store.characters.get(actor.id).characterBook!.token_budget, 500)
+})
+
+test('An old card is extracted once, edited independently, and stays unlinked or deleted across reopens', async (t) => {
+  const { store, preview, db } = setup(t)
+  const card = store.characters.create({ name: 'Old card' })
+  const chat = store.start(1, { actors: [card.id], muted: [] })
+  const source = { name: 'Notes', entries: [{ constant: true, content: 'ORIGINAL_ONLY' }] }
+  db.prepare("UPDATE characters SET definition=json_set(definition,'$.characterBook',json(?)) WHERE id=?").run(
+    JSON.stringify(source),
+    card.id,
+  )
+  store.cardBooks.initialize()
+  store.cardBooks.initialize()
+  assert.equal(store.books.list(1).length, 1)
+  const [book] = store.books.list(1)
+  assert.ok(book)
+  assert.equal(preview(chat).match(/ORIGINAL_ONLY/g)?.length, 1)
+  const row = store.books.page(1, book.id, '', 0, 10).entries[0]!
+  const edited = store.books.change(
+    1,
+    book.id,
+    book.revision,
+    row.id,
+    entrySchema.parse({ constant: true, content: 'EDITED_ONLY' }),
+  )
+  store.characters.update(card.id, { name: 'Renamed', characterBook: source })
+  assert.equal(store.books.list(1)[0]?.id, book.id)
+  assert.match(preview(chat), /EDITED_ONLY/)
+  assert.doesNotMatch(preview(chat), /ORIGINAL_ONLY/)
+  const detached = store.books.linkCharacter(1, book.id, edited.revision, card.id, false)
+  store.cardBooks.initialize()
+  assert.doesNotMatch(preview(chat), /ORIGINAL_ONLY|EDITED_ONLY/)
+  store.books.remove(1, book.id, detached.revision)
+  store.cardBooks.initialize()
+  assert.deepEqual(store.books.list(1), [])
+  assert.doesNotMatch(preview(chat), /ORIGINAL_ONLY|EDITED_ONLY/)
+  store.characters.update(card.id, {
+    characterBook: { name: 'New', entries: [{ constant: true, content: 'NEW_SOURCE' }] },
+  })
+  assert.match(preview(chat), /NEW_SOURCE/)
+  assert.equal(store.books.list(1).length, 1)
+})
+
+test('Replacement and duplication respect edits, account-local ownership and per-book limits', async (t) => {
+  const { store, preview } = setup(t)
+  const source = { name: 'Shared name', token_budget: 0, entries: [{ constant: true, content: 'ORIGINAL_A' }] }
+  const a = store.characters.create({ name: 'A', characterBook: source })
+  const b = store.characters.duplicate(a.id, { name: 'B' })
+  const chat = store.start(1, { actors: [a.id, b.id], muted: [] })
+  const books = store.books.list(1)
+  assert.equal(books.length, 2)
+  const first = books.find((item) => item.cardId === a.id)!
+  const second = books.find((item) => item.cardId === b.id)!
+  assert.notEqual(first.id, second.id)
+  const changed = store.books.setCardBudget(1, first.id, first.revision, 100)
+  assert.match(preview(chat, a.id), /ORIGINAL_A/)
+  assert.doesNotMatch(preview(chat, b.id), /ORIGINAL_A/)
+  store.books.link(1, second.id, second.revision, chat.id, true)
+  assert.equal(preview(chat, a.id).match(/ORIGINAL_A/g)?.length, 1)
+  store.characters.update(a.id, { characterBook: { entries: [{ constant: true, content: 'REPLACEMENT' }] } })
+  const retained = store.books.list(1).find((item) => item.id === first.id)
+  assert.ok(retained && retained.revision > changed.revision)
+  assert.deepEqual(retained.actors, [])
+  assert.match(preview(chat, a.id), /REPLACEMENT/)
+  assert.doesNotMatch(preview(chat, a.id), /ORIGINAL_A/)
+  store.characters.update(a.id, { characterBook: null })
+  assert.doesNotMatch(preview(chat, a.id), /REPLACEMENT/)
+})
+
+test('Card filters hide restricted rows until mapped, and remapping preserves local text edits and denies public readers', async (t) => {
+  const { store, api, request, preview } = setup(t)
+  const actor = store.characters.create({
+    name: 'Mapped',
+    characterBook: { entries: [{ content: 'PRIVATE_NOTE', constant: true, characterFilter: { names: ['owner'] } }] },
+  })
+  const other = store.characters.create({ name: 'Other' })
+  const chat = store.start(1, { actors: [actor.id, other.id], muted: [] })
+  const [only] = store.books.list(1)
+  assert.ok(only)
+  assert.equal(only.count, 0)
+  assert.equal(only.unmapped, 1)
+  const filters = `1/books/cards/${actor.id}/filters`
+  const bind = (revision: number, id?: string) =>
+    api<Revision>(filters, 'PUT', {
+      revision,
+      bindings: id ? [{ type: 'character', source: 'owner', target: id }] : [],
+    })
+  await bind(0, actor.id)
+  const path = `1/books/${only.id}`
+  const page = await api<Page>(`${path}/entries`)
+  assert.equal(page.info.unmapped, 0)
+  const row = page.entries[0]!
+  const target = `${path}/entries/${row.id}`
+  const detail = await api<Detail>(target)
+  assert.equal(detail.mapped, true)
+  assert.equal(
+    (await request(target, 'PUT', { revision: detail.revision, entry: { ...detail.entry, visibility: [] } })).status,
+    400,
+  )
+  const changed = await api<Revision>(target, 'PUT', {
+    revision: detail.revision,
+    entry: { ...detail.entry, content: 'LOCAL_PRIVATE' },
+  })
+  store.books.link(1, only.id, changed.revision, chat.id, true)
+  assert.match(preview(chat, actor.id), /LOCAL_PRIVATE/)
+  assert.doesNotMatch(preview(chat, other.id), /PRIVATE/)
+  assert.deepEqual(store.books.publicPage(1, only.id, chat.id, 0).entries, [])
+  assert.equal(store.books.export(1, only.id, chat.id).book.data.entries.length, 0)
+  await bind(1)
+  assert.equal(store.books.list(1, chat.id)[0]!.count, 0)
+  assert.doesNotMatch(preview(chat, actor.id), /PRIVATE/)
+  await bind(2, other.id)
+  assert.doesNotMatch(preview(chat, actor.id), /PRIVATE/)
+  assert.match(preview(chat, other.id), /LOCAL_PRIVATE/)
+  assert.equal(store.books.page(1, only.id, '', 0, 10).entries[0]!.id, row.id)
 })

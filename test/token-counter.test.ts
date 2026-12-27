@@ -179,9 +179,9 @@ test('Card and shared lore budgets use the same meter, with linear work across r
   assert.equal(calls.length, 500)
   assert.ok(calls.every((line) => /^term\d+\n$/.test(line)))
   assert.deepEqual(activateLore(input, { ...scan, meter: new TokenMeter(() => -1) }), activateLore(input, scan))
-  const card: Candidate = { ...input[0]!, source: 'character' }
-  assert.equal(activateLore([card], { ...scan, cardBudget: 1 }).accepted.length, 0)
-  assert.equal(activateLore([card], { ...scan, cardBudget: 1, meter }).accepted.length, 1)
+  const card: Candidate = { ...input[0]!, source: 'character', bookBudget: { id: 'source', tokens: 1 } }
+  assert.equal(activateLore([card], scan).accepted.length, 0)
+  assert.equal(activateLore([card], { ...scan, meter }).accepted.length, 1)
 })
 
 test('The host counter drives both preview and generation without leaking private text or stale costs', async (t) => {

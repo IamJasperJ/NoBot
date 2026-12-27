@@ -51,12 +51,7 @@ function readRound(
   const participants = people.map((pair) => {
     const user = members.find((p) => p.id === pair.user?.id)
     const assistant = members.find((p) => p.id === pair.assistant?.id)
-    const books = speakerLore(
-      common,
-      assistant,
-      user?.characterId,
-      assistant ? () => store.lore.cardFilters(worldId, assistant.characterId).bindings : undefined,
-    )
+    const books = speakerLore(common, assistant, user?.characterId)
     return {
       speakers: { user: shared && user ? publicView(user) : user, assistant },
       books,

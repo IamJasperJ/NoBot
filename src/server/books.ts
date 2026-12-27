@@ -38,6 +38,11 @@ export function bookRoutes(app: Hono, { store, bookImports }: Services) {
     store.worlds.get(world)
     return c.json(books.list(world, scope(c)))
   })
+  app.get(`${base}/active`, (c) => {
+    const world = worldId(c)
+    store.worlds.get(world)
+    return c.json(books.active(world, scope(c)))
+  })
   app.post(`${base}/read`, async (c) => {
     store.worlds.get(worldId(c))
     return c.json(readBookFile(Buffer.from(await c.req.arrayBuffer())))
@@ -56,7 +61,7 @@ export function bookRoutes(app: Hono, { store, bookImports }: Services) {
     )
     const book = store.cast.get(world, actor).data.characterBook
     if (!book) throw new DomainError('NO_EMBEDDED_BOOK')
-    return c.json(store.lore.setCardFilters(world, actor, revision, checkedMappings(store, world, book, bindings)))
+    return c.json(store.cardBooks.setFilters(world, actor, revision, checkedMappings(store, world, book, bindings)))
   })
   app.post(`${base}/remote`, async (c) => {
     const { source } = await input(c, z.strictObject({ source: importSource }))
@@ -84,6 +89,10 @@ export function bookRoutes(app: Hono, { store, bookImports }: Services) {
   app.patch(path, async (c) => {
     const { revision, ...next } = await input(c, bookDetails.extend({ revision: id }))
     return c.json(books.rename(worldId(c), uuid(c), revision, next, scope(c)))
+  })
+  app.put(`${path}/budget`, async (c) => {
+    const { revision, budget } = await input(c, version.extend({ budget: z.number().int().nonnegative().nullable() }))
+    return c.json(books.setCardBudget(worldId(c), uuid(c), revision, budget, scope(c)))
   })
   app.delete(path, async (c) => {
     const { revision } = await input(c, version)

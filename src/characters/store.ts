@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { HookBus } from '../hooks/bus.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
+import type { CardBooks } from '../lore/card-books.ts'
 import { transaction } from '../storage/database.ts'
 import { DEFAULT_WORLD_ID } from '../worlds/world.ts'
 import {
@@ -44,7 +45,9 @@ export class CharacterStore {
   private db: DatabaseSync
 
   private readonly hooks?: HookBus
-  constructor(db: DatabaseSync, hooks?: HookBus) {
+  private readonly cardBooks: CardBooks
+  constructor(db: DatabaseSync, cardBooks: CardBooks, hooks?: HookBus) {
+    this.cardBooks = cardBooks
     this.hooks = hooks
     this.db = db
   }
@@ -159,6 +162,7 @@ export class CharacterStore {
         .run(id, name, avatar, definition, now, now)
       this.saveAssets(id, assets)
       const card = this.get(id)
+      if (card.characterBook) this.cardBooks.attach(DEFAULT_WORLD_ID, card)
       this.hooks?.emit('character.changed', { worldId: null, characterId: id, change: 'created' })
       return card
     })
@@ -175,7 +179,13 @@ export class CharacterStore {
 
   update(id: string, patch: CharacterPatch) {
     const { data, updatedAt } = this.read(id)
-    return this.write(id, updatedAt, patchCharacter(data, patch), patch.v3?.assets !== undefined)
+    return this.write(
+      id,
+      updatedAt,
+      patchCharacter(data, patch),
+      patch.v3?.assets !== undefined,
+      patch.characterBook !== undefined,
+    )
   }
 
   assertCurrent(id: string, updatedAt: number) {
@@ -188,10 +198,10 @@ export class CharacterStore {
   replace(id: string, updatedAt: number, input: CharacterData) {
     const current = this.assertCurrent(id, updatedAt)
     const avatar = input.avatar ?? (current.avatar === null ? null : String(current.avatar))
-    return this.write(id, updatedAt, { ...input, avatar }, true)
+    return this.write(id, updatedAt, { ...input, avatar }, true, true)
   }
 
-  private write(id: string, updatedAt: number, data: CharacterData, replaceAssets: boolean) {
+  private write(id: string, updatedAt: number, data: CharacterData, replaceAssets: boolean, replaceBook: boolean) {
     const { name, avatar, definition, assets } = encodeCard(data)
     // Reject stale writes if another client has updated the card.
     return transaction(this.db, () => {
@@ -207,6 +217,7 @@ export class CharacterStore {
         else this.db.prepare('DELETE FROM character_assets WHERE character_id=?').run(id)
       }
       const card = this.get(id)
+      if (replaceBook) this.cardBooks.replace(card)
       this.hooks?.emit('character.changed', { worldId: null, characterId: id, change: 'updated' })
       return card
     })

@@ -114,7 +114,6 @@ export function prepareWorldInfo(
       vectors: round.vectors,
       settings: preset,
       maxContext,
-      cardBudget: char?.characterBook?.token_budget,
       expand: (value) => expand(value),
       turn: round.clock.length + index,
       previous: round.clock.previous,

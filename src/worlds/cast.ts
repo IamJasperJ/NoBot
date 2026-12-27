@@ -2,6 +2,8 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { CharacterStore } from '../characters/store.ts'
 import type { HookBus } from '../hooks/bus.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
+import type { CardBooks } from '../lore/card-books.ts'
+import { transaction } from '../storage/database.ts'
 import { resolveWorldCharacter, type WorldOverrides } from './overrides.ts'
 import { DEFAULT_WORLD_ID } from './world.ts'
 
@@ -11,7 +13,9 @@ export class WorldCharacterStore {
 
   private readonly hooks?: HookBus
 
-  constructor(db: DatabaseSync, cards: CharacterStore, hooks?: HookBus) {
+  private readonly cardBooks: CardBooks
+  constructor(db: DatabaseSync, cards: CharacterStore, cardBooks: CardBooks, hooks?: HookBus) {
+    this.cardBooks = cardBooks
     this.db = db
     this.hooks = hooks
     this.cards = cards
@@ -39,16 +43,19 @@ export class WorldCharacterStore {
     if (worldId === DEFAULT_WORLD_ID) throw new DomainError('DEFAULT_WORLD_ORIGINAL_ONLY')
     const card = this.cards.get(characterId)
     if (card.archivedAt !== null) throw new DomainError('CHARACTER_ARCHIVED')
-    const result = this.db
-      .prepare(`
+    return transaction(this.db, () => {
+      const result = this.db
+        .prepare(`
       INSERT INTO world_characters(world_id, character_id) VALUES (?, ?)
       ON CONFLICT(world_id, character_id) DO NOTHING
     `)
-      .run(worldId, characterId)
-    if (!result.changes) throw new DomainError('DUPLICATE_WORLD_CHARACTER')
-    const member = this.get(worldId, characterId)
-    this.hooks?.emit('cast.changed', { worldId, characterId, change: 'added' })
-    return member
+        .run(worldId, characterId)
+      if (!result.changes) throw new DomainError('DUPLICATE_WORLD_CHARACTER')
+      if (card.characterBook) this.cardBooks.attach(worldId, card)
+      const member = this.get(worldId, characterId)
+      this.hooks?.emit('cast.changed', { worldId, characterId, change: 'added' })
+      return member
+    })
   }
 
   remove(worldId: number, characterId: string) {

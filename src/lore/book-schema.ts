@@ -79,4 +79,29 @@ export const bookSchema = `
   CREATE INDEX IF NOT EXISTS chat_book_overrides ON lorebook_overrides(chat_id,book_id,entry_id);
   CREATE INDEX IF NOT EXISTS links_by_book ON lorebook_links(book_id);
   CREATE INDEX IF NOT EXISTS entries_by_book ON book_entries(book_id);
+  CREATE INDEX IF NOT EXISTS cards_with_books ON characters(id) WHERE json_type(definition,'$.characterBook')='object';
+  -- Keep the source distinct from the optional audience link. Unlinking or deleting a book is durable.
+  CREATE TABLE IF NOT EXISTS card_lorebooks (
+    world_id INTEGER NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
+    character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+    book_id TEXT UNIQUE REFERENCES lorebooks(id) ON DELETE SET NULL,
+    fingerprint TEXT NOT NULL,
+    original_budget INTEGER,
+    skipped INTEGER NOT NULL,
+    PRIMARY KEY(world_id,character_id)
+  ) STRICT, WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS books_by_card ON card_lorebooks(character_id);
+  CREATE INDEX IF NOT EXISTS worlds_by_card ON world_characters(character_id,world_id);
+  CREATE TRIGGER IF NOT EXISTS detach_card_book AFTER DELETE ON world_characters
+  BEGIN
+    DELETE FROM card_lorebooks WHERE world_id=OLD.world_id AND character_id=OLD.character_id;
+  END;
+  -- Unresolved foreign names never become public entries. Keep their edits across remapping.
+  CREATE TABLE IF NOT EXISTS card_entry_filters (
+    entry_id TEXT PRIMARY KEY REFERENCES book_entries(id) ON DELETE CASCADE,
+    book_id TEXT NOT NULL REFERENCES lorebooks(id) ON DELETE CASCADE,
+    rules TEXT NOT NULL CHECK(json_valid(rules) AND json_array_length(rules)>0),
+    visibility TEXT CHECK(visibility IS NULL OR (json_valid(visibility) AND json_array_length(visibility)>0))
+  ) STRICT, WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS filters_by_book ON card_entry_filters(book_id,visibility IS NULL);
 `

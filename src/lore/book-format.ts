@@ -28,12 +28,12 @@ function validPattern(key: string) {
   }
 }
 
-export function decodeBook(raw: unknown, bindings: Mappings = []) {
+export function decodeBook(raw: unknown, bindings: Mappings | 'defer' = []) {
   const source = bookData(raw)
   const { entries: items, spec: _spec, ...meta } = book.parse(source)
   const entries: { entry: LoreEntry; original: Original }[] = []
   const issues: ImportIssue[] = []
-  const resolved = mappingIndex(bindings)
+  const resolved = bindings === 'defer' ? undefined : mappingIndex(bindings)
   const blocked = restricted(source)
   for (const [index, item] of Object.values(items).entries()) {
     const filter = externalFilter(item)
@@ -42,10 +42,10 @@ export function decodeBook(raw: unknown, bindings: Mappings = []) {
     const title = typeof label === 'string' ? label.slice(0, 120) : ''
     let reason: ImportIssue['reason']
     if (blocked || !filter) reason = 'unsupported'
-    else if (filter.some((f) => !resolved.has(filterKey(f.type, f.name)))) reason = 'unmapped'
+    else if (resolved && filter.some((f) => !resolved.has(filterKey(f.type, f.name)))) reason = 'unmapped'
     else if (typeof data?.content !== 'string' || !data.content.trim()) reason = 'empty'
     else {
-      const [entry] = readBook({ ...meta, entries: [item] }, () => resolved)
+      const [entry] = readBook({ ...meta, entries: [item] }, resolved ? () => resolved : 'defer')
       if (!entry) reason = 'invalid'
       else if (entry.useRegex && !entry.keys.every(validPattern)) reason = 'regex'
       else {

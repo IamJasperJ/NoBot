@@ -9,7 +9,7 @@ import type { LoreEntry } from './store.ts'
 export interface Candidate {
   key: string
   entry: LoreEntry
-  linked?: boolean
+  bookBudget?: Readonly<{ id: string; tokens: number }>
   source: 'chat' | 'persona' | 'character' | 'world'
 }
 interface Scan {
@@ -17,7 +17,6 @@ interface Scan {
   settings: LoreSettings
   maxContext: number
   meter?: TokenMeter
-  cardBudget?: number
   expand: (text: string) => string
   turn: number
   previous: Map<string, number>
@@ -127,7 +126,7 @@ export function activateLore(input: Candidate[], scan: Scan) {
   let additions = ''
   let priorBytes = 0
   let priorTokens = 0
-  let cardLeft = scan.cardBudget ?? Infinity
+  const remaining = new Map<string, number>()
   let overflow = false
   let index: LoreIndex | undefined
   let delta: string | undefined
@@ -187,13 +186,15 @@ export function activateLore(input: Candidate[], scan: Scan) {
       const directive = directives.get(candidate)
       const text = scan.expand(directive?.text ?? entry.content)
       if (!text) continue
-      if (candidate.source === 'character' && !candidate.linked && cardLeft !== Infinity && !entry.ignoreBudget) {
+      const limit = candidate.bookBudget
+      if (limit && !entry.ignoreBudget) {
+        const left = remaining.get(limit.id) ?? limit.tokens
         const size = textCost(text, scan.meter)
-        if (size > cardLeft) {
+        if (size > left) {
           excluded.push({ key, reason: 'cardBudget' })
           continue
         }
-        cardLeft -= size
+        remaining.set(limit.id, left - size)
       }
       // Count each line once. Round only the unmeasured bytes at the batch boundary.
       const measured = scan.meter?.measure(`${text}\n`)

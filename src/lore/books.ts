@@ -38,6 +38,21 @@ export class BookLibrary {
     return catalog(this.db, world, chat)
   }
 
+  active(world: number, chat?: number) {
+    return catalog(this.db, world, chat, 'active').map(
+      ({ id, name, count, cardId, cardBudget, actors, worldLinked, linked }) => ({
+        id,
+        name,
+        count,
+        cardId,
+        cardBudget,
+        actors,
+        worldLinked,
+        linked,
+      }),
+    )
+  }
+
   private modify(
     world: number,
     id: string,
@@ -71,20 +86,22 @@ export class BookLibrary {
       VALUES(?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET kind=excluded.kind,patch=excluded.patch,updated_at=excluded.updated_at`)
       .run(world, owner, info.id, entry, kind, JSON.stringify(patch), time)
   }
-  private insertEntries(world: number, book: string, sources: Source[]) {
+  private insertEntries(world: number, book: string, sources: Source[], defer = false) {
     const insert = this.db.prepare(
       'INSERT INTO book_entries(id,book_id,definition,original,updated_at) VALUES(?,?,?,?,?)',
     )
-    for (const { entry, original } of sources)
-      insert.run(
-        randomUUID(),
-        book,
-        this.lore.encode(world, entry),
-        original ? JSON.stringify(original) : null,
-        Date.now(),
-      )
+    const restrict = defer
+      ? this.db.prepare('INSERT INTO card_entry_filters(entry_id,book_id,rules) VALUES(?,?,?)')
+      : null
+    for (const { entry, original } of sources) {
+      const id = randomUUID()
+      const rules = restrict && entry.visibility?.length ? entry.visibility : undefined
+      const data = rules ? { ...entry, visibility: undefined } : entry
+      insert.run(id, book, this.lore.encode(world, data), original ? JSON.stringify(original) : null, Date.now())
+      if (restrict && rules) restrict.run(id, book, JSON.stringify(rules))
+    }
   }
-  create(world: number, data: z.input<typeof bookDetails>, raw?: unknown, bindings?: Mappings) {
+  create(world: number, data: z.input<typeof bookDetails>, raw?: unknown, bindings?: Mappings | 'defer') {
     const parsed = raw === undefined ? null : decodeBook(raw, bindings)
     const { name, description } = bookDetails.parse({
       name: data.name,
@@ -105,7 +122,7 @@ export class BookLibrary {
           `INSERT INTO lorebooks(id,world_id,name,description,metadata,revision,updated_at) VALUES(?,?,?,?,?,1,?)`,
         )
         .run(id, world, name, description, JSON.stringify(metadata), Date.now())
-      this.insertEntries(world, id, entries)
+      this.insertEntries(world, id, entries, bindings === 'defer')
       this.lore.bookChanged(world, id)
       return { id, count: entries.length, skipped, ...(issues.length && { issues }) }
     })
@@ -250,7 +267,20 @@ export class BookLibrary {
     return this.modify(world, id, revision, chat, (view, time) => {
       if (view.info.scope === 'base') {
         this.db.prepare('UPDATE lorebooks SET name=?,description=? WHERE id=?').run(data.name, data.description, id)
-      } else this.write(world, view, '', 'edit', diff(view.parent, data), time)
+      } else this.write(world, view, '', 'edit', diff(view.parent, { ...data, cardBudget: view.info.cardBudget }), time)
+    })
+  }
+
+  setCardBudget(world: number, id: string, revision: number, budget: number | null, chat?: number) {
+    return this.modify(world, id, revision, chat, (view, time) => {
+      const { name, description, cardId, scope } = view.info
+      if (!cardId) throw new DomainError('NO_EMBEDDED_BOOK')
+      if (scope === 'base') {
+        this.db
+          .prepare(`UPDATE lorebooks SET metadata=CASE WHEN ? IS NULL
+          THEN json_remove(metadata,'$.token_budget') ELSE json_set(metadata,'$.token_budget',?) END WHERE id=?`)
+          .run(budget, budget, id)
+      } else this.write(world, view, '', 'edit', diff(view.parent, { name, description, cardBudget: budget }), time)
     })
   }
 
@@ -271,6 +301,7 @@ export class BookLibrary {
     const rows = this.db
       .prepare(`${bookEntries} SELECT definition,original FROM resolved ORDER BY depth,seq`)
       .all({ world, book: id, chat: chat ?? null })
+    if (info.cardId) metadata.token_budget = info.cardBudget ?? undefined
     const book = encodeBook(
       { ...metadata, name: info.name, description: info.description },
       rows.map((row) => ({
@@ -331,7 +362,7 @@ export class BookLibrary {
 
   private row(world: number, book: string, id: string, chat?: number) {
     const row = this.db
-      .prepare(`${bookEntries} SELECT source,parent,definition FROM resolved WHERE id=$id`)
+      .prepare(`${bookEntries} SELECT source,parent,definition,required_visibility FROM resolved WHERE id=$id`)
       .get({ world, book, chat: chat ?? null, id })
     if (!row) throw new DomainError('BOOK_NOT_FOUND')
     return row
@@ -339,13 +370,28 @@ export class BookLibrary {
   entry(world: number, book: string, id: string, chat?: number) {
     const { info } = bookView(this.db, world, book, chat)
     const row = this.row(world, book, id, chat)
-    return { revision: info.revision, entry: entrySchema.parse(JSON.parse(String(row.definition))) }
+    return {
+      revision: info.revision,
+      entry: entrySchema.parse(JSON.parse(String(row.definition))),
+      mapped: row.required_visibility !== null,
+    }
   }
   change(world: number, book: string, revision: number, id: string | undefined, entry?: LoreEntry, chat?: number) {
     return this.modify(world, book, revision, chat, (view, time) => {
       if (!id && entry && view.info.scope === 'base') {
         this.insertEntries(world, book, [{ entry }])
         return
+      }
+      // Imported rules belong to the card mapping. Neither a toggle nor a scope override may detach them.
+      if (
+        id &&
+        entry &&
+        this.db.prepare('SELECT 1 FROM card_entry_filters WHERE entry_id=? AND book_id=?').get(id, book)
+      ) {
+        const current = this.row(world, book, id, chat)
+        if (JSON.stringify(entry.visibility) !== current.required_visibility)
+          throw new DomainError('INVALID_LORE_MAPPING')
+        entry = { ...entry, visibility: undefined }
       }
       const definition = entry ? this.lore.encode(world, entry) : undefined
       if (view.info.scope === 'base') {

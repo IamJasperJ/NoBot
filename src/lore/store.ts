@@ -72,6 +72,7 @@ export const entrySchema = z.strictObject({
 export type LoreEntry = z.infer<typeof entrySchema>
 export interface StoredEntry extends LoreEntry {
   bookActors?: readonly string[]
+  bookBudget?: Readonly<{ id: string; tokens: number }>
   id: string
   worldId: number
   chatId: number | null
@@ -116,7 +117,7 @@ export function mappingIndex(values: Mappings) {
 }
 
 // Read standalone and embedded lorebooks. Accept declarative fields only and ignore scripts.
-export function readBook(raw: unknown, mappings?: () => ReadonlyMap<string, string>) {
+export function readBook(raw: unknown, mappings?: 'defer' | (() => ReadonlyMap<string, string>)) {
   const source = bookData(raw)
   if (source && restricted(source)) return []
   const result = bookSchema.safeParse(source)
@@ -130,10 +131,10 @@ export function readBook(raw: unknown, mappings?: () => ReadonlyMap<string, stri
     const extra: Record<string, unknown> = { ...data, ...data.extensions }
     const filter = externalFilter(data)
     if (!filter) continue
-    const targets = filter.length ? mappings?.() : undefined
-    if (filter.some((item) => !targets?.has(filterKey(item.type, item.name)))) continue
+    const targets = filter.length && mappings !== 'defer' ? mappings?.() : undefined
+    if (mappings !== 'defer' && filter.some((item) => !targets?.has(filterKey(item.type, item.name)))) continue
     const visibility = filter.length
-      ? filter.map((item) => ({ ...item, name: targets!.get(filterKey(item.type, item.name))! }))
+      ? filter.map((item) => ({ ...item, name: targets?.get(filterKey(item.type, item.name)) ?? item.name }))
       : undefined
     const embedded = data.keys !== undefined || data.insertion_order !== undefined
     const pos = extra.position ?? data.position ?? (embedded ? 'after_char' : 'before_char')
@@ -225,6 +226,9 @@ export class LoreStore {
       worldId,
       chatId: row.chat_id === null ? null : Number(row.chat_id),
       updatedAt: Number(row.updated_at),
+      ...(typeof row.card_budget === 'number' && {
+        bookBudget: Object.freeze({ id: String(row.book_id), tokens: row.card_budget }),
+      }),
       ...(row.actors && { bookActors: JSON.parse(String(row.actors)) as string[] }),
       ...entrySchema.parse(JSON.parse(String(row.definition))),
     }))

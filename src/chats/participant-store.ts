@@ -55,7 +55,7 @@ export class ParticipantStore {
   list(chat: ChatCursor, activeOnly = false, id?: string): ChatParticipant[] {
     const rows = this.db
       .prepare(`
-      SELECT p.*,a.name,a.avatar,a.definition,w.overrides AS world_overrides
+      SELECT p.*,a.name,a.avatar,json_remove(a.definition,'$.characterBook') AS definition,w.overrides AS world_overrides
       ${joinMembers} AND ($active=0 OR p.controller IS NOT NULL) AND ($id IS NULL OR p.id=$id)
       ORDER BY p.position,p.rowid`)
       .all({ chat: chat.id, world: chat.worldId, active: Number(activeOnly), id: id ?? null })

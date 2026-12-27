@@ -8,6 +8,7 @@ import { CharacterStore } from '../characters/store.ts'
 import { type ChatChange, HookBus } from '../hooks/bus.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { BookLibrary } from '../lore/books.ts'
+import { CardBooks } from '../lore/card-books.ts'
 import { LoreStore } from '../lore/store.ts'
 import { chatMacros } from '../macros/chat.ts'
 import { hasMacros } from '../macros/engine.ts'
@@ -64,6 +65,7 @@ export class ChatStore {
   readonly participants: ParticipantStore
   readonly groups: GroupProfiles
   readonly books: BookLibrary
+  readonly cardBooks: CardBooks
   readonly lore: LoreStore
   readonly regex: RegexStore
   readonly timeline: Timeline
@@ -86,13 +88,15 @@ export class ChatStore {
     initializeChatDatabase(db)
     this.hooks = new HookBus(db)
     this.files = new ChatFiles(this, db)
-    this.characters = new CharacterStore(db, this.hooks)
-    this.worlds = new WorldStore(db, this.hooks)
-    this.cast = new WorldCharacterStore(db, this.characters, this.hooks)
-    this.participants = new ParticipantStore(db, this.cast)
-    this.groups = new GroupProfiles(db)
     this.lore = new LoreStore(db, this.hooks)
     this.books = new BookLibrary(db, this.lore)
+    this.cardBooks = new CardBooks(db, this.books, this.lore)
+    this.cardBooks.initialize()
+    this.characters = new CharacterStore(db, this.cardBooks, this.hooks)
+    this.worlds = new WorldStore(db, this.hooks)
+    this.cast = new WorldCharacterStore(db, this.characters, this.cardBooks, this.hooks)
+    this.participants = new ParticipantStore(db, this.cast)
+    this.groups = new GroupProfiles(db)
     this.regex = new RegexStore(db)
     this.timeline = new Timeline(db, this.hooks)
     this.images = new ImageStore(db)

@@ -20,8 +20,17 @@ const promptLayers = `WITH links AS (
     FROM links GROUP BY book_id
   )`
 
-function layers(mode: 'catalog' | 'single') {
-  const filter = mode === 'single' ? 'AND b.id=$book' : ''
+type CatalogMode = 'catalog' | 'active'
+function layers(mode: CatalogMode | 'single') {
+  const filter = {
+    single: 'AND b.id=$book',
+    catalog: '',
+    active: `AND (w.book_id IS NOT NULL OR c.book_id IS NOT NULL OR EXISTS(
+      SELECT 1 FROM character_lorebooks a WHERE a.book_id=b.id AND ($chat IS NULL OR EXISTS(
+        SELECT 1 FROM chat_participants p WHERE p.chat_id=$chat AND p.character_id=a.character_id AND p.controller='ai'
+      ))
+    ))`,
+  }[mode]
   return `WITH layers AS (
     SELECT b.id AS book_id, w.book_id AS world_book, c.chat_id,
       coalesce(w.rowid,c.rowid) AS position
@@ -43,10 +52,11 @@ const entryKeys = (onlyActive = false) => `, sources AS (
   SELECT l.*,o.entry_id,2,o.rowid FROM layers l JOIN lorebook_overrides o
     ON o.book_id=l.book_id AND o.chat_id=l.chat_id AND o.kind='add'
 ), visible AS (
-  SELECT s.*,w.rowid AS wrow,c.rowid AS crow FROM sources s
+  SELECT s.*,w.rowid AS wrow,c.rowid AS crow,f.visibility AS required_visibility FROM sources s
+  LEFT JOIN card_entry_filters f ON f.entry_id=s.id
   LEFT JOIN lorebook_overrides w ON w.book_id=s.world_book AND w.entry_id=s.id AND w.chat_id IS NULL
   LEFT JOIN lorebook_overrides c ON c.book_id=s.book_id AND c.entry_id=s.id AND c.chat_id=s.chat_id
-  WHERE w.kind IS NOT 'hide' AND c.kind IS NOT 'hide'
+  WHERE w.kind IS NOT 'hide' AND c.kind IS NOT 'hide' AND (f.entry_id IS NULL OR f.visibility IS NOT NULL)
 )`
 
 const definitions = (page = false) => `, inherited AS (
@@ -56,11 +66,14 @@ const definitions = (page = false) => `, inherited AS (
   FROM ${page ? '(SELECT * FROM visible ORDER BY depth,seq LIMIT $limit OFFSET $offset)' : 'visible'} v
   LEFT JOIN book_entries e ON v.depth=0 AND e.rowid=v.seq
   LEFT JOIN lorebook_overrides w ON w.rowid=v.wrow
-), resolved AS (
+), edited AS (
   SELECT i.*,
-    CASE c.kind WHEN 'edit' THEN json_patch(i.parent,c.patch) WHEN 'add' THEN c.patch ELSE i.parent END AS definition,
+    CASE c.kind WHEN 'edit' THEN json_patch(i.parent,c.patch) WHEN 'add' THEN c.patch ELSE i.parent END AS draft,
     max(i.parent_time,ifnull(c.updated_at,0)) AS updated_at
   FROM inherited i LEFT JOIN lorebook_overrides c ON c.rowid=i.crow
+), resolved AS (
+  SELECT e.*,CASE WHEN required_visibility IS NULL THEN draft
+    ELSE json_set(draft,'$.visibility',json(required_visibility)) END AS definition FROM edited e
 )`
 
 const single = layers('single') + entryKeys()
@@ -71,11 +84,23 @@ export const promptEntries =
   entryKeys() +
   definitions() +
   `
-  SELECT id,definition,updated_at,chat_id,actors FROM resolved
+  , budgets AS MATERIALIZED (
+    SELECT l.book_id,CASE
+      WHEN json_type(c.patch,'$.cardBudget') IS NOT NULL THEN json_extract(c.patch,'$.cardBudget')
+      WHEN json_type(w.patch,'$.cardBudget') IS NOT NULL THEN json_extract(w.patch,'$.cardBudget')
+      ELSE json_extract(b.metadata,'$.token_budget') END AS card_budget
+    FROM layers l JOIN card_lorebooks a ON a.book_id=l.book_id JOIN lorebooks b ON b.id=l.book_id
+    LEFT JOIN lorebook_overrides w ON w.book_id=l.world_book AND w.entry_id='' AND w.chat_id IS NULL
+    LEFT JOIN lorebook_overrides c ON c.book_id=l.book_id AND c.entry_id='' AND c.chat_id=l.chat_id
+  )
+  SELECT id,definition,updated_at,chat_id,actors,book_id,card_budget FROM resolved LEFT JOIN budgets USING(book_id)
   ORDER BY actors IS NOT NULL,world_book IS NULL,position,book_id,depth,seq`
 
 const header = `SELECT b.id,b.name,b.description,b.revision,b.updated_at AS updatedAt,
   l.world_book,l.chat_id,w.patch AS world_patch,c.patch AS chat_patch,
+  a.character_id AS card_id,a.original_budget,a.skipped,
+  CASE WHEN a.character_id IS NOT NULL THEN json_extract(b.metadata,'$.token_budget') END AS card_budget,
+  (SELECT count(*) FROM card_entry_filters f WHERE f.book_id=b.id AND f.visibility IS NULL) AS unmapped,
   (SELECT count(*) FROM lorebook_links WHERE book_id=b.id) AS links,
   (SELECT json_group_array(character_id) FROM character_lorebooks WHERE book_id=b.id) AS actors,
   (SELECT source FROM lorebook_sources WHERE book_id=b.id) AS origin,
@@ -83,18 +108,27 @@ const header = `SELECT b.id,b.name,b.description,b.revision,b.updated_at AS upda
   EXISTS(SELECT 1 FROM lorebook_overrides WHERE book_id=b.id AND
     chat_id IS l.chat_id AND (l.chat_id IS NOT NULL OR l.world_book IS NOT NULL)) AS overridden
   FROM layers l JOIN lorebooks b ON b.id=l.book_id
+  LEFT JOIN card_lorebooks a ON a.book_id=b.id
   LEFT JOIN lorebook_overrides w ON w.book_id=l.world_book AND w.entry_id='' AND w.chat_id IS NULL
   LEFT JOIN lorebook_overrides c ON c.book_id=b.id AND c.entry_id='' AND c.chat_id=l.chat_id`
 
-type Details = { name: string; description: string }
+type Details = { name: string; description: string; cardBudget: number | null }
 function describe(row: Record<string, unknown>) {
-  const source = { name: String(row.name), description: String(row.description) }
+  const source: Details = {
+    name: String(row.name),
+    description: String(row.description),
+    cardBudget: row.card_budget == null ? null : Number(row.card_budget),
+  }
   const inherited: Details = { ...source, ...JSON.parse(String(row.world_patch ?? '{}')) }
   const visible: Details = { ...inherited, ...JSON.parse(String(row.chat_patch ?? '{}')) }
   const scope: 'chat' | 'world' | 'base' = row.chat_id !== null ? 'chat' : row.world_book !== null ? 'world' : 'base'
   const info = {
     id: String(row.id),
     ...visible,
+    cardId: row.card_id == null ? null : String(row.card_id),
+    originalBudget: row.original_budget == null ? null : Number(row.original_budget),
+    skipped: Number(row.skipped ?? 0),
+    unmapped: Number(row.unmapped),
     revision: Number(row.revision),
     updatedAt: Number(row.updatedAt),
     links: Number(row.links),
@@ -117,14 +151,14 @@ export function bookView(db: DatabaseSync, world: number, book: string, chat?: n
   return describe(row)
 }
 
-export function catalog(db: DatabaseSync, world: number, chat?: number) {
+export function catalog(db: DatabaseSync, world: number, chat?: number, mode: CatalogMode = 'catalog') {
   const args = { world, chat: chat ?? null }
   // Count inactive books' entries by index without joining overrides or parsing entry text.
   const rows = db
-    .prepare(`${layers('catalog')}, books AS (${header})${entryKeys(true)},
+    .prepare(`${layers(mode)}, books AS (${header})${entryKeys(true)},
     counts AS (SELECT book_id,count(*) AS n FROM visible GROUP BY book_id)
     SELECT b.*, CASE WHEN b.world_book IS NULL AND b.chat_id IS NULL
-      THEN (SELECT count(*) FROM book_entries WHERE book_id=b.id)
+      THEN (SELECT count(*) FROM book_entries WHERE book_id=b.id)-b.unmapped
       ELSE coalesce(c.n,0) END AS n
     FROM books b LEFT JOIN counts c ON c.book_id=b.id ORDER BY b.updatedAt DESC,b.id`)
     .all(args)

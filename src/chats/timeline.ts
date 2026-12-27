@@ -297,6 +297,39 @@ export class Timeline {
       .map((row) => ({ first: Number(row.first_id), last: Number(row.last_id) }))
   }
 
+  // A lazy view of the actual prompt branch, including a retry's earlier parent.
+  // Only read completed generated dialogue. Never open transcripts or hidden model data.
+  replies(chat: ChatCursor) {
+    const { id, revision, leaf } = chat
+    return Object.freeze({
+      revision,
+      leaf,
+      scan: (marker: string, after?: number) => {
+        if (!marker || marker.length > 128) throw new DomainError('PLUGIN_DATA_INVALID')
+        const ranges = this.ranges(chat)
+        const incremental = after !== undefined && ranges.some((r) => after >= r.first && after <= r.last)
+        const since = incremental ? after : 0
+        const rows: { id: number; text: string }[] = []
+        const select = this.db.prepare(`SELECT m.id,m.content FROM messages m
+          CROSS JOIN reply_steps s ON s.message_id=m.id
+          WHERE m.chat_id=? AND m.id BETWEEN ? AND ? AND m.role='assistant' AND m.kind='dialogue'
+          AND m.excluded=0 AND instr(lower(m.content),lower(?))>0 AND s.info IS NOT NULL
+          AND json_extract(s.info,'$.truncated')=0 ORDER BY m.id`)
+        let remaining = 4 * 1024 * 1024
+        for (const { first, last } of ranges) {
+          if (last <= since) continue
+          for (const row of select.iterate(id, Math.max(first, since + 1), last, marker)) {
+            const text = String(row.content)
+            remaining -= text.length
+            if (remaining < 0 || rows.length >= 2048) throw new DomainError('PLUGIN_HISTORY_LIMIT')
+            rows.push({ id: Number(row.id), text })
+          }
+        }
+        return { incremental, rows }
+      },
+    })
+  }
+
   // Number only public messages on this branch. Do not decode hidden text, images or alternate turns.
   pluginHistory(chat: ChatCursor, limit: number) {
     const list: { id: number; role: string; name: string | null; text: string }[] = []

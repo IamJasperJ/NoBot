@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { Operation } from '../../shared/generation.ts'
+import type { Timeline } from '../chats/timeline.ts'
 import { DomainError } from '../i18n/index.ts'
 import type { ManualLine } from '../play/schema.ts'
 import type { Block } from '../prompt/blocks.ts'
@@ -74,7 +75,10 @@ export interface Stages {
   >
   history: Filter<Speaking & { messages: readonly Line[] }, readonly number[]>
   lore: Filter<Speaking & { entries: readonly HookLore[] }, readonly string[]>
-  blocks: Filter<Speaking & { blocks: readonly HookBlock[] }, readonly z.input<typeof blockPatch>[]>
+  blocks: Filter<
+    Speaking & { blocks: readonly HookBlock[]; replies?: ReturnType<Timeline['replies']> },
+    readonly z.input<typeof blockPatch>[]
+  >
   prompt: Filter<PromptContext, PromptContribution>
   asyncPrompt: (event: Readonly<PromptContext>, signal: AbortSignal) => Promise<Result<PromptContribution>>
   toolDefinition: ReturnType<typeof defineTool>

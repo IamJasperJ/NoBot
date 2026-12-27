@@ -1,4 +1,5 @@
 import { contentText, type Message } from '@earendil-works/pi-ai'
+import type { Timeline } from '../chats/timeline.ts'
 import type { PromptContext, SpeakerContext } from '../hooks/bus.ts'
 import type { HookFlow } from '../hooks/flow.ts'
 import { blockPatch, bounded, contribution, invalid, type Line, priority, sync } from '../hooks/stages.ts'
@@ -8,6 +9,7 @@ import type { Block } from './blocks.ts'
 import { isDialogue } from './history.ts'
 
 export interface Customization {
+  replies?: ReturnType<Timeline['replies']>
   flow: HookFlow
   context: SpeakerContext
   preview: boolean
@@ -65,7 +67,9 @@ function patchBlocks(hooks: Customization, blocks: Block[], excluded: { id: stri
         Object.freeze({ id, index, role, text, placement, order, required, locked: !!locked }),
       ),
     )
-    const changes = sync('blocks', () => callback(Object.freeze({ ...context, preview, blocks: visible })))
+    const changes = sync('blocks', () =>
+      callback(Object.freeze({ ...context, preview, blocks: visible, replies: hooks.replies })),
+    )
     if (changes === undefined) continue
     if (!Array.isArray(changes) || changes.length > blocks.length) invalid()
     const seen = new Set<number>()

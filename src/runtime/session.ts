@@ -448,7 +448,12 @@ export class ChatSession {
         generation.unsupported.push('n')
         delete generation.completion.n
       }
-      const hooks = { flow, context, preview }
+      const hooks = {
+        flow,
+        context,
+        preview,
+        replies: chat && flow.has('blocks') ? store.timeline.replies(chat) : undefined,
+      }
       const visible = flow.has('history') ? selectHistory(hooks, previous) : previous
       let text: string | undefined
       let originalQuestion: string | undefined

@@ -49,6 +49,7 @@ export function actionIdentity(store: ChatStore, chat: ChatCursor, actor?: strin
   const cast = actionCast(store, chat, actor)
   const names = { char: cast.character?.data.name ?? '', user: cast.user?.data.name ?? 'User' }
   return {
+    replies: store.timeline.replies(chat),
     expand: (s: string) =>
       s.replace(/\{\{(char|user)\}\}/gi, (_, name: string) =>
         name.toLowerCase() === 'char' ? names.char : names.user,

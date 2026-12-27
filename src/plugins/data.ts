@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import type { DataPermission } from '../../shared/plugins.ts'
 import { documentPatch } from '../../shared/variables.ts'
@@ -49,6 +50,18 @@ function invalid(): never {
   throw new DomainError('PLUGIN_DATA_INVALID')
 }
 
+// Only the initial read from a host-approved, preset-bound panel needs the executable text.
+function scriptSource(store: ChatStore, id: string, rules: (Record<string, unknown> | null)[] = []) {
+  const scripts = store.prompts.scripts(id)
+  if (!scripts.length) invalid()
+  const source = scripts.length === 1 ? scripts[0]!.content : JSON.stringify(scripts.map((script) => script.content))
+  return {
+    scripts,
+    scriptKey: createHash('sha256').update(source).digest('hex'),
+    rules: rules.flatMap((r) => (typeof r?.id === 'string' ? [{ id: r.id, disabled: r.disabled === true }] : [])),
+  }
+}
+
 // Requests are bound to a server-selected chat. Plugins never supply URLs, world IDs, speakers or credentials.
 export function pluginData(
   store: ChatStore,
@@ -57,6 +70,7 @@ export function pluginData(
   signal: AbortSignal,
   op: DataPermission,
   args: unknown,
+  scriptPreset?: string,
 ) {
   const { worldId, id } = chat
   const activePreset = () => store.options(chat).promptPreset ?? store.prompts.worldPreset(worldId)
@@ -107,7 +121,9 @@ export function pluginData(
       return storage().update(worldId, token, patch).token
     }
     case 'preset.read': {
+      const { scripts: include } = z.strictObject({ scripts: z.boolean().optional() }).parse(args)
       const { id, revision, builtin, preset } = store.prompts.get(activePreset())
+      if (include && scriptPreset !== id) throw new DomainError('PLUGIN_ACCESS_DENIED')
       const { name, prompts, order, generation, completion, squashSystemMessages } = preset
       return {
         id,
@@ -119,6 +135,7 @@ export function pluginData(
         generation,
         stream: completion?.stream,
         squashSystemMessages,
+        ...(include && scriptSource(store, id, preset.regex?.scripts)),
       }
     }
     case 'preset.write': {

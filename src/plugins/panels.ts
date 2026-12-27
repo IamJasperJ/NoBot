@@ -12,6 +12,7 @@ type Grant = {
   world: number
   chat: number
   signal: AbortSignal
+  preset?: string
   permissions: ReadonlySet<DataPermission>
   expires: number
 }
@@ -42,9 +43,15 @@ export class PanelSessions {
   private selected(chat: ChatCursor) {
     if (this.store.worlds.selectedId() !== chat.worldId || this.store.selectedChatId(chat.worldId) !== chat.id) denied()
   }
-  open(chat: ChatCursor, id: string, version: number, permissions: DataPermission[]) {
+  private activePreset(chat: ChatCursor) {
+    return this.store.prompts.scriptBinding(chat)?.id
+  }
+  open(chat: ChatCursor, id: string, version: number, permissions: DataPermission[], preset?: string) {
     this.selected(chat)
-    const { panel, signal } = this.host.surface(id, version)
+    const { panel, signal, direct } = this.host.surface(id, version)
+    if (direct && panel.start === 'preset') {
+      if (!preset || preset !== this.activePreset(chat)) denied()
+    } else if (preset !== undefined) denied()
     const now = Date.now()
     for (const [key, g] of this.grants) if (g.signal.aborted || g.expires <= now) this.grants.delete(key)
     if (!permissions.length || permissions.some((op) => !panel.permissions?.includes(op)) || this.grants.size >= 128)
@@ -56,6 +63,7 @@ export class PanelSessions {
       world: chat.worldId,
       chat: chat.id,
       signal,
+      preset,
       permissions: new Set(permissions),
       expires: now + ttl,
     })
@@ -80,7 +88,7 @@ export class PanelSessions {
       denied()
     this.selected(chat)
     const { panel, signal } = this.host.surface(g.id, g.version)
-    if (signal !== g.signal) denied()
+    if (signal !== g.signal || (g.preset && g.preset !== this.activePreset(chat))) denied()
     g.expires = Date.now() + ttl
     return { panel, grant: g }
   }
@@ -88,7 +96,7 @@ export class PanelSessions {
     const { grant } = this.authorize(chat, call.token, call.op, id)
     if (call.revision !== chat.revision) throw new Conflict('CHAT_REVISION_CONFLICT')
     if (call.op.endsWith('.write')) this.assertIdle(chat)
-    const result = pluginData(this.store, chat, id, grant.signal, call.op, call.args)
+    const result = pluginData(this.store, chat, id, grant.signal, call.op, call.args, grant.preset)
     return { result, revision: this.store.cursor(chat.id, chat.worldId).revision }
   }
   checkDialogue(chat: ChatCursor, token: string, id?: string) {

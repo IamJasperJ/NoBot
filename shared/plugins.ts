@@ -136,6 +136,7 @@ const menuAction = z.strictObject({
       sources: z.array(inputSource).max(inputSource.options.length).optional(),
       prefixes: z.partialRecord(inputSource, text).optional(),
       rewrite: z.string().trim().min(1).max(4000).optional(),
+      rewriteField: key.optional(),
       avatars: z.boolean().optional(),
       overrides: z.array(key).max(30).optional(),
     })
@@ -168,9 +169,11 @@ export const pluginManifest = z
       new Set(actions.map((a) => a.id)).size === actions.length &&
       actions.every(
         (a) =>
-          a.input?.overrides?.every((k) =>
+          (a.input?.overrides?.every((k) =>
             settings.some((f) => f.key === k && (f.type === 'text' || f.type === 'number' || f.type === 'select')),
-          ) ?? true,
+          ) ??
+            true) &&
+          (!a.input?.rewriteField || settings.some((f) => f.key === a.input?.rewriteField && f.type === 'text')),
       ) &&
       new Set(settings.map((f) => f.key)).size === settings.length &&
       settings.every(
@@ -250,8 +253,10 @@ export const pluginPanel = z
       .max(2)
       .optional(),
     permissions: panelAccess.optional(),
+    start: z.literal('preset').optional(),
     events: z.array(z.enum(frontendEvents)).max(frontendEvents.length).optional(),
   })
+  .refine((p) => !p.start || p.permissions?.includes('preset.read'))
   .refine((p) => !!p.html.trim() && (!p.filters?.length || p.permissions?.includes('messages.read')))
 export type PluginPanel = z.infer<typeof pluginPanel>
 export type PluginView = PluginManifest &

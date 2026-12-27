@@ -33,6 +33,7 @@ export function chatView({ store, jobs }: Services, chat: ChatCursor) {
     objects: store.atlas.points(chat).map(({ detail: _, ...item }) => item),
     cursor: chat,
     options: store.options(chat),
+    scriptPreset: store.prompts.scriptBinding(chat),
     group: store.groups.current(chat),
     members: store.participants.summary(chat),
     messages: store.timeline.page(chat),

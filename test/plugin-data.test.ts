@@ -184,3 +184,47 @@ test('Changing 64 variables produces a single branch revision and a single chang
   assert.equal(current().revision, chat.revision + 1)
   assert.equal(store.variables.read(current()).entries.find((e) => e.name === 'v1')?.value, '1')
 })
+
+test('Preset script source is restricted to a trusted panel while its original preset is bound', async (t) => {
+  const service = createApp(new ChatStore(new DatabaseSync(':memory:')))
+  t.after(() => service.close())
+  const { store, plugins, panels } = service
+  const saved = store.prompts.create(store.prompts.get('tavern').preset, {
+    scripts: [{ name: 'test', content: 'window.visible = 1' }],
+  })
+  const chat = store.start(1, { actors: [], muted: [] }, { promptPreset: saved.id })
+  const permissions: DataPermission[] = ['preset.read', 'variables.read']
+  for (const direct of [false, true]) {
+    const id = direct ? 'trusted' : 'untrusted'
+    store.pluginSettings.write(id, 0, { enabled: true, values: { retired: 'unused' } })
+    await plugins.register(
+      { id, apiVersion: 1, name: id, version: '2' },
+      async () => ({
+        activate({ panel }) {
+          panel({ title: 'Script', html: '<main></main>', permissions, start: 'preset' })
+        },
+      }),
+      direct,
+    )
+    const manifest = plugins.list().find((p) => p.id === id)!
+    assert.equal(manifest.active, true)
+    assert.deepEqual(manifest.values, {})
+    assert.equal(manifest.panel?.start, direct ? 'preset' : undefined)
+    assert.throws(() => panels.open(chat, id, 1, permissions, direct ? undefined : saved.id), {
+      code: 'PLUGIN_ACCESS_DENIED',
+    })
+    const { token } = panels.open(chat, id, 1, permissions, direct ? saved.id : undefined)
+    const read = (args: unknown) =>
+      panels.execute(chat, id, { token, op: 'preset.read', args, revision: chat.revision }).result
+    assert.doesNotMatch(JSON.stringify(read({})), /window.visible/)
+    if (!direct) {
+      assert.throws(() => read({ scripts: true }), { code: 'PLUGIN_ACCESS_DENIED' })
+      continue
+    }
+    assert.match(JSON.stringify(read({ scripts: true })), /window.visible/)
+    const next = store.configure(chat, { promptPreset: null })
+    assert.throws(() => panels.execute(next, id, { token, op: 'variables.read', args: {}, revision: next.revision }), {
+      code: 'PLUGIN_ACCESS_DENIED',
+    })
+  }
+})

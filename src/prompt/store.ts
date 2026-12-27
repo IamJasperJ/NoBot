@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import type { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync, StatementSync } from 'node:sqlite'
 import type { ChatCursor } from '../chats/store.ts'
 import { playerTurns } from '../chats/timeline.ts'
 import type { HookBus } from '../hooks/bus.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { transaction } from '../storage/database.ts'
 import { builtins, defaultPreset, type Preset, presetSchema } from './preset.ts'
+import { type PresetRef, presetImpact, type Replacement, removePreset, verifyPreset } from './removal.ts'
+import type { PresetScript } from './scripts.ts'
 
 // A key identifies a normal activation. Cooldowns and continuations need a distinct timing origin
 // when they share a message with an earlier activation.
@@ -18,15 +20,26 @@ export interface PresetRecord {
   id: string
   revision: number
   builtin: boolean
+  scripts: number
   preset: Preset
 }
+
+type Attachments = { scripts: PresetScript[] } | { copyFrom: PresetRef }
+
+// The index covers this count. Large script bodies are only read when a panel starts.
+const scriptCount = '(SELECT count(*) FROM preset_scripts WHERE preset_id=p.id) AS scripts'
+
 export class PromptStore {
   private db: DatabaseSync
   private readonly hooks?: HookBus
+  private readonly binding: StatementSync
 
   constructor(db: DatabaseSync, hooks?: HookBus) {
     this.db = db
     this.hooks = hooks
+    this.binding = db.prepare(`SELECT p.id,p.revision,${scriptCount}
+      FROM chats c JOIN worlds w ON w.id=c.world_id JOIN prompt_presets p ON p.id=coalesce(c.prompt_preset,w.prompt_preset)
+      WHERE c.id=? AND c.world_id=?`)
   }
 
   // SQLite data_version tracks other connections and total_changes tracks this one.
@@ -39,33 +52,69 @@ export class PromptStore {
 
   get(id: string): PresetRecord {
     const builtin = builtins.get(id)
-    if (builtin) return { id, revision: 0, builtin: true, preset: structuredClone(builtin) }
-    const row = this.db.prepare('SELECT * FROM prompt_presets WHERE id=?').get(id)
+    if (builtin) return { id, revision: 0, builtin: true, scripts: 0, preset: structuredClone(builtin) }
+    const row = this.db.prepare(`SELECT definition, revision, ${scriptCount} FROM prompt_presets p WHERE id=?`).get(id)
     if (!row) throw new DomainError('PROMPT_PRESET_NOT_FOUND')
     return {
       id,
       revision: Number(row.revision),
       builtin: false,
+      scripts: Number(row.scripts),
       preset: presetSchema.parse(JSON.parse(String(row.definition))),
     }
   }
 
   list() {
     return [
-      ...Array.from(builtins, ([id, p]) => ({ id, name: p.name, revision: 0, builtin: true })),
+      ...Array.from(builtins, ([id, p]) => ({ id, name: p.name, revision: 0, builtin: true, scripts: 0 })),
       ...this.db
-        .prepare("SELECT id,revision,json_extract(definition,'$.name') AS name FROM prompt_presets ORDER BY rowid")
+        .prepare(
+          `SELECT id, revision, json_extract(definition,'$.name') AS name, ${scriptCount} FROM prompt_presets p ORDER BY rowid`,
+        )
         .all()
-        .map((row) => ({ id: String(row.id), name: String(row.name), revision: Number(row.revision), builtin: false })),
+        .map((row) => ({
+          id: String(row.id),
+          name: String(row.name),
+          revision: Number(row.revision),
+          builtin: false,
+          scripts: Number(row.scripts),
+        })),
     ]
   }
 
-  create(input: Preset) {
+  scriptBinding(chat: ChatCursor) {
+    const row = this.binding.get(chat.id, chat.worldId)
+    if (!row?.scripts) return
+    return { id: String(row.id), revision: Number(row.revision), scripts: Number(row.scripts) }
+  }
+
+  scripts(id: string): PresetScript[] {
+    return this.db
+      .prepare('SELECT name,content FROM preset_scripts WHERE preset_id=? ORDER BY position')
+      .all(id)
+      .map((row) => ({ name: String(row.name), content: String(row.content) }))
+  }
+
+  create(input: Preset, attachments?: Attachments) {
     const id = randomUUID()
-    this.db.prepare('INSERT INTO prompt_presets VALUES (?,1,?)').run(id, JSON.stringify(presetSchema.parse(input)))
-    const preset = this.get(id)
-    this.hooks?.emit('preset.changed', { worldId: null, presetId: id, change: 'created' })
-    return preset
+    const definition = JSON.stringify(presetSchema.parse(input))
+    return transaction(this.db, () => {
+      this.db.prepare('INSERT INTO prompt_presets VALUES (?,1,?)').run(id, definition)
+      if (attachments && 'copyFrom' in attachments) {
+        const source = attachments.copyFrom
+        verifyPreset(this.db, source)
+        this.db
+          .prepare(`INSERT INTO preset_scripts SELECT ?, position, name, content
+          FROM preset_scripts WHERE preset_id=?`)
+          .run(id, source.id)
+      } else if (attachments?.scripts.length) {
+        const add = this.db.prepare('INSERT INTO preset_scripts VALUES (?,?,?,?)')
+        for (const [position, item] of attachments.scripts.entries()) add.run(id, position, item.name, item.content)
+      }
+      const preset = this.get(id)
+      this.hooks?.emit('preset.changed', { worldId: null, presetId: id, change: 'created' })
+      return preset
+    })
   }
 
   update(id: string, revision: number, input: Preset) {
@@ -78,20 +127,12 @@ export class PromptStore {
     return preset
   }
 
-  remove(id: string, revision: number) {
-    transaction(this.db, () => {
-      if (
-        this.db
-          .prepare(
-            'SELECT 1 FROM worlds WHERE prompt_preset=? UNION ALL SELECT 1 FROM chats WHERE prompt_preset=? LIMIT 1',
-          )
-          .get(id, id)
-      )
-        throw new Conflict('PROMPT_PRESET_IN_USE')
-      if (!this.db.prepare('DELETE FROM prompt_presets WHERE id=? AND revision=?').run(id, revision).changes)
-        throw new Conflict('PROMPT_PRESET_CONFLICT')
-      this.hooks?.emit('preset.changed', { worldId: null, presetId: id, change: 'deleted' })
-    })
+  removal(id: string) {
+    return presetImpact(this.db, id).preview
+  }
+
+  remove(id: string, revision: number, choice?: Replacement, assertIdle?: (chat: ChatCursor) => void) {
+    removePreset(this.db, this.hooks, { id, revision }, choice, assertIdle)
   }
 
   worldPreset(worldId: number) {

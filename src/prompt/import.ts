@@ -5,6 +5,7 @@ import { importLoreSettings } from '../lore/settings.ts'
 import { presetExtensions } from '../regex/preset.ts'
 import { completionSchema, importGeneration } from './generation.ts'
 import { builtins, definitionSchema, type Preset, type PromptTrigger, presetSchema, promptRole } from './preset.ts'
+import { presetScripts } from './scripts.ts'
 
 const stPrompt = z.object({
   identifier: z.string(),
@@ -115,8 +116,13 @@ function completionFields(raw: Record<string, unknown>, unsupported: Set<string>
   })
 }
 
-// Import only known generation settings. Endpoints, credentials, tools and scripts stay local.
-export function importPreset(
+// Keep script attachments out of the SDK's prompt definition and the serialized import report.
+export function importPreset(...args: Parameters<typeof preparePresetImport>) {
+  const { preset, report } = preparePresetImport(...args)
+  return { preset, ...report }
+}
+
+export function preparePresetImport(
   source: unknown,
   name?: string,
   orderId?: string,
@@ -126,6 +132,7 @@ export function importPreset(
   const { file, bundle } = extractSource(source)
   const data = stPreset.parse(file)
   const extensions = presetExtensions(merge ? undefined : file.extensions)
+  const { scripts, skipped: scriptsBlocked } = presetScripts(merge ? undefined : file.extensions)
   // Legacy presets store three prompts at the top level. Mixed presets use the same import path.
   const flat = { main: data.main_prompt, nsfw: data.nsfw_prompt, jailbreak: data.jailbreak_prompt }
   if (
@@ -155,6 +162,10 @@ export function importPreset(
       if (file.extensions && typeof file.extensions === 'object') {
         for (const name of Object.keys(file.extensions)) {
           if (name === 'regex_scripts') continue
+          if (name === 'tavern_helper' && scripts.length) {
+            applied.push('extensions.tavern_helper.scripts')
+            continue
+          }
           if (name === 'SPreset') {
             const other = Reflect.get(file.extensions, name)
             if (other && typeof other === 'object' && Object.keys(other).some((k) => k !== 'RegexBinding'))
@@ -249,7 +260,7 @@ export function importPreset(
   )
   const report = {
     regex: extensions.summary,
-    scriptsBlocked: extensions.scriptsBlocked,
+    scriptsBlocked,
     variableMacros,
     applied: applied.filter((k) => !unsupported.has(k)),
     blocked,
@@ -259,7 +270,7 @@ export function importPreset(
   }
   if (merge) {
     const preset = presetSchema.parse({ ...base, order, prompts: [...definitions.values()] })
-    return { preset, ...report }
+    return { preset, report, scripts }
   }
   const generation = includeGeneration ? importGeneration(file) : undefined
   const preset = presetSchema.parse({
@@ -283,5 +294,5 @@ export function importPreset(
     prompts: [...definitions.values()],
     order,
   })
-  return { preset, ...report }
+  return { preset, report, scripts }
 }

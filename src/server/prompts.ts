@@ -2,11 +2,19 @@ import type { Hono } from 'hono'
 import { z } from 'zod'
 import { browserContext } from '../../shared/generation.ts'
 import { DomainError } from '../i18n/index.ts'
-import { importPreset } from '../prompt/import.ts'
+import { preparePresetImport } from '../prompt/import.ts'
 import { presetSchema } from '../prompt/preset.ts'
 import { defaultModel } from '../providers/models.ts'
 import { ChatSession } from '../runtime/session.ts'
 import { cursor, id, input, operation, rev, type Services, uuid, worldId } from './input.ts'
+
+const presetRef = z.strictObject({ id: z.string().min(1).max(64), revision: rev })
+const createPreset = presetSchema.safeExtend({ copyFrom: presetRef.optional() })
+const deletion = z.strictObject({ revision: id })
+const removePreset = z.union([
+  deletion.extend({ token: z.string().length(64), replacement: presetRef.nullable() }),
+  deletion,
+])
 
 export function promptRoutes(app: Hono, services: Services) {
   const { store, jobs } = services
@@ -14,7 +22,10 @@ export function promptRoutes(app: Hono, services: Services) {
   const path = '/api/prompt-presets'
   app.get(path, (c) => c.json(presets.list()))
   app.get(`${path}/:id`, (c) => c.json(presets.get(c.req.param('id'))))
-  app.post(path, async (c) => c.json(presets.create(await input(c, presetSchema)), 201))
+  app.post(path, async (c) => {
+    const { copyFrom, ...preset } = await input(c, createPreset)
+    return c.json(presets.create(preset, copyFrom && { copyFrom }), 201)
+  })
   app.post(`${path}/import`, async (c) => {
     const body = await input(
       c,
@@ -27,7 +38,7 @@ export function promptRoutes(app: Hono, services: Services) {
       }),
     )
     try {
-      const { preset, ...report } = importPreset(
+      const { preset, report, scripts } = preparePresetImport(
         body.source,
         body.name,
         body.orderId,
@@ -35,7 +46,7 @@ export function promptRoutes(app: Hono, services: Services) {
         body.merge,
       )
       if (body.merge) return c.json({ preset, ...report })
-      return c.json({ ...presets.create(preset), ...report }, 201)
+      return c.json({ ...presets.create(preset, { scripts }), ...report }, 201)
     } catch (error) {
       if (!(error instanceof z.ZodError)) throw error
       const field = error.issues[0]?.path.join('.') || 'prompt_order'
@@ -46,9 +57,10 @@ export function promptRoutes(app: Hono, services: Services) {
     const { revision, preset } = await input(c, z.strictObject({ revision: id, preset: presetSchema }))
     return c.json(presets.update(uuid(c), revision, preset))
   })
+  app.get(`${path}/:id/removal`, (c) => c.json(presets.removal(uuid(c))))
   app.delete(`${path}/:id`, async (c) => {
-    const { revision } = await input(c, z.strictObject({ revision: id }))
-    presets.remove(uuid(c), revision)
+    const body = await input(c, removePreset)
+    presets.remove(uuid(c), body.revision, 'token' in body ? body : undefined, (chat) => jobs.assertIdle(chat))
     return c.json({ ok: true })
   })
   app.put('/api/worlds/:world/prompt-preset', async (c) => {

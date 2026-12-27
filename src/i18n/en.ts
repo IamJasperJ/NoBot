@@ -370,6 +370,11 @@ export const errors = {
     'The plugin settings changed elsewhere. Refresh and try again.',
   ],
   PROMPT_PRESET_CONFLICT: ['提示词预设已更新或不存在。', 'The prompt preset was changed or no longer exists.'],
+  PRESET_BINDINGS_CHANGED: [
+    '使用此预设的会话或世界已变动，请重新确认。',
+    'The chats or worlds using this preset have changed. Review the deletion again.',
+  ],
+  INVALID_PRESET_REPLACEMENT: ['请选择另一个预设。', 'Select a different replacement preset.'],
   PROMPT_PRESET_IN_USE: ['该提示词预设仍在使用。', 'The prompt preset is still in use.'],
   PROMPT_PRESET_NOT_FOUND: ['找不到提示词预设。', 'Prompt preset not found.'],
   PROVIDER_CONNECTION_FAILED: [

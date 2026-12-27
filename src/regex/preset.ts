@@ -33,9 +33,7 @@ export function presetExtensions(value: unknown) {
   const primary = ext.regex_scripts
   const source = primary === undefined ? 'SPreset' : 'regex_scripts'
   const raw = source === 'SPreset' ? secondary : primary
-  const assistant = record(ext.tavern_helper).scripts
-  const scriptsBlocked = Array.isArray(assistant) ? assistant.length : 0
-  if (!Array.isArray(raw) || !raw.length) return { scriptsBlocked, invalid: raw !== undefined && !Array.isArray(raw) }
+  if (!Array.isArray(raw) || !raw.length) return { invalid: raw !== undefined && !Array.isArray(raw) }
   const mirror = new Map<string, boolean>()
   if (source === 'regex_scripts' && Array.isArray(secondary))
     for (const item of secondary.slice(0, presetRuleLimit)) {
@@ -53,7 +51,6 @@ export function presetExtensions(value: unknown) {
   const views = parseImportedRules(scripts, { char: 'NoBot', user: 'User' }, 'preset').rules.map((r) => r.view)
   return {
     regex,
-    scriptsBlocked,
     summary: {
       source,
       count: scripts.length,

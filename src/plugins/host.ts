@@ -54,18 +54,17 @@ export class PluginHost {
     const { id, settings } = manifest
     if (this.entries.has(id)) throw new Conflict('PLUGIN_DUPLICATE')
     const state = this.store.pluginSettings.read(id)
-    const values = resolveValues(settings, state.values)
-    // A changed manifest may hide a previously public setting. Never echo obsolete or newly secret keys.
-    const visible =
-      values ??
-      Object.fromEntries(
-        settings.flatMap((field) =>
-          field.type !== 'secret' && Object.hasOwn(state.values, field.key)
-            ? [[field.key, state.values[field.key]!]]
-            : [],
-        ),
-      )
-    const entry: Entry = { direct, manifest, load, state: { ...state, values: visible } }
+    // Retired fields no longer affect activation. A public value becoming a secret still needs review.
+    const saved = Object.fromEntries(
+      settings.flatMap((field) =>
+        field.type !== 'secret' && Object.hasOwn(state.values, field.key)
+          ? [[field.key, state.values[field.key]!]]
+          : [],
+      ),
+    )
+    const needsReview = settings.some((field) => field.type === 'secret' && Object.hasOwn(state.values, field.key))
+    const values = needsReview ? undefined : resolveValues(settings, saved)
+    const entry: Entry = { direct, manifest, load, state: { ...state, values: values ?? saved } }
     this.entries.set(id, entry)
     if (!values) entry.error = new DomainError('PLUGIN_CONFIG')
     else if (state.enabled) {
@@ -93,7 +92,7 @@ export class PluginHost {
         panel: {
           title: panel.title,
           fields: panel.fields,
-          ...(entry.direct && { direct: true }),
+          ...(entry.direct && { direct: true, start: panel.start }),
           ...(panel.filters && { filters: panel.filters }),
           ...(panel.events && { events: panel.events }),
           ...(panel.permissions && { permissions: panel.permissions }),
@@ -106,7 +105,7 @@ export class PluginHost {
     const entry = this.entries.get(id)
     if (!entry?.instance?.panel) throw new DomainError('PLUGIN_ACTION_INVALID')
     if (entry.state.revision !== revision) throw new Conflict('PLUGIN_SETTINGS_CONFLICT')
-    return { panel: entry.instance.panel, signal: entry.instance.interaction.signal }
+    return { panel: entry.instance.panel, signal: entry.instance.interaction.signal, direct: entry.direct }
   }
   panel(id: string, revision: number) {
     return this.surface(id, revision).panel.html
@@ -148,7 +147,8 @@ export class PluginHost {
       return sourceText(this.store, chat, request.source, actor)
     if ('rewrite' in request && input.rewrite) {
       const caller = AbortSignal.any([parent, entry.instance.interaction.signal, this.closing.signal])
-      const instruction = input.rewrite
+      const custom = input.rewriteField ? entry.state.values[input.rewriteField] : undefined
+      const instruction = typeof custom === 'string' && custom.trim() ? custom.trim() : input.rewrite
       try {
         return await pluginTask(caller, 120000, (signal) =>
           rewriteInput(this.store, chat, request.rewrite, instruction, signal),

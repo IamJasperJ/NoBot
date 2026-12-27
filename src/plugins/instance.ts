@@ -19,7 +19,9 @@ type ResourceHandler = (request: ResourceRequest, signal: AbortSignal) => Promis
 export interface PluginContext {
   readonly variables: ReturnType<VariableDocuments['plugin']>
   readonly panel: (
-    options: Pick<PluginPanel, 'title' | 'html' | 'events' | 'permissions' | 'filters'> & { fields?: string[] },
+    options: Pick<PluginPanel, 'title' | 'html' | 'events' | 'permissions' | 'filters' | 'start'> & {
+      fields?: string[]
+    },
   ) => void
   readonly resource: (handler: ResourceHandler) => void
   readonly secret: (key: string) => string | undefined

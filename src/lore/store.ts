@@ -260,9 +260,15 @@ export class LoreStore {
     return entries
   }
 
+  private readonly bookRevisions = new Map<number, number>()
+  bookRevision(worldId: number) {
+    return this.bookRevisions.get(worldId) ?? 0
+  }
+
   // Limit character references to the current world. In the default tavern, entries belong to a single chat.
   bookChanged(worldId: number, bookId: string, chatId: number | null = null) {
     lastRead.delete(this.db)
+    this.bookRevisions.set(worldId, this.bookRevision(worldId) + 1)
     this.hooks?.emit('lorebook.changed', { worldId, chatId, bookId })
   }
 

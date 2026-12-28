@@ -26,6 +26,8 @@ type Subscriber = (event: Update) => void
 
 // Generation runs on the server. Reconnecting clients resume from a snapshot without replaying tokens.
 export class Generation {
+  private readonly origin: ChatCursor
+  private committed?: ChatCursor
   readonly reports: PromptReport[] = []
   readonly state: Progress
   readonly finished: Promise<void>
@@ -34,8 +36,17 @@ export class Generation {
   private readonly startedAt = performance.now()
   private subscribers = new Set<Subscriber>()
 
-  constructor(store: ChatStore, chat: ChatCursor, operation: Operation, t: Translator, browser?: GenerationContext) {
+  constructor(
+    store: ChatStore,
+    chat: ChatCursor,
+    operation: Operation,
+    t: Translator,
+    browser?: GenerationContext,
+    expectedModel?: string,
+  ) {
     const model = store.options(chat).model || store.preferences.read().model || defaultModel
+    if (expectedModel !== undefined && expectedModel !== model) throw new Conflict('RETRY_MODEL_CHANGED')
+    this.origin = { ...chat }
     this.state = {
       id: randomUUID(),
       worldId: chat.worldId,
@@ -49,6 +60,28 @@ export class Generation {
     // Register the job before any hook can start or cancel another run for the same chat.
     const flow = store.hooks.snapshot()
     this.finished = Promise.resolve().then(() => this.run(store, chat, operation, t, flow, browser))
+  }
+
+  // Only a completed job can authorize a short read. A different branch, an intervening
+  // edit, or a job with several commits requires a fresh visible page.
+  changes(cursor: ChatCursor) {
+    const { operation, drafts, saved, phase } = this.state
+    const after = this.committed
+    if (!saved || phase !== 'completed' || !after || !drafts.length || operation.type === 'auto') return
+    if (
+      after.id !== cursor.id ||
+      after.worldId !== cursor.worldId ||
+      after.leaf !== cursor.leaf ||
+      after.revision !== cursor.revision
+    )
+      return
+    if (operation.type === 'retry' && operation.id !== this.origin.leaf) return
+    return {
+      replace: operation.type === 'continue' || operation.type === 'retry',
+      count: drafts.length + Number(operation.type === 'ask'),
+      revision: this.origin.revision,
+      leaf: this.origin.leaf,
+    }
   }
 
   stop() {
@@ -133,8 +166,11 @@ export class Generation {
         }
       } else await session.generate(state.model, op, state.id, flow)
       state.saved = !isDraft(op)
+      if (state.saved) this.committed = session.currentChat
       state.phase = 'completed'
     } catch (error) {
+      // Reconnects may only replay drafts for auto-replies already committed before the failure.
+      state.drafts.splice(state.completedReplies ?? 0)
       state.phase = this.cancel.signal.aborted ? 'cancelled' : 'failed'
       if (state.phase === 'failed') {
         const metrics = {
@@ -144,7 +180,7 @@ export class Generation {
         }
         const code = logFailure({ event: 'generation.failed', runId: state.id, operation: op.type, ...metrics }, error)
         state.diagnostic = { ...metrics, code }
-        state.error = failureMessage(error, state.diagnostic, t, store.catalog.redactKeys)
+        state.error = failureMessage(error, state.diagnostic, t, store.catalog.redactKeys, this.reports.at(-1))
       }
     } finally {
       unwatch?.()
@@ -176,9 +212,9 @@ export class Generations {
     if (this.store.files.removing(chat)) throw new Conflict('HISTORY_WRITE_BUSY')
   }
 
-  start(chat: ChatCursor, operation: Operation, browser?: GenerationContext) {
+  start(chat: ChatCursor, operation: Operation, browser?: GenerationContext, expectedModel?: string) {
     this.assertIdle(chat)
-    const run = new Generation(this.store, chat, operation, this.t, browser)
+    const run = new Generation(this.store, chat, operation, this.t, browser, expectedModel)
     this.jobs.set(run.state.id, run)
     this.active.set(chat.id, run)
     void run.finished.then(() => {

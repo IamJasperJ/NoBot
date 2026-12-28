@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import { hasContent, playerContent } from './images.ts'
 
+export const chatPageSize = 60
+
 const id = z.number().int().positive()
 const key = z.string().uuid()
 

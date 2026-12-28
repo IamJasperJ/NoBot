@@ -228,3 +228,56 @@ test('Preset script source is restricted to a trusted panel while its original p
     })
   }
 })
+
+test('Panel history references stay within a grant and compare the entire public row including edits', async (t) => {
+  const { call, store, chat, grant, current, data } = await setup(t)
+  const token = await grant()
+  const read = async (key: string, history: string | null, limit = 128) => {
+    const response = await call('/data', {
+      token: key,
+      op: 'messages.read',
+      revision: current().revision,
+      args: { limit },
+      history,
+    })
+    assert.equal(response.status, 200)
+    return (await response.json()) as {
+      history: string
+      result: { messages: ({ text: string; id: number } | number)[] }
+    }
+  }
+  const first = await read(token, null)
+  assert.partialDeepStrictEqual(first.result.messages, [{ text: 'Start' }])
+  const second = store.play.append(chat, { kind: 'comment', text: 'private' }).cursor
+  store.play.append(second, { kind: 'player', text: 'new' })
+  const more = await read(token, first.history)
+  assert.partialDeepStrictEqual(more.result.messages, [0, { text: 'new' }])
+  assert.doesNotMatch(JSON.stringify(more), /private/)
+  const reduced = await read(token, more.history, 1)
+  assert.deepEqual(reduced.result.messages, [1])
+  store.edit(current(), current().leaf!, 'revised', false)
+  const changed = await read(token, reduced.history)
+  assert.partialDeepStrictEqual(changed.result.messages, [{ text: 'Start' }, { text: 'revised' }])
+  const other = await grant()
+  assert.deepEqual((await read(other, changed.history)).result, changed.result)
+  assert.deepEqual((await read(token, first.history)).result, changed.result)
+  assert.deepEqual(((await (await data(token, 'messages.read')).json()) as { result: unknown }).result, changed.result)
+  assert.equal(
+    (await call('/data', { op: 'messages.read', token, revision: chat.revision, args: {}, history: changed.history }))
+      .status,
+    409,
+  )
+  await call('/grants', { token }, 'DELETE')
+  assert.equal(
+    (
+      await call('/data', {
+        op: 'messages.read',
+        token,
+        revision: current().revision,
+        args: {},
+        history: changed.history,
+      })
+    ).status,
+    400,
+  )
+})

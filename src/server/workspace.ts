@@ -11,9 +11,10 @@ import { LoginManager } from '../runtime/login.ts'
 import { atlasRoutes } from './atlas.ts'
 import { bookRoutes } from './books.ts'
 import { characterRoutes } from './characters.ts'
-import { chatRoutes, chatView } from './chats.ts'
+import { chatRoutes, resumeView } from './chats.ts'
 import { groupRoutes } from './groups.ts'
 import { limitBody, reportErrors } from './http.ts'
+import { imageRoutes } from './image-tasks.ts'
 import { loreRoutes } from './lore.ts'
 import { macroRoutes } from './macros.ts'
 import { playRoutes } from './play.ts'
@@ -49,14 +50,11 @@ export function createWorkspace(store: ChatStore, downloader = createDownloader(
   reportErrors(app, t, store.catalog.redactKeys)
   app.get('/api/bootstrap', (c) => c.json(bootstrap(store)))
   // Resume with the current page and participant summaries. Defer images and other chats until requested.
-  app.get('/api/resume', (c) => {
-    const worldId = store.worlds.selectedId()
-    const id = store.selectedChatId(worldId)
-    return c.json({ worldId, chat: id === null ? null : chatView(services, store.cursor(id, worldId)) })
-  })
+  app.get('/api/resume', (c) => c.json(resumeView(services, c.req.header('x-nobot-run'))))
   settingsRoutes(app, services)
   themeRoutes(app, services)
   pluginRoutes(app, plugins, services)
+  const stopImages = imageRoutes(app, plugins, services)
   regexRoutes(app, services)
   variableRoutes(app, services)
   promptRoutes(app, services)
@@ -75,6 +73,7 @@ export function createWorkspace(store: ChatStore, downloader = createDownloader(
     ...services,
     plugins,
     async close() {
+      stopImages()
       panels.close()
       await Promise.all([jobs.close(), auth.stop(), store.files.drain()])
       cardImports.close()

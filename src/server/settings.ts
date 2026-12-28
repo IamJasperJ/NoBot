@@ -6,6 +6,7 @@ import { completionOptions } from '../providers/completions.ts'
 import { discoverModels } from '../providers/discover.ts'
 import { endpointInput } from '../providers/endpoints.ts'
 import { defaultModel } from '../providers/models.ts'
+import { libraryPatch } from '../storage/model-library.ts'
 import { modelSchema, preferencesSchema } from '../storage/preferences.ts'
 import { id, input, type Services, uuid } from './input.ts'
 
@@ -18,12 +19,30 @@ export function settingsRoutes(app: Hono, { store, auth }: Services) {
   app.patch('/api/app-settings', async (c) => {
     const data = await input(c, preferencesSchema.partial())
     if (data.model) resolveModel(data.model)
-    return c.json(store.preferences.update(data))
+    return c.json(
+      store.transaction(() => {
+        if (data.model) store.modelLibrary.use(data.model)
+        return store.preferences.update(data)
+      }),
+    )
+  })
+  app.patch('/api/model-library', async (c) => {
+    const change = await input(c, libraryPatch)
+    if (change.favorite || change.alias) {
+      resolveModel(change.model)
+      if (
+        store.catalog.redactKeys(change.model) !== change.model ||
+        (change.alias && store.catalog.redactKeys(change.alias) !== change.alias)
+      )
+        throw new DomainError('INVALID_MODEL_NAME')
+    }
+    return c.json(store.modelLibrary.edit(change))
   })
   app.get('/api/providers', async (c) =>
     c.json({
       providers: await listProviders(),
       endpoints: listEndpoints(),
+      library: store.modelLibrary.list(),
       shared: shared?.list() ?? [],
       restricted: store.catalog.restricted,
       defaultModel,
@@ -47,6 +66,7 @@ export function settingsRoutes(app: Hono, { store, auth }: Services) {
     const key = c.req.param('id')
     const { revision } = await input(c, z.strictObject({ revision: id }))
     await removeEndpoint(key, revision, () => store.usesConnection(key))
+    store.modelLibrary.forgetEndpoint(key)
     return c.json({ ok: true })
   })
   app.post('/api/providers/test', async (c) => {

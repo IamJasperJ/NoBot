@@ -23,7 +23,6 @@ const field = {
   label: text,
   description: z.string().max(500).optional(),
   section: text.optional(),
-  collapsed: z.boolean().optional(),
   when: z.record(key, condition).optional(),
 }
 const number = z.number().finite()

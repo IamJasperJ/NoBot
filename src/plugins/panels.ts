@@ -5,6 +5,7 @@ import type { ChatCursor, ChatStore } from '../chats/store.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { pluginData } from './data.ts'
 import type { PluginHost } from './host.ts'
+import { encodeHistory, type HistoryReceipt } from './panel-history.ts'
 
 type Grant = {
   id: string
@@ -14,6 +15,7 @@ type Grant = {
   signal: AbortSignal
   preset?: string
   permissions: ReadonlySet<DataPermission>
+  history?: HistoryReceipt
   expires: number
 }
 const ttl = 30 * 60 * 1000
@@ -92,11 +94,27 @@ export class PanelSessions {
     g.expires = Date.now() + ttl
     return { panel, grant: g }
   }
-  execute(chat: ChatCursor, id: string, call: { token: string; op: DataPermission; args: unknown; revision: number }) {
+  execute(
+    chat: ChatCursor,
+    id: string,
+    call: { token: string; op: DataPermission; args: unknown; revision: number; history?: string | null },
+  ) {
     const { grant } = this.authorize(chat, call.token, call.op, id)
     if (call.revision !== chat.revision) throw new Conflict('CHAT_REVISION_CONFLICT')
     if (call.op.endsWith('.write')) this.assertIdle(chat)
     const result = pluginData(this.store, chat, id, grant.signal, call.op, call.args, grant.preset)
+    if (
+      call.op === 'messages.read' &&
+      call.history !== undefined &&
+      result &&
+      typeof result === 'object' &&
+      'messages' in result
+    ) {
+      const previous = grant.history?.id === call.history ? grant.history : undefined
+      const { next, messages } = encodeHistory(result.messages, previous)
+      grant.history = next
+      return { revision: chat.revision, history: next.id, result: { ...result, messages } }
+    }
     return { result, revision: this.store.cursor(chat.id, chat.worldId).revision }
   }
   checkDialogue(chat: ChatCursor, token: string, id?: string) {

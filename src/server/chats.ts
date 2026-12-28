@@ -1,13 +1,14 @@
 import type { Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import { z } from 'zod'
-import { browserContext } from '../../shared/generation.ts'
+import { browserContext, chatPageSize } from '../../shared/generation.ts'
 import { imageUrl, messageImages } from '../../shared/images.ts'
 import { removalRequest } from '../../shared/removal.ts'
 import type { ChatCursor } from '../chats/store.ts'
 import { Conflict } from '../i18n/index.ts'
 import { exportHistory } from '../play/exchange.ts'
 import { isBusy } from '../runtime/generations.ts'
+import { modelSchema } from '../storage/preferences.ts'
 import { locationSchema } from '../worlds/atlas.ts'
 import {
   cursor,
@@ -26,18 +27,35 @@ import {
   worldId,
 } from './input.ts'
 
-export function chatView({ store, jobs }: Services, chat: ChatCursor) {
+export function chatView({ store, jobs }: Services, chat: ChatCursor, limit?: number) {
   return {
     location: chat.worldId === 1 ? null : store.atlas.get(chat.worldId, chat.id),
     objects: store.atlas.points(chat).map(({ detail: _, ...item }) => item),
     cursor: chat,
     options: store.options(chat),
     scriptPreset: store.prompts.scriptBinding(chat),
+    bookRevision: store.lore.bookRevision(chat.worldId),
     group: store.groups.current(chat),
     members: store.participants.summary(chat),
-    messages: store.timeline.page(chat),
+    messages: store.timeline.page(chat, undefined, limit),
     run: jobs.current(chat) ?? null,
   }
+}
+
+export function resumeView(services: Services, runId?: string) {
+  const { store, jobs } = services
+  const worldId = store.worlds.selectedId()
+  const selected = store.selectedChatId(worldId)
+  if (selected === null) return { worldId, chat: null }
+  const cursor = store.cursor(selected, worldId)
+  const delta = runId && !jobs.current(cursor) ? jobs.find(cursor, runId)?.changes(cursor) : undefined
+  if (delta && delta.count <= chatPageSize) {
+    const chat = chatView(services, cursor, delta.count)
+    // A depth-sensitive display rule can change older messages after an append.
+    if (chat.messages.length === delta.count && !chat.messages.some((m) => m.displayRevision !== undefined))
+      return { worldId, chat, delta }
+  }
+  return { worldId, chat: chatView(services, cursor) }
 }
 
 export function chatRoutes(app: Hono, services: Services) {
@@ -195,10 +213,18 @@ export function chatRoutes(app: Hono, services: Services) {
   })
 
   app.post(`${path}/runs`, async (c) => {
-    const data = await input(c, z.strictObject({ revision: rev, operation, browser: browserContext.optional() }))
+    const data = await input(
+      c,
+      z.strictObject({
+        revision: rev,
+        operation,
+        browser: browserContext.optional(),
+        expectedModel: modelSchema.optional(),
+      }),
+    )
     const chat = cursor(c, services, data.revision)
     const context = services.panels.context(chat, data.operation, data.browser)
-    return c.json(jobs.start(chat, data.operation, context).state, 202)
+    return c.json(jobs.start(chat, data.operation, context, data.expectedModel).state, 202)
   })
 
   app.delete(`${path}/runs/:id`, (c) => {

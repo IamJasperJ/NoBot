@@ -12,6 +12,7 @@ import { joinMembers, memberFace } from '../chats/participant-store.ts'
 import type { ChatCursor } from '../chats/store.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { transaction } from '../storage/database.ts'
+import { PreferenceStore } from '../storage/preferences.ts'
 import { type ProjectionRule, usesRegexMacros, validateRule } from './apply.ts'
 import { parseCardRules } from './card.ts'
 import { presetRules } from './preset.ts'
@@ -82,10 +83,12 @@ export function projections(db: DatabaseSync, chat: ChatCursor, scope: RegexRule
     0,
   )
   const dynamic = scope === 'display' && usesRegexMacros(active)
+  // Display macros can reference a default model even when the chat itself did not change.
+  const defaultModel = dynamic ? new PreferenceStore(db).read().model : null
   const version =
     scope === 'display' && (cards.length || preset?.active.length || dynamic)
       ? createHash('sha256')
-          .update(JSON.stringify([revision, depthLimit || dynamic ? chat.revision : 0, active]))
+          .update(JSON.stringify([revision, depthLimit || dynamic ? chat.revision : 0, defaultModel, active]))
           .digest('hex')
       : revision
   return { revision: version, active, depthLimit }

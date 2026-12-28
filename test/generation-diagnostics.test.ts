@@ -10,7 +10,7 @@ import { createWorkspace } from '../src/server/workspace.ts'
 const secret = /private-|fixture-key|mock\.invalid|\{\{noop\}\}/
 const thinking = 'private-reasoning'
 
-function stream(delta: { content?: string; reasoning_content?: string }, finish = 'stop') {
+function stream(delta: { content?: string; reasoning_content?: string; tool_calls?: unknown[] }, finish = 'stop') {
   const chunk = {
     id: 'private-request',
     object: 'chat.completion.chunk',
@@ -172,4 +172,93 @@ test('A failed reply filter records only the received length and never saves the
   assert.equal(run.state.diagnostic?.finalChars, undefined)
   assert.doesNotMatch(JSON.stringify([run.state.error, run.state.diagnostic, ...logs]), secret)
   assert.deepEqual(store.cursor(chat.id, 1), chat)
+})
+
+test('A streamed tool envelope cannot reach deltas, reconnects, reply filters or stored history', async (t) => {
+  const chunks = ['prose', '<', 'to', 'ol_', 'call', '>', 'private-arguments', '</tool_call>']
+  const { chat, store, jobs, logs, fetch } = await setup(t, () => {
+    const frames = chunks.map((content, index) =>
+      JSON.stringify({
+        choices: [{ index: 0, delta: { content }, finish_reason: index === chunks.length - 1 ? 'stop' : null }],
+      }),
+    )
+    return new Response([...frames, '[DONE]'].map((frame) => `data: ${frame}\n\n`).join(''), {
+      headers: { 'Content-Type': 'text/event-stream' },
+    })
+  })
+  let filtered = false
+  store.hooks.use('reply', ({ text }) => {
+    filtered = true
+    return text
+  })
+  const run = jobs.start(chat, { type: 'continue' })
+  const events: string[] = []
+  run.subscribe((e) => events.push(JSON.stringify(e)))
+  await run.finished
+  assert.equal(run.state.phase, 'failed')
+  assert.partialDeepStrictEqual(run.state.diagnostic, {
+    code: 'MODEL_TOOL_MARKUP',
+    stage: 'response',
+    textChars: chunks.join('').length,
+    providerStatus: 200,
+    stopReason: 'stop',
+  })
+  assert.equal(filtered, false)
+  assert.equal(run.state.saved, false)
+  assert.deepEqual(run.state.drafts, [])
+  assert.doesNotMatch(JSON.stringify([...events, ...logs, run.state]), /private-arguments|<tool_call>/)
+  assert.equal(fetch.mock.callCount(), 1)
+  assert.deepEqual(store.cursor(chat.id, 1), chat)
+})
+
+test('A malformed native tool call from the provider is rejected before dispatch or another model request', async (t) => {
+  const call = {
+    index: 0,
+    type: 'function',
+    id: 'call_1',
+    function: { name: 'lookup', arguments: '{"private-param":' },
+  }
+  const { store, chat, follow, logs, fetch } = await setup(t, () => stream({ tool_calls: [call] }, 'tool_calls'))
+  let executed = false
+  store.hooks.registerTool({
+    name: 'lookup',
+    description: 'Run a test lookup.',
+    parameters: { type: 'object' },
+    execute() {
+      executed = true
+      return 'done'
+    },
+  })
+  const run = follow()
+  await run.finished
+  assert.equal(run.state.phase, 'failed')
+  assert.partialDeepStrictEqual(run.state.diagnostic, {
+    code: 'MODEL_INVALID_TOOL_CALL',
+    stage: 'response',
+    providerStatus: 200,
+  })
+  assert.equal(executed, false)
+  assert.equal(fetch.mock.callCount(), 1)
+  assert.doesNotMatch(JSON.stringify([run.state, ...logs]), secret)
+  assert.deepEqual(store.cursor(chat.id, 1), chat)
+})
+
+test('A malformed sibling in a non-streamed response cannot be committed as a swipe', async (t) => {
+  const { store, chat, jobs, logs, fetch } = await setup(t, () =>
+    Response.json({
+      choices: [
+        { index: 0, message: { content: 'First reply' }, finish_reason: 'stop' },
+        { index: 1, message: { content: '<function_call>private-tool</function_call>' }, finish_reason: 'stop' },
+      ],
+    }),
+  )
+  const preset = store.prompts.create({ ...store.prompts.get('tavern').preset, completion: { n: 2, stream: false } })
+  const current = store.configure(chat, { promptPreset: preset.id })
+  const run = jobs.start(current, { type: 'ask', text: 'question' })
+  await run.finished
+  assert.equal(run.state.phase, 'failed')
+  assert.equal(run.state.diagnostic?.code, 'MODEL_TOOL_MARKUP')
+  assert.doesNotMatch(JSON.stringify([run.state, ...logs]), secret)
+  assert.equal(fetch.mock.callCount(), 1)
+  assert.deepEqual(store.cursor(chat.id, 1), current)
 })

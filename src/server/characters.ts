@@ -54,7 +54,17 @@ export function characterRoutes(app: Hono, { store, jobs, cardImports }: Service
     const options = await input(c, duplicate)
     return c.json(characters.duplicate(uuid(c), options), 201)
   })
-  app.get('/api/characters/:id', (c) => c.json(characters.get(uuid(c))))
+  app.get('/api/characters/:id', (c) => {
+    const id = uuid(c)
+    const tag = c.req.header('if-none-match')
+    if (tag && tag === `"${characters.version(id)}"`) {
+      c.header('ETag', tag)
+      return c.body(null, 304)
+    }
+    const card = characters.get(id)
+    c.header('ETag', `"${card.updatedAt}"`)
+    return c.json(card)
+  })
   app.get('/api/characters/:id/removal', (c) => c.json(characters.removal(uuid(c)).preview))
   app.delete('/api/characters/:id', async (c) => {
     const character = uuid(c)

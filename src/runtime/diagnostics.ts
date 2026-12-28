@@ -1,6 +1,7 @@
 import type { AssistantMessage } from '@earendil-works/pi-ai'
 import type { GenerationDiagnostic } from '../../shared/generation.ts'
 import { DomainError, type Translator } from '../i18n/index.ts'
+import type { PromptReport } from '../prompt/compile.ts'
 
 type Metrics = Omit<GenerationDiagnostic, 'code' | 'elapsedMs' | 'model'>
 
@@ -107,9 +108,14 @@ export function failureMessage(
   details: GenerationDiagnostic,
   t: Translator,
   redactKeys: (text: string) => string,
+  report?: PromptReport,
 ) {
   if (error instanceof DomainError) {
     if (error.code === 'MODEL_REQUEST_FAILED') return providerMessage(details.providerStatus, t)
+    if (error.code === 'MODEL_TOOL_MARKUP' && report?.placements.some((p) => p.id === 'continuePrefill'))
+      return t(
+        '模型把工具调用写进了续写正文，原回复未修改。可在「生成设置 → 补全请求」中关闭「续写时使用上一条回复预填」后重试。',
+      )
     if (details.stage === 'filter' && error.code === 'INVALID_HOOK_RESULT')
       return t('回复处理插件返回了无效内容，请检查插件。')
     return redactKeys(t(error)).slice(0, 500)

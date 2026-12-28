@@ -14,6 +14,7 @@ import { useT } from '../i18n.ts'
 import { PluginPanel } from './Panel.tsx'
 import { ProfilesField } from './Profiles.tsx'
 import { Resources, useResource } from './Resources.tsx'
+import { CharacterFields, TemplateFields } from './StructuredFields.tsx'
 
 type Props = {
   plugin: PluginView
@@ -253,7 +254,15 @@ export function Editor({ plugin, props, draft, change, back }: Props) {
     const update = (value: string | boolean) => patch({ [field.key]: value })
     return (
       <div key={field.key} hidden={!fields.has(field)} className={wide ? 'plugin-wide' : ''}>
-        {style ? (
+        {field.type === 'text' && field.byCharacter ? (
+          <CharacterFields
+            label={field.label}
+            fields={field.byCharacter}
+            chat={props.chat}
+            raw={String(values[field.key])}
+            change={update}
+          />
+        ) : style ? (
           <ProfilesField edit field={profile} settings={plugin.settings} values={values} change={patch} />
         ) : field.type === 'secret' ? (
           <>
@@ -391,7 +400,14 @@ export function Editor({ plugin, props, draft, change, back }: Props) {
           {hasSections
             ? sections.map((section, idx) => {
                 const visibleCount = section.items.filter((f) => fields.has(f)).length
-                const grid = (
+                const grid = section.items.every((f) => f.type === 'text' && f.template) ? (
+                  <TemplateFields
+                    label={section.title}
+                    fields={section.items.filter((f) => fields.has(f))}
+                    values={values}
+                    change={patch}
+                  />
+                ) : (
                   <div className="plugin-fields">
                     {section.items.map((field) => renderField(field, visibleCount === 1))}
                   </div>

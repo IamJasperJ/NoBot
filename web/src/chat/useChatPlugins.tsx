@@ -4,6 +4,7 @@ import {
   faCubes,
   faFileLines,
   faImage,
+  faImages,
   faMasksTheater,
   faPanorama,
   faPencil,
@@ -11,8 +12,11 @@ import {
   faPortrait,
   faUser,
 } from '@fortawesome/free-solid-svg-icons'
+import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
+import type { TriggerResult } from '../../../shared/image-input.ts'
 import type { ActionOptions, InputSource, PluginActionResult, PluginView } from '../../../shared/plugins.ts'
+import { visibleSetting } from '../../../shared/plugins.ts'
 import type { VisibleMessage } from '../../../src/chats/timeline.ts'
 import { type Chat, chatPath, type PanelProps, request, useData } from '../api.ts'
 import { IconButton } from '../IconButton.tsx'
@@ -20,6 +24,7 @@ import { useT } from '../i18n.ts'
 import { line as glyph } from '../icons.ts'
 import type { ActionPanel, Invocation } from '../plugins/Action.tsx'
 import { type Action, ActionList } from './ActionList.tsx'
+import type { DraftBuffer } from './drafts.ts'
 import { useGeneratedImages } from './GeneratedImages.tsx'
 import type { useImageUpload } from './Images.tsx'
 
@@ -36,21 +41,40 @@ const imageModes = [
 
 type Props = Pick<PanelProps, 'notify' | 'onError'> & {
   chat: Chat
+  buffer: DraftBuffer
+  background: (url: string) => void
+  refreshChat: () => Promise<void>
+  running: boolean
   actors: Chat['members']
   disabled: boolean
   upload: ReturnType<typeof useImageUpload>
   setModal: (panel: ActionPanel | null) => void
 }
 
-export function useChatPlugins({ chat, actors, disabled, upload, notify, onError, setModal }: Props) {
+export function useChatPlugins({
+  chat,
+  actors,
+  disabled,
+  upload,
+  notify,
+  onError,
+  setModal,
+  buffer,
+  background,
+  running,
+  refreshChat,
+}: Props) {
   const t = useT()
   const path = chatPath(chat)
   const { revision } = chat.cursor
   const group = actors.length > 1
-  const last = chat.messages.at(-1)
+  const cache = useQueryClient()
+  const last = chat.messages.findLast(
+    (m) => !m.excluded && m.kind !== 'comment' && actors.some((a) => a.id === m.speakerId),
+  )
   const plugins = useData<PluginView[]>('/plugins', 30_000)
   const pluginRequest = useRef<AbortController | null>(null)
-  const pictures = useGeneratedImages(chat, plugins.data, setModal, disabled, onError)
+  const pictures = useGeneratedImages(chat, plugins.data, setModal, disabled, onError, background, running)
   useEffect(() => () => pluginRequest.current?.abort(), [])
   function close() {
     pluginRequest.current?.abort()
@@ -62,9 +86,10 @@ export function useChatPlugins({ chat, actors, disabled, upload, notify, onError
     pluginRequest.current = null
     setModal({ ...action, pending: false })
   }
-  async function invoke(action: Invocation, input?: string, options?: ActionOptions) {
+  async function invoke(action: Invocation, input?: string, options?: ActionOptions, extended?: boolean) {
     if (pluginRequest.current || disabled) return
-    if (action.action.input?.images) return pictures.start(action, input, options ?? {})
+    if (action.action.input?.images)
+      return pictures.start(action, input, options ?? {}, { edited: !!(extended || action.image || action.task) })
     const controller = new AbortController()
     pluginRequest.current = controller
     setModal({ ...action, pending: true, result: undefined, error: undefined })
@@ -102,6 +127,8 @@ export function useChatPlugins({ chat, actors, disabled, upload, notify, onError
         const label = `${action.label} · ${plugin.name}`
         items.push({
           key,
+          plugin,
+          action,
           label,
           icon: action.input?.images ? faImage : faCubes,
           image: action.input?.images ? action.input : undefined,
@@ -118,6 +145,10 @@ export function useChatPlugins({ chat, actors, disabled, upload, notify, onError
               if (existing) {
                 if (existing.task && existing.task.phase !== 'failed') return
                 return setModal({ ...invocation, ...existing })
+              }
+              if (message && action.input.messageSource && invocation.initial?.trim()) {
+                const who = actors.find((a) => a.id === message.speakerId) ?? actors[0]
+                return void invoke(invocation, undefined, { source: action.input.messageSource, actor: who?.id })
               }
               if (source || (message && invocation.initial?.trim())) {
                 const speaker = actor ?? message?.speakerId ?? last?.speakerId
@@ -148,6 +179,21 @@ export function useChatPlugins({ chat, actors, disabled, upload, notify, onError
         disabled,
         run: () => tool.run(),
       })
+      if (tool.image?.gallery && actors.length)
+        items.push({
+          key: `${tool.key}/gallery`,
+          label: t('角色图库'),
+          icon: faImages,
+          disabled,
+          run: () =>
+            setModal({
+              plugin: tool.plugin,
+              action: tool.action,
+              revision,
+              gallery: true,
+              speaker: last?.speakerId ?? undefined,
+            }),
+        })
       let heading = tool.image?.rewrite ? t('AI 整理后直接生成') : t('直接生成')
       for (const [source, label, icon] of imageModes) {
         if (!tool.image?.sources?.includes(source)) continue
@@ -167,10 +213,84 @@ export function useChatPlugins({ chat, actors, disabled, upload, notify, onError
     }
     return items
   }
+  async function dispatch(candidates: typeof drawings, text: string, command?: string, unmatched?: () => void) {
+    if (disabled || pluginRequest.current) return
+    const draft = buffer.current()
+    const controller = new AbortController()
+    pluginRequest.current = controller
+    try {
+      for (const tool of candidates) {
+        const { plugin, action } = tool
+        const result = await request<TriggerResult>(
+          `${path}/plugin-actions/${plugin.id}/${action.id}/trigger`,
+          'POST',
+          { revision, trigger: { text, command } },
+          controller.signal,
+        )
+        if (controller.signal.aborted || draft !== buffer.current()) return
+        switch (result.kind) {
+          case 'skip':
+            continue
+          case 'message':
+            return notify(t(result.text), result.error ? 'warning' : 'success')
+          case 'edit':
+            buffer.clear(draft)
+            return tool.run()
+          case 'settings': {
+            const saved = await request<PluginView>(`/plugins/${plugin.id}`, 'PUT', {
+              revision: plugin.revision,
+              enabled: true,
+              values: { ...plugin.values, ...result.patch },
+            })
+            await cache.invalidateQueries({ queryKey: ['/plugins'] })
+            if (saved.error) return notify(saved.error, 'warning')
+            buffer.clear(draft)
+            return notify(t('插件设置已保存'))
+          }
+          case 'generate': {
+            const actor = actors.find((a) => a.id === last?.speakerId) ?? actors[0]
+            return await pictures.start(
+              { plugin, action, revision },
+              result.input,
+              {
+                actor: action.input?.sources || action.input?.avatars ? actor?.id : undefined,
+                source: result.source,
+                overrides: result.overrides,
+              },
+              { parameters: result.parameters },
+              {
+                accepted: () => {
+                  buffer.clear(draft)
+                  if (!command) void refreshChat().catch(onError)
+                },
+                requestText: command ? undefined : text,
+              },
+            )
+          }
+        }
+      }
+      unmatched?.()
+    } catch (error) {
+      if (!controller.signal.aborted) onError(error)
+    } finally {
+      if (pluginRequest.current === controller) pluginRequest.current = null
+    }
+  }
+  function intercept(text: string, unmatched: () => void) {
+    if (!text.trim()) return false
+    const matches = drawings.filter(
+      ({ image, plugin }) =>
+        image?.intercept && visibleSetting({ when: image.intercept }, plugin.values, plugin.settings),
+    )
+    if (matches.length) void dispatch(matches, text, undefined, unmatched)
+    return matches.length > 0
+  }
   function onCommand(name: string, argument: string) {
-    const matches = tools.filter((a) => a.command === name)
+    const alias = name.toLowerCase()
+    const matches = tools.filter((a) => a.command === name || a.image?.commands?.includes(alias))
     if (matches.length > 1) notify(t('多个插件注册了同名命令，请从会话菜单选择。'), 'warning')
-    else if (matches[0]) matches[0].run(argument)
+    else if (matches[0]?.image?.commands?.includes(alias)) void dispatch(matches, argument, alias)
+    else matches[0]?.run(argument)
     return matches.length > 0
   }
 
@@ -183,7 +303,7 @@ export function useChatPlugins({ chat, actors, disabled, upload, notify, onError
           label={t('添加图片')}
           icon={glyph.photo}
           size={19}
-          disabled={upload.uploadAction.disabled}
+          disabled={plugins.isPending || upload.uploadAction.disabled}
           onClick={upload.uploadAction.run}
         />
       )}
@@ -201,5 +321,5 @@ export function useChatPlugins({ chat, actors, disabled, upload, notify, onError
 
     ...tools.filter((item) => !item.image),
   ]
-  return { pictures, close, cancel, invoke, actions: pluginActions, onCommand, menu, attachments }
+  return { pictures, intercept, close, cancel, invoke, actions: pluginActions, onCommand, menu, attachments }
 }

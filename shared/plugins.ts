@@ -34,6 +34,13 @@ const setting = z.discriminatedUnion('type', [
     type: z.literal('text'),
     default: z.string().max(4000),
     multiline: z.boolean().optional(),
+    byCharacter: z
+      .array(z.strictObject({ key, label: text }))
+      .min(1)
+      .max(12)
+      .optional(),
+    template: z.boolean().optional(),
+    inline: z.boolean().optional(),
     placeholder: z.string().max(200).optional(),
   }),
   z.strictObject({
@@ -87,7 +94,7 @@ const actionText = z
   .refine((value) => !!value.trim())
 export const actionResult = z.union([
   z.strictObject({ text: actionText }),
-  z.strictObject({ images: messageImages, text: actionText.optional() }),
+  z.strictObject({ images: messageImages, text: actionText.optional(), background: z.boolean().optional() }),
 ])
 export type PluginActionResult = z.infer<typeof actionResult>
 
@@ -139,12 +146,70 @@ const menuAction = z.strictObject({
       rewriteField: key.optional(),
       avatars: z.boolean().optional(),
       images: z.boolean().optional(),
+      gallery: z.boolean().optional(),
+      swipeGenerate: z.boolean().optional(),
+      messageSource: inputSource.optional(),
+      commands: z.array(pluginId).max(32).optional(),
+      intercept: z.record(key, condition).optional(),
+      commandSettings: z.array(key).max(20).optional(),
+      cardExtension: key.optional(),
+      avatarSetting: key.optional(),
+      materials: z
+        .partialRecord(
+          inputSource,
+          z.strictObject({
+            lines: z.number().int().min(0).max(24),
+            character: z.boolean().optional(),
+            user: z.boolean().optional(),
+            scene: z.boolean().optional(),
+            raw: z.boolean().optional(),
+          }),
+        )
+        .optional(),
       overrides: z.array(key).max(30).optional(),
     })
     .optional(),
   timeoutMs: z.number().int().min(1).max(600_000).optional(),
 })
 export type PluginAction = z.infer<typeof menuAction>
+
+function validActionSettings(actions: PluginAction[], settings: PluginSetting[]) {
+  const fields = new Map(settings.map((f) => [f.key, f]))
+  const optIn = (key: string) => {
+    const field = fields.get(key)
+    return field?.type === 'boolean' && !field.default
+  }
+  // Commands and per-request overrides must not change credentials, their endpoints or consent switches.
+  const protectedKeys = new Set<string>()
+  for (const f of settings) {
+    if (f.type !== 'secret') continue
+    protectedKeys.add(f.key)
+    if (f.urlKey) protectedKeys.add(f.urlKey)
+  }
+  for (const { input } of actions) {
+    if (input?.avatarSetting) protectedKeys.add(input.avatarSetting)
+    for (const key of Object.keys(input?.intercept ?? {})) protectedKeys.add(key)
+  }
+  const writable = (key: string) => fields.has(key) && !protectedKeys.has(key)
+  return actions.every(({ input, placement }) => {
+    if (!input) return true
+    if (input.intercept || input.commands || input.commandSettings || input.gallery) {
+      if (placement !== 'chat' || !input.images) return false
+    }
+    if (input.intercept) {
+      const entries = Object.entries(input.intercept)
+      if (!entries.some(([key, value]) => value === true && optIn(key))) return false
+      if (entries.some(([key]) => !fields.has(key) || fields.get(key)?.type === 'secret')) return false
+    }
+    if (input.avatarSetting && (!input.avatars || !optIn(input.avatarSetting))) return false
+    if (input.messageSource && !input.sources?.includes(input.messageSource)) return false
+    if (input.materials && Object.keys(input.materials).some((key) => !input.sources?.includes(key as InputSource)))
+      return false
+    if (input.rewriteField && fields.get(input.rewriteField)?.type !== 'text') return false
+    return !input.commandSettings?.some((key) => !writable(key)) && !input.overrides?.some((key) => !writable(key))
+  })
+}
+
 export const pluginManifest = z
   .strictObject({
     apiVersion: z.literal(1),
@@ -178,14 +243,7 @@ export const pluginManifest = z
     ({ settings, actions, resources }) =>
       (!resources?.document || settings.some((f) => f.key === resources.document && f.type === 'text')) &&
       new Set(actions.map((a) => a.id)).size === actions.length &&
-      actions.every(
-        (a) =>
-          (a.input?.overrides?.every((k) =>
-            settings.some((f) => f.key === k && (f.type === 'text' || f.type === 'number' || f.type === 'select')),
-          ) ??
-            true) &&
-          (!a.input?.rewriteField || settings.some((f) => f.key === a.input?.rewriteField && f.type === 'text')),
-      ) &&
+      validActionSettings(actions, settings) &&
       new Set(settings.map((f) => f.key)).size === settings.length &&
       settings.every(
         (f) =>
@@ -272,13 +330,14 @@ export const pluginPanel = z
 export type PluginPanel = z.infer<typeof pluginPanel>
 export type PluginView = PluginManifest &
   PluginChange & {
+    imageTool?: boolean
     active: boolean
     error?: string
     secrets?: string[]
     panel?: Omit<PluginPanel, 'html'> & { direct?: boolean }
   }
 
-export function visibleSetting(field: PluginSetting, values: PluginValues, fields: PluginSetting[]) {
+export function visibleSetting(field: Pick<PluginSetting, 'when'>, values: PluginValues, fields: PluginSetting[]) {
   if (!field.when) return true
   for (const [dep, expected] of Object.entries(field.when)) {
     const target = fields.find((f) => f.key === dep)

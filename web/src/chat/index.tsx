@@ -14,6 +14,7 @@ import { Composer } from './Composer.tsx'
 import { type Draft, useDraftBuffer } from './drafts.ts'
 import { GenerationFailure } from './GenerationFailure.tsx'
 import { History } from './History.tsx'
+import { ImageGallery } from './ImageGallery.tsx'
 import { useImageUpload } from './Images.tsx'
 import { Message, MessageRow } from './Message.tsx'
 import type { Reveal } from './MessageWindow.tsx'
@@ -112,7 +113,19 @@ export default function ChatView({
   const switching = useBindingPending()
   const busy = saving || run.busy || upload.uploading || switching
   const disabled = busy || inactive || upload.failed || editing !== undefined || !!picked
-  const plugins = useChatPlugins({ chat, actors, disabled, upload, notify, onError, setModal })
+  const plugins = useChatPlugins({
+    chat,
+    actors,
+    disabled,
+    upload,
+    notify,
+    onError,
+    setModal,
+    buffer,
+    background,
+    running: run.busy,
+    refreshChat,
+  })
   const { pictures, close } = plugins
   useLayoutEffect(() => {
     setBusy(busy)
@@ -396,6 +409,7 @@ export default function ChatView({
           focus={focus}
           open={(kind) => setModal({ kind })}
           writeLine={timeline.writeLine}
+          onPicture={plugins.intercept}
           onCommand={(name, input) => {
             if (plugins.onCommand(name, input)) return true
             if (!/^[a-z][\w.-]*$/i.test(name)) return false
@@ -409,23 +423,39 @@ export default function ChatView({
       </div>
       {modal && 'action' in modal && (
         <Sheet
-          title={modal.action.input?.images ? modal.action.label : `${modal.action.label} · ${modal.plugin.name}`}
+          title={
+            modal.gallery
+              ? t('角色图库')
+              : modal.action.input?.images
+                ? modal.action.label
+                : `${modal.action.label} · ${modal.plugin.name}`
+          }
           close={close}
           wide={!!modal.action.input || !!modal.result}
         >
-          <ActionContent
-            panel={modal}
-            path={path}
-            actors={actors.map((a) => ({ id: a.id, name: a.data.name }))}
-            submit={(value, options) => plugins.invoke(modal, value, options)}
-            cancel={() => plugins.cancel(modal)}
-            refine={() => setModal({ ...modal, result: undefined })}
-            background={background}
-            attach={(urls) => {
-              if (modal.messageId) void illustration(modal.messageId, { images: urls }, modal.revision)
-            }}
-            save={(urls) => timeline.savePictures(urls, modal.revision)}
-          />
+          {modal.gallery ? (
+            <ImageGallery
+              actors={actors}
+              path={path}
+              panel={modal}
+              background={background}
+              use={(preset) => setModal({ ...modal, gallery: false, preset })}
+            />
+          ) : (
+            <ActionContent
+              panel={modal}
+              path={path}
+              actors={actors.map((a) => ({ id: a.id, name: a.data.name }))}
+              submit={(value, options, extended) => plugins.invoke(modal, value, options, extended)}
+              cancel={() => plugins.cancel(modal)}
+              refine={() => setModal({ ...modal, result: undefined })}
+              background={background}
+              attach={(urls) => {
+                if (modal.messageId) void illustration(modal.messageId, { images: urls }, modal.revision)
+              }}
+              save={(urls) => timeline.savePictures(urls, modal.revision)}
+            />
+          )}
         </Sheet>
       )}
       {modal && 'kind' in modal && (

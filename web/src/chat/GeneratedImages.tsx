@@ -9,10 +9,10 @@ import {
   faXmark,
 } from '@fortawesome/free-solid-svg-icons'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import type { GeneratedImage } from '../../../shared/generated-images.ts'
 import type { ImageFeed, ImageTask } from '../../../shared/image-tasks.ts'
-import type { ActionOptions, PluginView } from '../../../shared/plugins.ts'
+import type { ActionOptions, PluginValues, PluginView } from '../../../shared/plugins.ts'
 import { type Chat, chatPath, contentRevision, type PanelProps, request } from '../api.ts'
 import { useConfirm } from '../Confirm.tsx'
 import { Icon, IconButton } from '../IconButton.tsx'
@@ -23,6 +23,8 @@ import { MessageRow } from './Message.tsx'
 
 const phases = { prepare: '正在读取素材…', rewrite: '正在整理提示词…', generate: '正在生成图片…' } as const
 
+const active = (task: ImageTask) => task.phase !== 'failed' && task.phase !== 'review'
+
 type Item = { image?: GeneratedImage; task?: ImageTask }
 
 export function useGeneratedImages(
@@ -31,6 +33,8 @@ export function useGeneratedImages(
   edit: (action: Invocation | null) => void,
   disabled: boolean,
   onError: PanelProps['onError'],
+  background: (url: string) => void,
+  running: boolean,
 ) {
   const t = useT()
   const confirm = useConfirm()
@@ -43,7 +47,7 @@ export function useGeneratedImages(
     queryKey,
     queryFn: async ({ signal }) => {
       const prev = cache.getQueryState<ImageFeed>(queryKey)
-      const watch = prev?.isInvalidated ? undefined : prev?.data?.tasks.filter((job) => job.phase !== 'failed')
+      const watch = prev?.isInvalidated ? undefined : prev?.data?.tasks.filter(active)
       if (!watch?.length || !prev?.data) return request<ImageFeed>(url, 'GET', undefined, signal)
       const tickets = watch.map((job) => job.ticket).join(',')
       const update = await request<{ tasks: ImageTask[]; images?: GeneratedImage[] }>(
@@ -54,9 +58,28 @@ export function useGeneratedImages(
       )
       return { tasks: update.tasks, images: update.images ?? prev.data.images }
     },
-    refetchInterval: ({ state }) => (state.data?.tasks.some((job) => job.phase !== 'failed') ? 1000 : false),
+    refetchInterval: ({ state }) =>
+      state.data?.tasks.some(active) || (running && plugins?.some((p) => p.active && p.imageTool)) ? 1000 : false,
     gcTime: 0,
   })
+  const waiting = useRef(new Map<string, string | undefined>())
+  useEffect(() => {
+    const data = feed.data
+    if (!data) return
+    for (const [id, previous] of waiting.current) {
+      if (data.tasks.some((task) => task.id === id)) continue
+      const image = data.images.find((i) => i.id === id)
+      const round = image?.rounds[image.index]
+      if (round?.result.background && round.result.images[0] && round.result.images[0] !== previous)
+        background(round.result.images[0])
+    }
+    waiting.current = new Map(
+      data.tasks.filter(active).map((task) => {
+        const prior = data.images.find((i) => i.id === task.id)
+        return [task.id, prior?.rounds[prior.index]?.result.images[0]]
+      }),
+    )
+  }, [feed.data, background])
   const swipe = useRef<{ id: string; x: number; y: number } | null>(null)
   const submitting = useRef(false)
   const refresh = () => cache.invalidateQueries({ queryKey: [url] })
@@ -68,7 +91,13 @@ export function useGeneratedImages(
       onError(error)
     }
   }
-  async function start(action: Invocation, input: string | undefined, options: ActionOptions) {
+  async function start(
+    action: Invocation,
+    input: string | undefined,
+    options: ActionOptions,
+    intent?: { parameters?: PluginValues; edited?: boolean; repeat?: boolean },
+    trigger?: { accepted: () => void; requestText?: string },
+  ) {
     if (disabled || submitting.current) return
     submitting.current = true
     try {
@@ -82,8 +111,13 @@ export function useGeneratedImages(
           messageId: action.messageId,
           input,
           ...options,
+          ...intent,
+          requestText: trigger?.requestText,
+          command: trigger && !trigger.requestText ? true : undefined,
         },
       )
+      if (active(job)) waiting.current.set(job.id, action.image?.rounds[action.image.index]?.result.images[0])
+      trigger?.accepted()
       edit(null)
       await cache.cancelQueries({ queryKey })
       cache.setQueryData<ImageFeed>(queryKey, (old) => ({
@@ -124,7 +158,12 @@ export function useGeneratedImages(
       const round = image?.rounds[image.index]
       const actor = task?.options.actor ?? round?.options.actor
       const member = chat.members.find((m) => m.id === actor)
-      const pending = task && task.phase !== 'failed'
+      const pending = task && active(task)
+      const redraw = () => {
+        if (!invocation || !round || disabled || task) return
+        if (round.options.avatars) return edit(invocation)
+        void start(invocation, round.value, round.options, { repeat: true })
+      }
       const cancel = () => task && void change(`${url}/tasks/${task.ticket}`, 'DELETE')
       const select = (index: number) => void change(`${url}/${id}`, 'PUT', { index })
       const remove = async () => {
@@ -154,10 +193,14 @@ export function useGeneratedImages(
               if (Math.abs(dx) < 42 || Math.abs(dx) < 1.5 * Math.abs(point.clientY - start.y)) return
               const next = image.index + (dx < 0 ? 1 : -1)
               if (image.rounds[next]) select(next)
+              else if (action?.input?.swipeGenerate && !task) {
+                if (next < 0 && image.rounds.length > 1) select(image.rounds.length - 1)
+                if (next === image.rounds.length) redraw()
+              }
             }}
           >
             <MessageImages images={round?.result.images} />
-            {task && task.phase !== 'failed' && (
+            {task && task.phase !== 'failed' && task.phase !== 'review' && (
               <div className="image-placeholder" role="status">
                 <svg
                   className="image-landscape"
@@ -180,6 +223,12 @@ export function useGeneratedImages(
               </div>
             )}
           </div>
+          {task?.phase === 'review' && invocation && (
+            <button className="image-review" type="button" disabled={disabled} onClick={() => edit(invocation)}>
+              <strong>{t('确认提示词')}</strong>
+              <span>{task.value}</span>
+            </button>
+          )}
           {task?.error && <small role="alert">{task.error}</small>}
           {!pending && (
             <div className="image-controls">
@@ -210,13 +259,8 @@ export function useGeneratedImages(
                     disabled={disabled}
                     onClick={() => edit(invocation)}
                   />
-                  {round && !round.options.avatars && (
-                    <IconButton
-                      icon={faRotateRight}
-                      label={t('再来一张')}
-                      disabled={disabled}
-                      onClick={() => void start(invocation, round.value, round.options)}
-                    />
+                  {round && !task && !round.options.avatars && (
+                    <IconButton icon={faRotateRight} label={t('再来一张')} disabled={disabled} onClick={redraw} />
                   )}
                 </>
               )}

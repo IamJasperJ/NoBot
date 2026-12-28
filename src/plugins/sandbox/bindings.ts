@@ -11,6 +11,9 @@ const subscription = z.strictObject({
     'use',
     'action',
     'resource',
+    'imageInput',
+    'imageTool',
+    'imagePrompt',
     'addPrompt',
     'addAsyncPrompt',
     'registerMacro',
@@ -61,6 +64,14 @@ export function bindPlugin(context: PluginContext, value: unknown, invoke: Invok
         name(),
         (input) => invoke(index, input, input.signal, true) as ReturnType<Parameters<PluginContext['action']>[1]>,
       )
+    case 'imageInput':
+      return context.imageInput(name(), run)
+    case 'imageTool': {
+      const data = z.strictObject({ action: z.string(), tool }).parse(key)
+      return context.imageTool(data.action, { ...data.tool, execute: run } as HookTool, scope)
+    }
+    case 'imagePrompt':
+      return context.imagePrompt(name(), (items) => z.string().max(12000).optional().parse(run(items)), scope)
     case 'resource':
       return context.resource(run as Parameters<PluginContext['resource']>[0])
     case 'on': {

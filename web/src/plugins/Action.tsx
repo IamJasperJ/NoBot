@@ -28,6 +28,8 @@ export interface Invocation {
   revision: number
   messageId?: number
   initial?: string
+  gallery?: boolean
+  preset?: GeneratedRound
   speaker?: string
   image?: GeneratedImage
   task?: ImageTask
@@ -53,7 +55,7 @@ const sources: Record<InputSource, string> = {
 async function prepareInput(
   path: string,
   panel: Invocation,
-  task: { source: InputSource } | { rewrite: string },
+  task: { source: InputSource } | { rewrite: string; mode?: InputSource },
   actor: string | undefined,
   signal: AbortSignal,
 ) {
@@ -73,7 +75,7 @@ type Props = {
   panel: ActionPanel
   path: string
   actors: { id: string; name: string }[]
-  submit: (value: string, options: ActionOptions) => Promise<void>
+  submit: (value: string, options: ActionOptions, extended?: boolean) => Promise<void>
   cancel?: () => void
   save: (images: string[]) => void
   attach: (images: string[]) => void
@@ -94,7 +96,8 @@ export function ActionContent({ panel, path, actors, submit, cancel, save, refin
   const rounds = image?.rounds ?? []
   const [index, select] = useState(image?.index ?? 0)
   const round = rounds[index]
-  const restored = task ?? rounds[image?.index ?? 0]
+  const restored = task ?? panel.preset ?? rounds[image?.index ?? 0]
+  const [extended, markExtended] = useState(!!panel.preset)
   const [append, setAppend] = useState(false)
   const prompt = useRef<HTMLTextAreaElement>(null)
   const preview = useRef<HTMLElement>(null)
@@ -179,10 +182,10 @@ export function ActionContent({ panel, path, actors, submit, cancel, save, refin
     }
     fail('')
     share(false)
-    await submit(text, options)
+    await submit(text, options, extended)
   }
 
-  async function prepare(task: { source: InputSource } | { rewrite: string }) {
+  async function prepare(task: { source: InputSource } | { rewrite: string; mode?: InputSource }) {
     if (pending.current) return
     const controller = new AbortController()
     pending.current = controller
@@ -192,6 +195,7 @@ export function ActionContent({ panel, path, actors, submit, cancel, save, refin
       const text = await prepareInput(path, panel, task, target, controller.signal)
       const next = append && value && 'source' in task ? `${value}\n${text}` : text
       if (next.length > maxActionInput) return fail(t('请缩短输入内容。'))
+      markExtended('rewrite' in task)
       replace(next, 'source' in task ? task.source : source)
     } catch (e) {
       if (!controller.signal.aborted) fail(e instanceof Error && e.message ? e.message : t('读取失败，请重试。'))
@@ -349,7 +353,11 @@ export function ActionContent({ panel, path, actors, submit, cancel, save, refin
         <div className="stack">
           <div className="plugin-choices">
             {input.rewrite && (
-              <button type="button" disabled={busy || invalid} onClick={() => void prepare({ rewrite: value })}>
+              <button
+                type="button"
+                disabled={busy || invalid}
+                onClick={() => void prepare({ rewrite: value, mode: source })}
+              >
                 {t(input?.images ? 'AI 整理提示词' : '用当前聊天模型整理提示词')}
               </button>
             )}
@@ -383,6 +391,16 @@ export function ActionContent({ panel, path, actors, submit, cancel, save, refin
           change={(patch) => change((current) => ({ ...current, ...patch }))}
         />
       )}
+      {visibleFields
+        .filter((f) => f.type === 'text' && f.inline)
+        .map((field) => (
+          <SettingInput
+            key={field.key}
+            field={field}
+            value={mergedValues[field.key] ?? field.default}
+            change={(v) => change({ ...overrides, [field.key]: v })}
+          />
+        ))}
       {visibleFields.length > 0 && (
         <details>
           <summary>
@@ -391,23 +409,25 @@ export function ActionContent({ panel, path, actors, submit, cancel, save, refin
           </summary>
           <div className="stack">
             <div className="plugin-fields">
-              {visibleFields.map((f) => {
-                const currentVal = overrides[f.key] ?? plugin.values[f.key] ?? f.default
-                const wide = (f.type === 'text' && f.multiline) || visibleFields.length === 1
-                return (
-                  <div key={f.key} className={wide ? 'plugin-wide' : undefined}>
-                    <SettingInput
-                      field={f}
-                      value={currentVal}
-                      options={choices[f.key]}
-                      change={(next) => {
-                        const parsed = f.type === 'number' ? (next === '' ? '' : Number(next)) : next
-                        change({ ...overrides, [f.key]: parsed })
-                      }}
-                    />
-                  </div>
-                )
-              })}
+              {visibleFields
+                .filter((f) => f.type !== 'text' || !f.inline)
+                .map((f) => {
+                  const currentVal = overrides[f.key] ?? plugin.values[f.key] ?? f.default
+                  const wide = (f.type === 'text' && f.multiline) || visibleFields.length === 1
+                  return (
+                    <div key={f.key} className={wide ? 'plugin-wide' : undefined}>
+                      <SettingInput
+                        field={f}
+                        value={currentVal}
+                        options={choices[f.key]}
+                        change={(next) => {
+                          const parsed = f.type === 'number' ? (next === '' ? '' : Number(next)) : next
+                          change({ ...overrides, [f.key]: parsed })
+                        }}
+                      />
+                    </div>
+                  )
+                })}
             </div>
             <button type="button" disabled={!Object.keys(overrides).length} onClick={() => change({})}>
               {t('还原插件参数')}

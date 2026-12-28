@@ -9,7 +9,7 @@ import {
 import { imagePrefix } from '../../shared/images.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { transaction } from '../storage/database.ts'
-import { segments } from './branch-path.ts'
+import { segmentPaths, segments } from './branch-path.ts'
 import type { ChatCursor } from './store.ts'
 
 // Generated-image records do not occupy message nodes. Message images are bound to their target; standalone images are positioned using anchors only.
@@ -28,6 +28,15 @@ CREATE TABLE IF NOT EXISTS generated_images (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS generated_images_by_chat ON generated_images(chat_id,anchor_id,created_at);
 `
+
+// A character has a different participant ID in each chat. Only walk chats that have images.
+const characterSegments = segmentPaths(`m.id=c.active_leaf_id
+  AND c.id IN (SELECT chat_id FROM chat_participants WHERE character_id=$character AND controller='ai')
+  AND EXISTS (SELECT 1 FROM generated_images WHERE chat_id=c.id AND plugin_id=$plugin)`)
+
+const onBranch = `(g.anchor_id IS NULL OR EXISTS(
+    SELECT 1 FROM selected WHERE owner_id=g.chat_id AND g.anchor_id BETWEEN first_id AND last_id))
+  AND (g.message_id IS NULL OR (m.excluded=0 AND m.kind<>'comment'))`
 
 function read(row: Record<string, SQLOutputValue>): GeneratedImage {
   return {
@@ -77,11 +86,44 @@ export class GeneratedImages {
       .prepare(`${segments}
       SELECT g.* FROM generated_images g LEFT JOIN messages m ON g.anchor_id=m.id
       WHERE g.chat_id=$chat
-        AND (g.anchor_id IS NULL OR EXISTS(SELECT 1 FROM selected WHERE g.anchor_id BETWEEN first_id AND last_id))
-        AND (g.message_id IS NULL OR (m.excluded=0 AND m.kind<>'comment'))
+        AND ${onBranch}
       ORDER BY g.anchor_id,g.created_at,g.rowid`)
       .all(path)
       .map(read)
+  }
+
+  // Prompt hooks need only the selected round, not every redraw, image or plugin override.
+  descriptions(chat: ChatCursor, plugin: string) {
+    return this.db
+      .prepare(`${segments}
+      SELECT json_extract(g.rounds,'$['||g.selected||'].value') AS value,
+        json_extract(g.rounds,'$['||g.selected||'].options.actor') AS actor,
+        json_extract(g.rounds,'$['||g.selected||'].origin') AS origin
+      FROM generated_images g LEFT JOIN messages m ON m.id=g.anchor_id
+      WHERE g.chat_id=$chat AND g.plugin_id=$plugin AND ${onBranch}
+      ORDER BY g.created_at,g.rowid`)
+      .all({ chat: chat.id, world: chat.worldId, leaf: chat.leaf, plugin })
+  }
+
+  gallery(chat: ChatCursor, character: string, plugin: string, limit: number, after?: number) {
+    // Page by image group so a redraw does not move existing pages or split a group.
+    return this.db
+      .prepare(`${characterSegments}
+      SELECT g.rowid AS id,g.rounds,p.id AS actor FROM chat_participants p
+      JOIN chats c ON c.id=p.chat_id
+      JOIN generated_images g ON g.chat_id=p.chat_id
+      LEFT JOIN messages m ON m.id=g.anchor_id
+      WHERE c.world_id=$world AND p.character_id=$character AND p.controller='ai'
+        AND g.plugin_id=$plugin AND g.rowid<$before AND ${onBranch}
+        AND EXISTS(SELECT 1 FROM json_each(g.rounds) r WHERE r.value->>'$.options.actor'=p.id)
+      ORDER BY g.rowid DESC LIMIT $limit`)
+      .all({ world: chat.worldId, character, plugin, limit, before: after ?? Number.MAX_SAFE_INTEGER })
+      .map((row) => ({
+        id: Number(row.id),
+        rounds: (JSON.parse(String(row.rounds)) as GeneratedRound[]).filter(
+          (round) => round.options.actor === row.actor,
+        ),
+      }))
   }
 
   private find(chat: ChatCursor, id: string) {

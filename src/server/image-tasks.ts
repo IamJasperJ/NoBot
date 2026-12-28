@@ -2,14 +2,26 @@ import { randomUUID } from 'node:crypto'
 import type { Hono } from 'hono'
 import { z } from 'zod'
 import type { ImageTask } from '../../shared/image-tasks.ts'
-import { actionInput, actionOptions, pluginId } from '../../shared/plugins.ts'
+import {
+  actionInput,
+  actionOptions,
+  pluginId,
+  pluginValues,
+  resolveValues,
+  visibleSetting,
+} from '../../shared/plugins.ts'
 import type { ChatCursor } from '../chats/store.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import type { PluginHost } from '../plugins/host.ts'
-import { cursor, id, input, key, rev, type Services, uuid } from './input.ts'
+import { cursor, id, input, key, pageSize, rev, type Services, sendPage, uuid } from './input.ts'
 
 const submission = actionOptions.extend({
   revision: rev,
+  parameters: pluginValues.optional(),
+  edited: z.boolean().optional(),
+  repeat: z.boolean().optional(),
+  requestText: actionInput.optional(),
+  command: z.boolean().optional(),
   messageId: id.optional(),
   input: actionInput.optional(),
   id: key.optional(),
@@ -38,6 +50,19 @@ export function imageRoutes(app: Hono, host: PluginHost, services: Services) {
     return c.json({ images: images.list(chat), tasks })
   })
 
+  app.get(`${feed}/gallery/:character`, (c) => {
+    const chat = cursor(c, services)
+    const character = key.parse(c.req.param('character'))
+    if (
+      !store.participants.summary(chat).some((member) => member.characterId === character && member.controller === 'ai')
+    )
+      throw new DomainError('INVALID_ACTOR')
+    const plugin = pluginId.parse(c.req.query('plugin'))
+    const limit = pageSize.parse(c.req.query('limit'))
+    const after = z.coerce.number().int().positive().optional().parse(c.req.query('after'))
+    return sendPage(c, images.gallery(chat, character, plugin, limit + 1, after), limit)
+  })
+
   app.delete(`${feed}/tasks/:id`, (c) => {
     const chat = cursor(c, services)
     const job = jobs.get(uuid(c))
@@ -62,17 +87,56 @@ export function imageRoutes(app: Hono, host: PluginHost, services: Services) {
   })
 
   app.post(`${root}/plugin-actions/:pluginId/:actionId/images`, async (c) => {
-    const { revision, messageId, input: value, id: target, retryTicket, ...options } = await input(c, submission)
-    const chat = cursor(c, services, revision)
+    const data = await input(c, submission)
+    const chat = cursor(c, services, data.revision)
     const plugin = pluginId.parse(c.req.param('pluginId'))
     const action = pluginId.parse(c.req.param('actionId'))
+    return c.json(submit(chat, plugin, action, data), 202)
+  })
+
+  host.submitImage = (plugin, action, chatId, worldId, actor, value) => {
+    const chat = store.cursor(chatId, worldId)
+    submit(chat, plugin, action, { revision: chat.revision, input: value, actor }, true)
+  }
+
+  function submit(
+    chat: ChatCursor,
+    plugin: string,
+    action: string,
+    data: z.infer<typeof submission>,
+    fromTool = false,
+  ) {
+    const {
+      messageId,
+      input: value,
+      id: target,
+      retryTicket,
+      parameters,
+      edited,
+      repeat,
+      requestText,
+      command,
+      revision: _,
+      ...options
+    } = data
     const placement = messageId ? 'message' : 'chat'
     const tool = host.list().find((p) => p.id === plugin && p.active)
     const spec = tool?.actions.find((a) => a.id === action && a.placement === placement)?.input
     if (
       !tool ||
       !spec?.images ||
+      (fromTool && !tool.imageTool) ||
+      (requestText &&
+        (!spec.intercept ||
+          !visibleSetting({ when: spec.intercept }, tool.values, tool.settings) ||
+          target ||
+          retryTicket ||
+          messageId)) ||
       (!value && !options.source) ||
+      (options.avatars && !spec.avatars) ||
+      (options.overrides &&
+        (!resolveValues(tool.settings, options.overrides) ||
+          Object.keys(options.overrides).some((k) => !spec.overrides?.includes(k)))) ||
       (options.source && !spec.sources?.includes(options.source))
     )
       throw new DomainError('PLUGIN_ACTION_INVALID')
@@ -84,7 +148,7 @@ export function imageRoutes(app: Hono, host: PluginHost, services: Services) {
     if (prior && (prior.pluginId !== plugin || prior.actionId !== action || prior.messageId !== messageId))
       throw new DomainError('PLUGIN_ACTION_INVALID')
     if (target && !prior) throw new DomainError('MESSAGE_NOT_FOUND')
-    const running = [...jobs.values()].filter((job) => job.task.phase !== 'failed')
+    const running = [...jobs.values()].filter((job) => job.task.phase !== 'failed' && job.task.ticket !== retryTicket)
     if (
       running.length >= 8 ||
       running.some(
@@ -98,7 +162,7 @@ export function imageRoutes(app: Hono, host: PluginHost, services: Services) {
     if (retryTicket && !retry) throw new Conflict('CHAT_REVISION_CONFLICT')
     if (
       retry &&
-      (retry.task.phase !== 'failed' ||
+      ((retry.task.phase !== 'failed' && retry.task.phase !== 'review') ||
         !visible(chat, retry) ||
         retry.task.messageId !== messageId ||
         retry.task.pluginId !== plugin ||
@@ -106,16 +170,31 @@ export function imageRoutes(app: Hono, host: PluginHost, services: Services) {
         (target && target !== retry.task.id))
     )
       throw new DomainError('PLUGIN_ACTION_INVALID')
+    if (retry?.task.phase === 'review' && !value) throw new DomainError('PLUGIN_ACTION_INVALID')
+    if (retry) jobs.delete(retry.task.ticket)
+    // Retain the user request, but take scene material from the preceding branch.
+    const anchor = requestText ? store.play.append(chat, { kind: 'player', text: requestText }).cursor.leaf : chat.leaf
     const original = prior ?? retry?.task
     const entry = {
       id: original?.id ?? randomUUID(),
       pluginId: plugin,
       actionId: action,
-      anchorId: original ? original.anchorId : (messageId ?? chat.leaf),
+      anchorId: original ? original.anchorId : (messageId ?? anchor),
       messageId,
       createdAt: original?.createdAt ?? Date.now(),
     }
-    const task: ImageTask = { ...entry, ticket: randomUUID(), phase: 'prepare', value: value ?? '', options }
+    const origin =
+      retry?.task.origin ??
+      prior?.rounds[prior.index]?.origin ??
+      (fromTool ? 'tool' : requestText ? 'interactive' : command ? 'command' : 'menu')
+    const task: ImageTask = {
+      ...entry,
+      origin,
+      ticket: randomUUID(),
+      phase: 'prepare',
+      value: value ?? '',
+      options,
+    }
     const controller = new AbortController()
     const { signal } = controller
     for (const old of jobs.values()) {
@@ -125,25 +204,45 @@ export function imageRoutes(app: Hono, host: PluginHost, services: Services) {
 
     async function generate() {
       const { actor, source } = options
-      if (!value && source) {
+      const plan = await host.plan(
+        plugin,
+        action,
+        chat,
+        messageId,
+        { value, source, actor, parameters, origin, edited, repeat, retry: !!retry, overrides: options.overrides },
+        signal,
+        (text) => {
+          task.value = text
+          task.phase = 'rewrite'
+        },
+      )
+      if (plan) {
+        task.value = plan.value
+        if (plan.overrides) options.overrides = plan.overrides
+      } else if (!value && source) {
         const text = await host.prepare(plugin, action, chat, messageId, signal, actor, { source })
         signal.throwIfAborted()
         task.value = [spec?.prefixes?.[source], text].filter(Boolean).join('\n')
         if (source !== 'raw' && spec?.rewrite) {
           task.phase = 'rewrite'
-          const rewrite = actionInput.parse(task.value)
-          task.value = await host.prepare(plugin, action, chat, messageId, signal, actor, { rewrite })
+          task.value = await host.prepare(plugin, action, chat, messageId, signal, actor, {
+            rewrite: actionInput.parse(task.value),
+          })
         }
       }
       signal.throwIfAborted()
       if (!host.list().some((p) => p.id === plugin && p.active && p.revision === tool?.revision))
         throw new Conflict('PLUGIN_SETTINGS_CONFLICT')
+      if (!retry && plan?.review) {
+        task.phase = 'review'
+        return
+      }
       task.phase = 'generate'
       const prompt = actionInput.parse(task.value)
       const result = await host.execute(plugin, action, chat, messageId, signal, prompt, options)
       signal.throwIfAborted()
       if (!('images' in result)) return fail(result.text)
-      images.append(chat, entry, { value: prompt, options, result })
+      images.append(chat, entry, { value: prompt, options, result, ...(task.origin && { origin: task.origin }) })
       jobs.delete(task.ticket)
     }
 
@@ -157,8 +256,8 @@ export function imageRoutes(app: Hono, host: PluginHost, services: Services) {
     void generate().catch((error) => {
       if (!signal.aborted) fail(t(error instanceof DomainError ? error : new DomainError('PLUGIN_ACTION_FAILED')))
     })
-    return c.json(task, 202)
-  })
+    return task
+  }
   return () => {
     for (const job of jobs.values()) job.controller.abort()
     jobs.clear()

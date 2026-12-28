@@ -40,6 +40,8 @@
   const hooks = {
     transformInput: (fn, scope) => register('use', 'input', fn, scope),
     transformReply: (fn, scope) => register('use', 'reply', fn, scope),
+    registerImageTool: (action, { execute, ...tool }, scope) => register('imageTool', { action, tool }, execute, scope),
+    addImagePrompt: (key, handler, scope) => register('imagePrompt', key, handler, scope),
     registerTool: ({ execute, ...tool }, scope) => register('registerTool', tool, execute, scope),
   }
   for (const method of [
@@ -66,6 +68,7 @@
       config: Object.freeze(config),
       signal: lifetime,
       hooks: Object.freeze(hooks),
+      imageInput: (key, handler) => register('imageInput', key, handler),
       action: (key, handler) => register('action', key, handler),
       resource: (handler) => register('resource', null, handler),
       panel: (definition) => invoke('panel', definition),

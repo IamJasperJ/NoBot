@@ -4,6 +4,7 @@ import { actionInput, actionOptions, actionResult, pluginId } from './plugins.ts
 export const maxGeneratedRounds = 12
 export const generatedRound = z.strictObject({
   value: actionInput,
+  origin: pluginId.optional(),
   options: actionOptions,
   result: actionResult.options[1],
 })

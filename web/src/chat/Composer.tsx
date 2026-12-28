@@ -49,6 +49,7 @@ type Props = {
   focus: () => void
   open: (id: 'preview' | 'auto' | 'commands' | 'as' | 'hint') => void
   writeLine: (draft: Draft) => void
+  onPicture: (text: string, unmatched: () => void) => boolean
   onCommand: (name: string, argument: string) => boolean
 }
 
@@ -79,6 +80,7 @@ export function Composer({
   focus,
   open,
   writeLine,
+  onPicture,
   onCommand,
 }: Props) {
   const formId = useId()
@@ -114,10 +116,14 @@ export function Composer({
     if (hasInput) editorSubmit('composer')
     const command = mode === 'ask' && !target && !images?.length && /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text.trim())
     if (command && onCommand(command[1]!, command[2] ?? '')) return
-    if (mode === 'ask' && (target || !writeOnly)) {
-      if (hasInput) generate({ type: 'ask', text, target, images })
-      else if (!text && leaf) generate({ type: 'follow', target })
-    } else if (hasInput) writeLine(draft)
+    if (mode === 'ask' && !command && !target && !images?.length && onPicture(text, submit)) return
+    submit()
+    function submit() {
+      if (mode === 'ask' && (target || !writeOnly)) {
+        if (hasInput) generate({ type: 'ask', text, target, images })
+        else if (!text && leaf) generate({ type: 'follow', target })
+      } else if (hasInput) writeLine(draft)
+    }
   }
   return (
     <div className="composer" hidden={hidden}>

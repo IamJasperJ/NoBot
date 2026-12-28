@@ -3,11 +3,13 @@ import type { ChatCursor } from '../chats/store.ts'
 import type { Timeline } from '../chats/timeline.ts'
 import { DomainError } from '../i18n/index.ts'
 import { logFailure } from '../runtime/log.ts'
+import type { actionCard } from './image-input.ts'
 import type { actionIdentity } from './input.ts'
 import { pluginTask } from './task.ts'
 
 type Message = Readonly<ReturnType<Timeline['actionMessage']>>
-type Identity = ReturnType<typeof actionIdentity> & Pick<ActionOptions, 'source' | 'overrides'>
+type Identity = ReturnType<typeof actionIdentity> &
+  Pick<ActionOptions, 'source' | 'overrides'> & { card?: ReturnType<typeof actionCard> }
 export interface ActionContext extends Identity {
   readonly worldId: number
   readonly chatId: number

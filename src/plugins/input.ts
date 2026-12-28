@@ -5,6 +5,7 @@ import type { ChatCursor, ChatStore } from '../chats/store.ts'
 import { DomainError } from '../i18n/index.ts'
 import { completionOptions } from '../providers/completions.ts'
 import { defaultModel } from '../providers/models.ts'
+import { imageInput } from '../runtime/image-input.ts'
 import { worldRules } from '../worlds/world.ts'
 
 export function actionCast(store: ChatStore, chat: ChatCursor, actor?: string) {
@@ -62,23 +63,25 @@ export function actionIdentity(store: ChatStore, chat: ChatCursor, actor?: strin
   }
 }
 
-// The model receives the displayed task and the user's reviewed draft only, never the roleplay history.
+// Send only the selected material. Avatar captioning requires separate consent.
 export async function rewriteInput(
   store: ChatStore,
   chat: ChatCursor,
   text: string,
   instruction: string,
   signal: AbortSignal,
+  avatar?: string,
 ) {
   const name = store.options(chat).model || store.preferences.read().model || defaultModel
   const { models, modelRequest } = store.catalog
   const { model, apiKey, connection, transport } = await modelRequest(name)
   const options = { apiKey, signal, fetch: transport, maxTokens: Math.min(1024, model.maxTokens) }
+  if (avatar && !model.input.includes('image')) throw new DomainError('PLUGIN_VISION_REQUIRED')
   const context = {
-    messages: [
+    messages: imageInput(store.images)([
       { role: 'system' as const, content: instruction, timestamp: 0 },
-      { role: 'user' as const, content: text, timestamp: 0 },
-    ],
+      { role: 'user' as const, content: text, timestamp: 0, ...(avatar && { images: [avatar] }) },
+    ]),
   }
   try {
     const reply =

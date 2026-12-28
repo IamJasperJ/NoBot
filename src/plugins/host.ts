@@ -1,3 +1,5 @@
+import type { z } from 'zod'
+import { type imageTrigger, triggerResult } from '../../shared/image-input.ts'
 import {
   type ActionOptions,
   type InputSource,
@@ -9,6 +11,7 @@ import {
   type ResourceRequest,
   resolveValues,
   resourceResult,
+  visibleSetting,
 } from '../../shared/plugins.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
 import type { HookScope } from '../hooks/bus.ts'
@@ -17,8 +20,9 @@ import { logFailure } from '../runtime/log.ts'
 import type { SecretUpdate } from '../storage/plugin-settings.ts'
 import { configuration, secretBindings, secretSnapshot } from './configuration.ts'
 import type { DiscoveryIssue } from './directory.ts'
+import { actionCard, type Preparation, prepareImageInput } from './image-input.ts'
 import { actionIdentity, rewriteInput, sourceText } from './input.ts'
-import { type Instance, type PluginLoader, prepareInstance, retire } from './instance.ts'
+import { type ImageSubmit, type Instance, type PluginLoader, prepareInstance, retire } from './instance.ts'
 import { pluginTask } from './task.ts'
 
 interface Entry {
@@ -33,6 +37,7 @@ interface Entry {
 
 export class PluginHost {
   issues: DiscoveryIssue[] = []
+  submitImage?: ImageSubmit
   private readonly store: ChatStore
   private readonly t: Translator
   private readonly pendingRuns: () => Promise<void>[]
@@ -85,6 +90,7 @@ export class PluginHost {
     return {
       ...entry.manifest,
       ...entry.state,
+      ...(entry.instance?.imageTool && { imageTool: true }),
       active: !!entry.instance,
       error: entry.error && this.t(entry.error),
       ...(secrets.length > 0 && { secrets }),
@@ -129,6 +135,59 @@ export class PluginHost {
     }
   }
 
+  async trigger(id: string, action: string, data: z.infer<typeof imageTrigger>, parent: AbortSignal) {
+    const entry = this.entries.get(id)
+    const handler = entry?.instance?.inputs.get(action)
+    const spec = entry?.manifest.actions.find((a) => a.id === action && a.placement === 'chat')?.input
+    if (!entry?.instance || !handler || !spec?.images) throw new DomainError('PLUGIN_ACTION_INVALID')
+    if (
+      data.command
+        ? !spec.commands?.includes(data.command)
+        : !spec.intercept || !visibleSetting({ when: spec.intercept }, entry.state.values, entry.manifest.settings)
+    )
+      throw new DomainError('PLUGIN_ACTION_INVALID')
+    const caller = AbortSignal.any([parent, entry.instance.interaction.signal])
+    const result = triggerResult.parse(
+      await pluginTask(caller, 10000, (signal) =>
+        handler({ stage: 'trigger', ...data, settings: entry.manifest.settings }, signal),
+      ),
+    )
+    if (
+      result.kind === 'settings' &&
+      (!data.command ||
+        Object.keys(result.patch).some((k) => !spec.commandSettings?.includes(k)) ||
+        !resolveValues(entry.manifest.settings, result.patch))
+    )
+      throw new DomainError('PLUGIN_ACTION_INVALID')
+    return result
+  }
+
+  async plan(
+    id: string,
+    action: string,
+    chat: ChatCursor,
+    messageId: number | undefined,
+    request: Preparation,
+    parent: AbortSignal,
+    progress?: (text: string) => void,
+  ) {
+    const entry = this.entries.get(id)
+    const handler = entry?.instance?.inputs.get(action)
+    const spec = entry?.manifest.actions.find(
+      (a) => a.id === action && a.placement === (messageId ? 'message' : 'chat'),
+    )?.input
+    if (!entry?.instance || !spec?.images) throw new DomainError('PLUGIN_ACTION_INVALID')
+    if (!handler) return
+    const key = spec.avatarSetting
+    const allowAvatar =
+      !!key &&
+      (entry.state.values[key] === true || (request.origin === 'command' && request.parameters?.[key] === true))
+    const caller = AbortSignal.any([parent, entry.instance.interaction.signal, this.closing.signal])
+    return pluginTask(caller, 120000, (signal) =>
+      prepareImageInput(this.store, chat, messageId, spec, handler, request, signal, allowAvatar, progress),
+    )
+  }
+
   async prepare(
     id: string,
     action: string,
@@ -136,7 +195,7 @@ export class PluginHost {
     messageId: number | undefined,
     parent: AbortSignal,
     actor: string | undefined,
-    request: { source: InputSource } | { rewrite: string },
+    request: { source: InputSource } | { rewrite: string; mode?: InputSource },
   ) {
     const entry = this.entries.get(id)
     const placement = messageId === undefined ? 'chat' : 'message'
@@ -150,6 +209,18 @@ export class PluginHost {
       const custom = input.rewriteField ? entry.state.values[input.rewriteField] : undefined
       const instruction = typeof custom === 'string' && custom.trim() ? custom.trim() : input.rewrite
       try {
+        if (entry.instance.inputs.has(action)) {
+          const plan = await this.plan(
+            id,
+            action,
+            chat,
+            messageId,
+            { manual: true, value: request.rewrite, source: request.mode, actor },
+            parent,
+          )
+          if (!plan) throw new DomainError('PLUGIN_ACTION_INVALID')
+          return plan.value
+        }
         return await pluginTask(caller, 120000, (signal) =>
           rewriteInput(this.store, chat, request.rewrite, instruction, signal),
         )
@@ -186,6 +257,7 @@ export class PluginHost {
       throw new DomainError('PLUGIN_ACTION_INVALID')
     const identity = {
       ...actionIdentity(this.store, chat, actor, avatars),
+      ...(enabled?.cardExtension && { card: actionCard(this.store, chat, actor, enabled.cardExtension) }),
       source,
       overrides: Object.freeze(overrides),
     }
@@ -233,6 +305,7 @@ export class PluginHost {
           keys,
           this.closing.signal,
           entry.order,
+          this.submitImage,
         )
       }
       if (this.closing.signal.aborted) throw new Conflict('PLUGIN_BUSY')

@@ -1,5 +1,6 @@
 import type { Hono } from 'hono'
 import { z } from 'zod'
+import { imageTrigger } from '../../shared/image-input.ts'
 import {
   actionInput,
   actionOptions,
@@ -25,11 +26,26 @@ export function pluginRoutes(app: Hono, host: PluginHost, services: Services) {
   )
   const path = '/api/worlds/:world/chats/:chat/plugin-actions/:pluginId/:actionId'
   const base = z.strictObject({ revision: rev, messageId: id.optional(), actor: z.string().uuid().optional() })
+  app.post(`${path}/trigger`, async (c) => {
+    const data = await input(c, base.extend({ trigger: imageTrigger }))
+    cursor(c, services, data.revision)
+    return c.json(
+      await host.trigger(
+        pluginId.parse(c.req.param('pluginId')),
+        pluginId.parse(c.req.param('actionId')),
+        data.trigger,
+        c.req.raw.signal,
+      ),
+    )
+  })
   app.post(`${path}/prepare`, async (c) => {
     const data = await input(
       c,
       base.extend({
-        task: z.union([z.strictObject({ source: inputSource }), z.strictObject({ rewrite: actionInput })]),
+        task: z.union([
+          z.strictObject({ source: inputSource }),
+          z.strictObject({ rewrite: actionInput, mode: inputSource.optional() }),
+        ]),
       }),
     )
     const chat = cursor(c, services, data.revision)

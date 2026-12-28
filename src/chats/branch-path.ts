@@ -11,17 +11,18 @@ export const ancestors = (limit = -1) => `
 `
 // Jump from each segment end to the parent of its first message to avoid visiting every intermediate node.
 // Use segments for range queries. Pagination uses ancestors with a row limit.
-export const selectedSegments = (limit = -1) => `
-  WITH RECURSIVE selected(first_id,last_id) AS MATERIALIZED (
-    SELECT (SELECT max(first_id) FROM story_segments WHERE chat_id=$chat AND first_id<=m.id),m.id
+export const segmentPaths = (roots: string, limit = -1) => `
+  WITH RECURSIVE selected(owner_id,first_id,last_id) AS MATERIALIZED (
+    SELECT m.chat_id,(SELECT max(first_id) FROM story_segments WHERE chat_id=m.chat_id AND first_id<=m.id),m.id
       FROM messages m JOIN chats c ON c.id=m.chat_id
-      WHERE c.world_id=$world AND m.chat_id=$chat AND m.id=$leaf
+      WHERE c.world_id=$world AND ${roots}
     UNION ALL
-    SELECT (SELECT max(first_id) FROM story_segments WHERE chat_id=$chat AND first_id<=m.parent_id),m.parent_id
+    SELECT m.chat_id,(SELECT max(first_id) FROM story_segments WHERE chat_id=m.chat_id AND first_id<=m.parent_id),m.parent_id
       FROM selected s CROSS JOIN messages m ON m.id=s.first_id
-      WHERE m.chat_id=$chat AND m.parent_id IS NOT NULL
+      WHERE m.chat_id=s.owner_id AND m.parent_id IS NOT NULL
     LIMIT ${Number.isSafeInteger(limit) ? limit : -1}
   )
 `
 
+export const selectedSegments = (limit = -1) => segmentPaths('m.chat_id=$chat AND m.id=$leaf', limit)
 export const segments = selectedSegments()

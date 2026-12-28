@@ -1,4 +1,5 @@
 import {
+  actionInput,
   type PluginManifest,
   type PluginPanel,
   type PluginValues,
@@ -8,15 +9,32 @@ import {
 } from '../../shared/plugins.ts'
 import type { ChatStore } from '../chats/store.ts'
 import type { HookScope, Hooks } from '../hooks/bus.ts'
+import type { HookTool } from '../hooks/tools.ts'
 import { DomainError } from '../i18n/index.ts'
 import type { VariableDocuments } from '../variables/documents.ts'
 import { type ActionHandler, Actions } from './actions.ts'
 import { Bindings } from './bindings.ts'
+import { type ImageInputHandler, imageHistory } from './image-input.ts'
 import { pluginTask } from './task.ts'
 
 type ResourceHandler = (request: ResourceRequest, signal: AbortSignal) => Promise<ResourceResult> | ResourceResult
 
+export type ImageSubmit = (
+  plugin: string,
+  action: string,
+  chatId: number,
+  worldId: number,
+  actor: string | undefined,
+  input: string,
+) => void
 export interface PluginContext {
+  readonly imageInput: (id: string, handler: ImageInputHandler) => void
+  readonly imageTool: (action: string, tool: HookTool, scope?: HookScope) => () => void
+  readonly imagePrompt: (
+    id: string,
+    fn: (items: ReturnType<typeof imageHistory>) => string | undefined,
+    scope?: HookScope,
+  ) => () => void
   readonly variables: ReturnType<VariableDocuments['plugin']>
   readonly panel: (
     options: Pick<PluginPanel, 'title' | 'html' | 'events' | 'permissions' | 'filters' | 'start'> & {
@@ -38,6 +56,8 @@ export type PluginLoader = () => PluginModule | Promise<PluginModule>
 export interface Instance {
   panel?: PluginPanel
   resource?: ResourceHandler
+  inputs: Map<string, ImageInputHandler>
+  imageTool?: boolean
   actions: Actions
   bindings: Bindings
   lifetime: AbortController
@@ -60,8 +80,10 @@ export async function prepareInstance(
   secrets: Map<string, string>,
   parent: AbortSignal,
   order: HookScope,
+  submit?: ImageSubmit,
 ) {
   const instance: Instance = {
+    inputs: new Map(),
     actions: new Actions(manifest.actions),
     bindings: new Bindings(store.hooks.api, order),
     lifetime: new AbortController(),
@@ -79,6 +101,50 @@ export async function prepareInstance(
       deadline.throwIfAborted()
       await module.activate({
         hooks: instance.bindings.hooks,
+        imageInput: (id, handler) => {
+          check()
+          if (instance.inputs.has(id) || !manifest.actions.some((a) => a.id === id && a.input?.images))
+            throw new DomainError('PLUGIN_ACTION_INVALID')
+          instance.inputs.set(id, handler)
+        },
+        imageTool: (action, tool, scope) => {
+          check()
+          if (!submit || !manifest.actions.some((a) => a.id === action && a.placement === 'chat' && a.input?.images))
+            throw new DomainError('PLUGIN_ACTION_INVALID')
+          instance.imageTool = true
+          return instance.bindings.hooks.registerTool(
+            {
+              ...tool,
+              async execute(input, signal) {
+                if (input.chatId === null) return 'Image generation requires a saved chat.'
+                const value = actionInput.parse(await tool.execute(input, signal))
+                signal.throwIfAborted()
+                if (instance.interaction.signal.aborted) return 'This action is no longer active.'
+                try {
+                  submit(manifest.id, action, input.chatId, input.worldId, input.participantId ?? undefined, value)
+                  return 'Image request queued. The chat will display the result automatically.'
+                } catch (error) {
+                  if (error instanceof DomainError) return error.message
+                  throw error
+                }
+              },
+            },
+            scope,
+          )
+        },
+        imagePrompt: (id, fn, scope) => {
+          check()
+          if (!manifest.actions.some((a) => a.input?.images)) throw new DomainError('PLUGIN_ACTION_INVALID')
+          return instance.bindings.hooks.addPrompt(
+            id,
+            ({ chatId, worldId }) => {
+              if (chatId === null) return
+              const text = fn(imageHistory(store, store.cursor(chatId, worldId), manifest.id))
+              if (text) return { role: 'assistant', text, placement: 1 }
+            },
+            scope,
+          )
+        },
         signal,
         config: Object.freeze({ ...values }),
         variables: store.variables.documents.plugin(manifest.id, signal),

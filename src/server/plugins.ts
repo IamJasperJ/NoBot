@@ -12,8 +12,10 @@ import type { PluginHost } from '../plugins/host.ts'
 import { cursor, id, input, rev, type Services } from './input.ts'
 
 import { pluginDataRoutes } from './plugin-data.ts'
+import { pluginPanelRoute } from './plugin-panel.ts'
 
 export function pluginRoutes(app: Hono, host: PluginHost, services: Services) {
+  pluginPanelRoute(app, host)
   pluginDataRoutes(app, services)
   app.get('/api/plugins/issues', (c) => c.json(host.issues))
   app.post('/api/plugins/:pluginId/resources', async (c) =>

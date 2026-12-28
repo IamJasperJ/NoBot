@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { setImmediate as yieldToServer } from 'node:timers/promises'
+import { chatPageSize } from '../../shared/generation.ts'
 import { imagePrefix } from '../../shared/images.ts'
 import type { HookBus } from '../hooks/bus.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
@@ -189,7 +190,7 @@ export class Timeline {
     return this.page(chat, row.n === 13 ? Number(row.tail) : undefined, 24).filter((m) => !m.excluded)
   }
 
-  page(chat: ChatCursor, before?: number, limit = 60) {
+  page(chat: ChatCursor, before?: number, limit = chatPageSize) {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new DomainError('INVALID_PAGE_SIZE')
     let leaf = chat.leaf
     if (before !== undefined) {

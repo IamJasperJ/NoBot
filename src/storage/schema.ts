@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { assetSchema } from '../characters/asset-schema.ts'
+import { generatedImageSchema } from '../chats/generated-images.ts'
 import { groupSchema } from '../chats/group-schema.ts'
 import { illustrationSchema } from '../chats/illustrations.ts'
 import { bookSchema } from '../lore/book-schema.ts'
@@ -8,6 +9,7 @@ import { regexSchema } from '../regex/schema.ts'
 import { variableSchema } from '../variables/schema.ts'
 import { DEFAULT_WORLD_ID } from '../worlds/world.ts'
 import { transaction } from './database.ts'
+import { modelLibrarySchema } from './model-library.ts'
 
 // Initialize the core tables and default world only in an empty database. Existing chats can add feature tables.
 export function initializeChatDatabase(db: DatabaseSync) {
@@ -48,7 +50,9 @@ export function initializeChatDatabase(db: DatabaseSync) {
 }
 
 const additionalSchema = `
+  ${modelLibrarySchema}
   ${illustrationSchema}
+  ${generatedImageSchema}
   CREATE INDEX IF NOT EXISTS visible_messages_by_chat ON messages(chat_id,id) WHERE excluded=0;
   CREATE INDEX IF NOT EXISTS participants_by_character ON chat_participants(character_id,chat_id);
   CREATE TABLE IF NOT EXISTS group_chats (

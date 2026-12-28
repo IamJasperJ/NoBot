@@ -1,3 +1,6 @@
+export const recentModelLimit = 12
+export type ModelPreference = { model: string; alias: string; favorite: boolean; recent: boolean }
+
 export interface RequestFields {
   body?: Record<string, unknown>
   omit?: string[]

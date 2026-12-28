@@ -68,6 +68,7 @@ export const errors = {
   PLUGIN_DUPLICATE: ['插件标识重复。', 'This plugin identifier is already registered.'],
   PLUGIN_INVALID: ['插件清单无效，或接口版本不受支持。', 'Invalid plugin manifest or unsupported API version.'],
   PLUGIN_CONFIG: ['插件配置与字段定义不匹配。', 'The plugin configuration does not match its declared fields.'],
+  IMAGE_TASK_BUSY: ['绘图任务正在进行，请稍后重试。', 'Image generation is in progress. Try again shortly.'],
   PLUGIN_BUSY: ['插件状态正在变更，请稍后重试。', 'The plugin is changing state. Try again shortly.'],
   PLUGIN_FAILED: [
     '插件启用失败，请检查配置或查看服务端日志。',
@@ -173,6 +174,10 @@ export const errors = {
   CHAT_NO_PARTICIPANTS: ['当前会话还没有参与者。', 'This chat has no participants yet.'],
   CHAT_NOT_FOUND: ['当前世界中找不到这个会话。', 'Chat not found in the current world.'],
   CHAT_REOPEN_REQUIRED: ['会话已更新，请重新打开会话。', 'The chat has changed. Reopen it and try again.'],
+  RETRY_MODEL_CHANGED: [
+    '当前模型已更换，未重试。请确认模型后重新发送。',
+    'The selected model changed. Check it and send again. No retry was made.',
+  ],
   CHAT_REVISION_CONFLICT: [
     '会话已在别处更新，请刷新后重试。',
     'This chat was updated elsewhere. Refresh and try again.',
@@ -217,6 +222,22 @@ export const errors = {
   MODEL_OUTPUT_LIMIT: [
     '模型在生成正文前已达到输出上限。可提高最大回复长度或降低思考强度。',
     'The output limit was reached before any reply text was produced. Increase the output limit or lower reasoning effort.',
+  ],
+  MODEL_TOOL_MARKUP: [
+    '模型把工具调用写进了正文，本次回复未保存。',
+    'The model returned tool markup as reply text. This reply was not saved.',
+  ],
+  MODEL_INVALID_TOOL_CALL: [
+    '模型返回的工具调用格式或参数无效，已停止本次生成。',
+    'The model returned an invalid tool call or invalid arguments. Generation stopped.',
+  ],
+  MODEL_UNKNOWN_TOOL: [
+    '模型请求了当前不可用的工具，已停止本次生成。',
+    'The model requested a tool that is not available in this turn. Generation stopped.',
+  ],
+  MODEL_TRUNCATED_TOOL_CALL: [
+    '工具调用被输出长度限制截断，未执行这批调用。',
+    'The output limit interrupted a tool call. This batch was not executed.',
   ],
   MODEL_CONTENT_FILTERED: [
     '模型服务拦截了这次回复，请调整输入内容。',
@@ -469,6 +490,8 @@ export const en: Record<string, string> = {
   '用户名或密码格式无效。': 'Invalid username or password format.',
   '账号已切换，请刷新后重试。': 'The signed-in account changed. Refresh the page.',
   '服务器需要先初始化管理员。': 'Set up the administrator account first.',
+  '模型把工具调用写进了续写正文，原回复未修改。可在「生成设置 → 补全请求」中关闭「续写时使用上一条回复预填」后重试。':
+    'The continuation contained tool markup. The original reply is unchanged. Try disabling “Prefill continuations with the last reply” under Generation settings → Completion request.',
   ...Object.fromEntries(Object.values(errors)),
   分支: 'Branch',
   '任务已结束。': 'This task has ended.',

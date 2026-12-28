@@ -5,7 +5,9 @@ import { chatId, cursor, input, rev, type Services, worldId } from './input.ts'
 
 const grant = z.strictObject({ revision: rev, permissions: panelAccess, preset: z.string().uuid().optional() })
 const access = z.strictObject({ token: z.string().uuid() })
-const call = panelCall.extend(access.shape)
+const call = panelCall
+  .extend({ ...access.shape, history: z.string().uuid().nullable().optional() })
+  .refine((data) => data.history === undefined || data.op === 'messages.read')
 
 export function pluginDataRoutes(app: Hono, services: Services) {
   const { panels } = services

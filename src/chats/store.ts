@@ -22,6 +22,7 @@ import { PromptStore } from '../prompt/store.ts'
 import { localCatalog, type ModelCatalog } from '../providers/models.ts'
 import { RegexStore } from '../regex/store.ts'
 import { openLocalDatabase, transaction } from '../storage/database.ts'
+import { ModelLibrary } from '../storage/model-library.ts'
 import { PluginSettingsStore } from '../storage/plugin-settings.ts'
 import { PreferenceStore } from '../storage/preferences.ts'
 import { initializeChatDatabase } from '../storage/schema.ts'
@@ -33,6 +34,7 @@ import { WorldCharacterStore } from '../worlds/cast.ts'
 import { WorldStore } from '../worlds/store.ts'
 import { worldRules } from '../worlds/world.ts'
 import { ancestors } from './branch-path.ts'
+import { GeneratedImages } from './generated-images.ts'
 import { type GreetingChoice, type GreetingMember, greetingsFor } from './greetings.ts'
 import type { ChatOptions, Roster } from './group.ts'
 import { GroupProfiles } from './group-profiles.ts'
@@ -69,6 +71,7 @@ export class ChatStore {
   readonly lore: LoreStore
   readonly regex: RegexStore
   readonly timeline: Timeline
+  readonly generatedImages: GeneratedImages
   readonly images: ImageStore
   readonly atlas: AtlasStore
   readonly preferences: PreferenceStore
@@ -80,12 +83,14 @@ export class ChatStore {
   readonly variables: VariableStore
 
   readonly catalog: ModelCatalog
+  readonly modelLibrary: ModelLibrary
   constructor(db = openLocalDatabase('nobot'), catalog: ModelCatalog = localCatalog) {
     this.catalog = catalog
     this.db = db
     // Long branch copies run on a second connection. WAL lets readers keep their previous snapshot.
     if (db.location()) db.exec('PRAGMA journal_mode=WAL')
     initializeChatDatabase(db)
+    this.modelLibrary = new ModelLibrary(db)
     this.hooks = new HookBus(db)
     this.files = new ChatFiles(this, db)
     this.lore = new LoreStore(db, this.hooks)
@@ -99,6 +104,7 @@ export class ChatStore {
     this.groups = new GroupProfiles(db)
     this.regex = new RegexStore(db)
     this.timeline = new Timeline(db, this.hooks)
+    this.generatedImages = new GeneratedImages(db)
     this.images = new ImageStore(db)
     this.atlas = new AtlasStore(db, this.hooks)
     this.preferences = new PreferenceStore(db, this.hooks)
@@ -390,6 +396,7 @@ export class ChatStore {
   configure(chat: ChatCursor, options: Partial<ChatOptions>, roster?: Roster) {
     return this.transaction(() => {
       this.writeOptions(chat, options)
+      if (options.model) this.modelLibrary.use(options.model)
       if (roster && this.participants.setRoster(chat, roster).becameGroup) this.captureGroup(chat)
       return this.advance(
         { ...chat, syncWorldTime: options.syncWorldTime ?? chat.syncWorldTime },

@@ -26,6 +26,7 @@ import { configureAgent, configureGeneration, createChatAgent, readReply } from 
 
 import { GenerationTrace } from './diagnostics.ts'
 import { imageInput } from './image-input.ts'
+import { checkModelReply, ReplyStream } from './model-output.ts'
 
 type GenerationStep = Exclude<Operation, { type: 'auto' }> | { type: 'auto'; count: 1 }
 
@@ -95,10 +96,10 @@ export class ChatSession {
   private readonly restoreLimit: number
   private readonly replyListeners = new Set<(text: string) => void>()
   private readonly textListeners = new Set<(text: string) => void>()
-  private buffering = false
+  private stream?: ReplyStream
   private lastProgressAt = 0
   private runningAbort?: AbortController
-  private activeReport?: PromptReport
+  private activeRequest?: { report: PromptReport; validate: (message: AssistantMessage) => void }
   private readonly promptListeners = new Set<(report: PromptReport) => void>()
   private readonly speakerListeners = new Set<(event: TurnSpeaker) => void>()
 
@@ -131,12 +132,13 @@ export class ChatSession {
       const run = this.generation
       if (!run || run.finishedAt !== undefined) return
       if (advancesGeneration(event)) this.lastProgressAt = performance.now()
-      if (event.type === 'message_end' && event.message.role === 'assistant' && run.speaker && this.activeReport) {
+      if (event.type === 'message_end' && event.message.role === 'assistant' && run.speaker && this.activeRequest) {
+        const { report, validate } = this.activeRequest
+        this.activeRequest = undefined
         this.trace.received(event.message)
         const { input: inputTokens, output: outputTokens, cacheRead, cacheWrite } = event.message.usage
         const usage = { inputTokens, outputTokens, cacheRead, cacheWrite }
-        this.activeReport.usage = usage
-        this.activeReport = undefined
+        report.usage = usage
         const hooks = this.store.hooks
         if (hooks.has('request.finished'))
           hooks.emit('request.finished', {
@@ -146,21 +148,23 @@ export class ChatSession {
             stopReason: event.message.stopReason,
             ...usage,
           })
+        // Pi awaits message_end before dispatching the first tool in a batch.
+        validate(event.message)
       }
       if (event.type === 'message_end' || event.type === 'turn_start') block = ''
       if (
         event.type === 'message_update' &&
-        !this.buffering &&
+        this.stream &&
         (this.textListeners.size || this.store.hooks.has('generation.text'))
       ) {
         const part = event.assistantMessageEvent
         if (part.type === 'text_delta') {
           block += part.delta
-          this.publishText(part.delta)
+          this.streamText(part.delta)
         } else if (part.type === 'text_end') {
           // Some providers send the complete content only when the block ends.
           if (part.content.startsWith(block) && part.content.length > block.length)
-            this.publishText(part.content.slice(block.length))
+            this.streamText(part.content.slice(block.length))
           block = ''
         }
       }
@@ -251,10 +255,15 @@ export class ChatSession {
     return () => this.replyListeners.delete(listener)
   }
 
+  private streamText(delta: string) {
+    const text = this.stream?.append(delta)
+    if (text) this.publishText(text)
+  }
+
   private publishText(text: string) {
     const run = this.generation
     if (run?.speaker && this.store.hooks.has('generation.text'))
-      this.store.hooks.emit('generation.text', { ...run.speaker, runId: run.runId, text, buffered: this.buffering })
+      this.store.hooks.emit('generation.text', { ...run.speaker, runId: run.runId, text, buffered: !this.stream })
     for (const listener of this.textListeners) listener(text)
   }
 
@@ -619,12 +628,21 @@ export class ChatSession {
       const start = previous.length
       const continuing = plan.parent !== undefined && previous.at(-1)?.role === 'user'
       // Pi may stream prose before a tool call. Only the final answer belongs in the visible transcript.
-      this.buffering = !draft && (!!filter || gated || !!extensions || tools.length > 0)
+      if (draft || (!filter && !gated && !extensions && !tools.length)) this.stream = new ReplyStream()
       let guardError: unknown
       const alternatives = configureGeneration(this.agent, generation, prompt.policy, auth, (error, status) => {
         this.trace.response(status)
         guardError = error
       })
+      const validate = (message: AssistantMessage) => {
+        try {
+          checkModelReply(message, this.agent.state.tools, alternatives)
+        } catch (error) {
+          // Pi converts listener failures to generic error messages. Retain the original domain error.
+          guardError = error
+          throw error
+        }
+      }
       if (prompt.prepare) {
         await prompt.prepare(signal)
         check()
@@ -668,9 +686,10 @@ export class ChatSession {
           this.lastProgressAt = performance.now()
           run.requests++
           loreEffects = effects
-          this.activeReport = { ...report, speakerId: run.speakerId }
-          reports.push(this.activeReport)
-          for (const listener of this.promptListeners) listener(this.activeReport)
+          const receipt = { ...report, speakerId: run.speakerId }
+          this.activeRequest = { report: receipt, validate }
+          reports.push(receipt)
+          for (const listener of this.promptListeners) listener(receipt)
           if (hooks.has('request.started'))
             hooks.emit('request.started', { ...request, tokenSource: report.tokenSource })
           return turn.toWire(wire)
@@ -719,7 +738,8 @@ export class ChatSession {
         step.stopReason = alternative.truncated ? 'length' : 'stop'
         siblings.push({ steps: [step], original: raw === text ? undefined : raw })
       }
-      if (this.buffering) this.publishText(final)
+      const remainder = this.stream ? this.stream.finish(result.reply.content) : final
+      if (remainder) this.publishText(remainder)
       for (const listener of this.replyListeners) listener(final)
       this.checkOutcome(run)
       let question: PlayerMessage | undefined
@@ -753,8 +773,8 @@ export class ChatSession {
       }
     } finally {
       clearTimeout(timer)
-      this.buffering = false
-      this.activeReport = undefined
+      this.stream = undefined
+      this.activeRequest = undefined
       this.agent.beforeToolCall = beforeTool
       this.agent.transformContext = undefined
       if (this.agent.state.tools !== tools) this.agent.state.tools = tools
@@ -827,6 +847,7 @@ export class ChatSession {
       if (!draft)
         this.chat = store.transaction(() => {
           check()
+          store.modelLibrary.use(model)
           if (input.type === 'continue') {
             const reply = replies[0]!
             const next = store.play.extend(this.chat!, reply)

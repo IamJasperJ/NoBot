@@ -98,7 +98,14 @@ export class Workspaces {
       const signal = AbortSignal.any([request.signal, controller.signal])
       // The Node adapter supplies a lazy Request. Forward the stream once, without account cookies or authorization headers.
       const headers = new Headers()
-      for (const name of ['content-type', 'content-length', 'transfer-encoding', 'sec-fetch-dest']) {
+      for (const name of [
+        'content-type',
+        'content-length',
+        'transfer-encoding',
+        'sec-fetch-dest',
+        'x-nobot-run',
+        'if-none-match',
+      ]) {
         const value = request.headers.get(name)
         if (value !== null) headers.set(name, value)
       }

@@ -1,0 +1,15 @@
+.prompt-stat {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 8px;
+  align-items: baseline;
+  border-bottom: 1px solid var(--line);
+  padding: 0.42em 0;
+  font-size: 0.9em;
+  font-variant-numeric: tabular-nums;
+}
+.prompt-stat small {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}

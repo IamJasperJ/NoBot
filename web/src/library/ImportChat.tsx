@@ -1,0 +1,83 @@
+import { type FormEvent, useState } from 'react'
+import { type PanelProps, request, useAction } from '../api.ts'
+import { useT } from '../i18n.ts'
+import { selection } from '../queries/resources.ts'
+import { SessionCast, useNewSession } from './NewSession.tsx'
+
+export function ImportChat(props: PanelProps) {
+  const { world, open, busy } = props
+  const t = useT()
+  const { run, pending } = useAction(props, ...selection, 'roster')
+  const session = useNewSession()
+  const [file, choose] = useState<File>()
+  const branches = world.rules.allowBranches
+  function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    if (!file || pending || busy) return
+    const data = new FormData(e.currentTarget)
+    const title = String(data.get('title') ?? '').trim() || undefined
+    const swipes = branches && data.has('swipes')
+    run(
+      async () => {
+        if (file.size > 12 * 1024 * 1024) throw new Error(t('文件过大。'))
+        const bytes = await file.arrayBuffer()
+        let history: string
+        try {
+          history = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+        } catch {
+          throw new Error(t('请使用 UTF-8 编码的 JSONL 文件。'))
+        }
+        if (history.length > 10_000_000) throw new Error(t('文件过大。'))
+        await request(`/worlds/${world.world.id}/chats`, 'POST', {
+          history,
+          swipes,
+          roster: session.roster,
+          options: { ...session.options, title },
+        })
+      },
+      () => {
+        open(null)
+        props.notify(t('已导入为独立会话'))
+      },
+    )
+  }
+  return (
+    <form onSubmit={submit}>
+      <fieldset className="stack" disabled={pending || busy}>
+        <strong>{world.world.name}</strong>
+        <small>{t('导入在当前世界创建独立会话。原聊天保持不变，图片引用需要本地已有对应图片。')}</small>
+        <label className="field">
+          {t('聊天记录文件')}
+          <input
+            required
+            type="file"
+            accept=".jsonl,.ndjson,application/x-ndjson"
+            onChange={(e) => choose(e.target.files?.[0])}
+          />
+        </label>
+        <label className="field">
+          {t('导入后的标题')}
+          <input name="title" maxLength={120} placeholder={t('留空沿用文件标题')} />
+        </label>
+        {branches ? (
+          <label>
+            <input type="checkbox" name="swipes" defaultChecked />
+            {t('同时导入备选回复')}
+          </label>
+        ) : (
+          <small>{t('自建世界只导入选中的剧情。')}</small>
+        )}
+        <SessionCast session={session} world={world} />
+        <small>{t('按姓名和身份匹配选中的成员。未匹配的消息保留原署名，不会自动创建角色卡。')}</small>
+        <div className="row">
+          <button type="button" onClick={() => open('chats')}>
+            {t('返回会话管理')}
+          </button>
+          <button type="submit" className="primary" disabled={!file}>
+            {t(pending ? '正在导入…' : '导入为新会话')}
+          </button>
+        </div>
+      </fieldset>
+    </form>
+  )
+}

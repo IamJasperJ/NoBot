@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
+import type { GeneratedRound } from '../../shared/generated-images.ts'
 import { segments } from '../chats/branch-path.ts'
 import { selectChat, selectWorld } from '../chats/selection.ts'
 import type { ChatCursor } from '../chats/store.ts'
@@ -18,8 +19,12 @@ export interface ForkRequest {
 function copyRoster(db: DatabaseSync, from: number, to: number) {
   const insert = db.prepare(`INSERT INTO chat_participants(id,chat_id,character_id,controller,overrides,position,muted)
     SELECT ?,?,character_id,controller,overrides,position,muted FROM chat_participants WHERE chat_id=? AND id=?`)
-  for (const { id } of db.prepare('SELECT id FROM chat_participants WHERE chat_id=? ORDER BY rowid').all(from))
-    insert.run(randomUUID(), to, from, String(id))
+  const participants = new Map<string, string>()
+  for (const { id } of db.prepare('SELECT id FROM chat_participants WHERE chat_id=? ORDER BY rowid').all(from)) {
+    const copied = randomUUID()
+    participants.set(String(id), copied)
+    insert.run(copied, to, from, String(id))
+  }
   db.prepare('INSERT INTO group_chats(chat_id) SELECT ? FROM group_chats WHERE chat_id=?').run(to, from)
   db.prepare('INSERT INTO chat_group_settings SELECT ?,generation FROM chat_group_settings WHERE chat_id=?').run(
     to,
@@ -29,6 +34,7 @@ function copyRoster(db: DatabaseSync, from: number, to: number) {
     SELECT ?,world_id,group_id FROM group_sessions WHERE chat_id=?`).run(to, from)
   // Preserve only the chat-local byline ID for former speakers. Never recreate deleted characters.
   db.prepare('INSERT INTO retired_speakers(chat_id,id) SELECT ?,id FROM retired_speakers WHERE chat_id=?').run(to, from)
+  return participants
 }
 
 // A copied lore entry receives a new ID. Rebind its activation history without touching embedded card keys.
@@ -66,7 +72,7 @@ function copyLore(db: DatabaseSync, chat: ChatCursor, to: number, base: number) 
   }
 }
 
-function copyStory(db: DatabaseSync, chat: ChatCursor, to: number, target: number) {
+function copyStory(db: DatabaseSync, chat: ChatCursor, to: number, target: number, participants: Map<string, string>) {
   // Materialize only IDs, never message bodies. Parent IDs are lower than their children, even across swipes.
   db.exec('CREATE TEMP TABLE fork_path(ordinal INTEGER PRIMARY KEY, source INTEGER NOT NULL UNIQUE)')
   const path = db.prepare(`${segments} INSERT INTO temp.fork_path(source)
@@ -115,6 +121,28 @@ function copyStory(db: DatabaseSync, chat: ChatCursor, to: number, target: numbe
   db.prepare(`INSERT INTO variable_documents(scope,owner,world_id,message_id,version,data)
     SELECT 'message',CAST(CAST(? AS INTEGER)+f.ordinal AS TEXT),v.world_id,?+f.ordinal,v.version,v.data FROM temp.fork_path f
     CROSS JOIN variable_documents v ON v.message_id=f.source WHERE v.scope='message'`).run(base, base)
+  // Standalone images before the opening message have no anchor. Other images follow only messages copied to the new chat; redraws use the new chat's character IDs.
+  const images = db.prepare(`SELECT g.id,g.rounds,f.ordinal FROM generated_images g
+    LEFT JOIN temp.fork_path f ON f.source=g.anchor_id
+    WHERE g.chat_id=? AND (g.anchor_id IS NULL OR f.ordinal IS NOT NULL) ORDER BY g.rowid`)
+  const insertImage = db.prepare(`INSERT INTO generated_images
+    (id,chat_id,anchor_id,message_id,plugin_id,action_id,created_at,rounds,selected)
+    SELECT $id,$chat,$anchor,CASE WHEN message_id IS NOT NULL THEN $anchor END,plugin_id,action_id,created_at,$rounds,selected
+    FROM generated_images WHERE id=$source`)
+  for (const row of images.iterate(chat.id)) {
+    const rounds = JSON.parse(String(row.rounds)) as GeneratedRound[]
+    for (const { options } of rounds) {
+      // Departed characters retain their historical IDs so clearing them does not route redraw requests to another character.
+      if (options.actor && participants.has(options.actor)) options.actor = participants.get(options.actor)
+    }
+    insertImage.run({
+      id: randomUUID(),
+      chat: to,
+      anchor: row.ordinal === null ? null : base + Number(row.ordinal),
+      rounds: JSON.stringify(rounds),
+      source: String(row.id),
+    })
+  }
   copyLore(db, chat, to, base)
   db.exec('DROP TABLE temp.fork_path')
   return base + count
@@ -139,7 +167,7 @@ export function forkChat(db: DatabaseSync, { chat, messageId, title }: ForkReque
       FROM chats WHERE id=? AND world_id=?`)
       .run(title, Date.now(), chat.id, chat.worldId)
     const id = Number(row.lastInsertRowid)
-    copyRoster(db, chat.id, id)
+    const participants = copyRoster(db, chat.id, id)
     // A fork starts with independent copies of the original rules and grants.
     db.prepare(
       'INSERT INTO regex_rules(chat_id,revision,rules) SELECT ?,revision,rules FROM regex_rules WHERE chat_id=?',
@@ -149,7 +177,7 @@ export function forkChat(db: DatabaseSync, { chat, messageId, title }: ForkReque
     db.prepare('INSERT INTO regex_paused SELECT ? FROM regex_paused WHERE chat_id=?').run(id, chat.id)
     db.prepare(`INSERT INTO preset_regex(chat_id,preset_id,fingerprint,enabled)
       SELECT ?,preset_id,fingerprint,enabled FROM preset_regex WHERE chat_id=?`).run(id, chat.id)
-    const leaf = copyStory(db, chat, id, messageId)
+    const leaf = copyStory(db, chat, id, messageId, participants)
     db.prepare('UPDATE chats SET active_leaf_id=? WHERE id=?').run(leaf, id)
     selectWorld(db, chat.worldId)
     selectChat(db, chat.worldId, id)

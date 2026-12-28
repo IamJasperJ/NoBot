@@ -1,0 +1,40 @@
+.command-catalog {
+  display: grid;
+  gap: 4px;
+  grid-template-columns: repeat(auto-fit, minmax(min(205px, 100%), 1fr));
+  margin-top: 8px;
+}
+.command-catalog button {
+  padding: 7px 9px;
+  font-size: 13px;
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  justify-content: start;
+  text-align: left;
+  border: 0;
+  background: var(--soft);
+}
+.command-catalog span {
+  color: var(--ui-muted);
+  overflow-wrap: anywhere;
+}
+.quick-row {
+  border-top: 1px solid var(--rule);
+  padding-block-start: 8px;
+  display: grid;
+  gap: 6px;
+}
+.quick-row .row input {
+  flex: 1;
+}
+.quick-source {
+  margin: 0;
+  background: var(--soft);
+  padding: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 22dvh;
+  overflow: auto;
+  border-radius: 6px;
+}

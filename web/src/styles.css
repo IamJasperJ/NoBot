@@ -1,30 +1,33 @@
 :root {
   font:
-    15px / 1.4 system-ui,
+    15px / 1.45 -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    system-ui,
     sans-serif;
   color-scheme: dark;
-  background: #1d1e20;
-  --panel: #1d1e20;
-  --text: #e5e6e8;
-  --muted: #a6a7ac;
+  background: #141519;
+  --panel: #0d0e11;
+  --text: #e6e7eb;
+  --muted: #a8acb6;
   --quote: #efb16c;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 :root[data-theme="light"] {
   color-scheme: light;
-  background: #f7f7f8;
+  background: #f5f6f8;
   --panel: #ffffff;
-  --text: #252629;
-  --muted: #6c7078;
+  --text: #21242b;
+  --muted: #636976;
   --quote: #965219;
 }
 body,
 .workspace {
-  --accent: var(--quote);
+  --accent: light-dark(#355fc5, #a6bfff);
   --danger: light-dark(#a31a21, #ffaaa6);
-  --field: light-dark(#00000008, #0000004d);
-  --line: light-dark(#0003, #0008);
+  --field: light-dark(#131c3606, #e0eaff0b);
+  --line: light-dark(#171e321f, #d4ddff29);
   --tint: color-mix(in srgb, var(--text) 8%, transparent);
   --hover: color-mix(in srgb, var(--text) 7%, transparent);
   --shadow: light-dark(#0003, #000b);
@@ -34,7 +37,7 @@ body,
 * {
   box-sizing: border-box;
   scrollbar-width: thin;
-  scrollbar-color: light-dark(#0004, #afafaf99) transparent;
+  scrollbar-color: color-mix(in srgb, currentColor 20%, transparent) transparent;
 }
 body,
 h1,
@@ -90,9 +93,9 @@ button,
 select,
 textarea,
 input:not([type="range"], [type="file"], [type="checkbox"], [type="radio"]) {
-  padding: 3px 5px;
+  padding: 5px 8px;
   border: 1px solid var(--line);
-  border-radius: 5px;
+  border-radius: 8px;
   background-color: var(--field);
 }
 :is(select, textarea, input):not([type="checkbox"], [type="radio"]) {
@@ -118,6 +121,7 @@ option {
 textarea {
   padding: 5px 10px;
   resize: vertical;
+  line-height: 1.55;
 }
 input[type="file"]::file-selector-button,
 button,
@@ -130,20 +134,23 @@ input[type="checkbox"] {
   display: grid;
   place-items: center;
   border: 1px solid var(--muted);
-  border-radius: 3px;
-  box-shadow: inset 0 0 2px var(--shadow);
-  background: light-dark(#eee, #fafaf5);
+  border-radius: 4px;
+  background: var(--panel);
   width: 15px;
   height: 15px;
   flex: none;
   margin: 3px;
   accent-color: var(--text);
 }
+input[type="checkbox"]:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
 input[type="checkbox"]:checked::after {
   content: "";
   width: 8px;
   height: 4px;
-  border: solid #181818;
+  border: solid var(--panel);
   border-width: 0 0 2px 2px;
   transform: translateY(-1px) rotate(-51deg);
 }
@@ -155,11 +162,15 @@ input[type="range"] {
   background: transparent;
   cursor: ew-resize;
   height: 22px;
-  --track: color-mix(in srgb, var(--text) 40%, var(--panel));
-  --rail: linear-gradient(to right, var(--muted) var(--progress, 0%), var(--track) var(--progress, 0%));
+  --track: color-mix(in srgb, var(--text) 16%, var(--panel));
+  --fill: linear-gradient(
+    to right,
+    var(--ui-muted, var(--muted)) var(--progress, 0%),
+    var(--track) var(--progress, 0%)
+  );
 }
 input[type="range"]::-webkit-slider-runnable-track {
-  background: var(--rail);
+  background: var(--fill);
   height: 3px;
   border-radius: 3px;
 }
@@ -172,7 +183,7 @@ input[type="range"]::-webkit-slider-thumb {
   margin-top: -5px;
 }
 input[type="range"]::-moz-range-track {
-  background: var(--rail);
+  background: var(--fill);
   height: 3px;
   border-radius: 3px;
 }
@@ -206,7 +217,10 @@ button svg {
   border: none;
 }
 button.primary {
-  font-weight: 600;
+  background: var(--text);
+  color: var(--panel);
+  border-color: transparent;
+  font-weight: 550;
 }
 button[aria-pressed="true"] {
   background: var(--tint);
@@ -219,12 +233,15 @@ button[aria-disabled="true"] {
 button:enabled:hover {
   background-color: var(--hover);
 }
+button.primary:enabled:hover {
+  background-color: color-mix(in srgb, var(--text) 85%, var(--panel));
+}
 .danger,
 [role="alert"] {
   color: var(--danger);
 }
 :focus-visible {
-  outline: 1px solid var(--text);
+  outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 fieldset {
@@ -326,7 +343,7 @@ label:has(> input[type="checkbox"]) {
 .prose {
   font-size: var(--reading-size);
   line-height: var(--reading-line);
-  font-weight: 500;
+  font-weight: 400;
   overflow-wrap: anywhere;
 }
 .prose em {
@@ -350,7 +367,7 @@ main.gate,
   padding: 10px;
 }
 dialog::backdrop {
-  background: #000a;
+  background: light-dark(#12151f42, #0009);
 }
 .gate {
   margin: 20vh auto;

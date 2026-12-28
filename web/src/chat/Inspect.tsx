@@ -10,8 +10,8 @@ import { useT } from '../i18n.ts'
 import { generationContext } from '../macro-view.ts'
 import { GreetingPicker } from './GreetingPicker.tsx'
 import { MessageImages } from './Images.tsx'
-import { alternatives, isReply, type Variant } from './Message.tsx'
 import { Diagnostics } from './Reports.tsx'
+import { alternatives, canRetry, useReplyOptions, type Variant } from './replies.ts'
 
 export function Versions({ chat, id, choose }: { chat: Chat; id?: number; choose: (target: number) => void }) {
   const t = useT()
@@ -254,22 +254,20 @@ export function Preview({
   allowBranches: boolean
 }) {
   const t = useT()
-  const last = chat.messages.at(-1)
-  const actors = chat.members.filter((m) => m.controller === 'ai')
+  const { last, actors, autoBlocked, canContinue } = useReplyOptions(chat)
   const modes: { label: string; operation: Operation }[] = []
   if (text.trim() || images?.length) modes.push({ label: t('发送'), operation: { type: 'ask', text, images } })
   if (last) {
     modes.push({ label: t('让角色接话'), operation: { type: 'follow' } })
-    if (isReply(last) && !last.excluded) {
+    if (canContinue) {
       modes.push({ label: t('续写'), operation: { type: 'continue' } })
-      if (allowBranches && last.parentId !== null)
+      if (canRetry(last, allowBranches))
         modes.push(
           { label: t('重新生成'), operation: { type: 'retry', mode: 'regenerate', id: last.id } },
           { label: t('生成备选'), operation: { type: 'retry', mode: 'swipe', id: last.id } },
         )
     }
-    if (actors.filter((m) => !m.muted).length > 1 && chat.options.mode !== 'manual')
-      modes.push({ label: t('自动接话'), operation: { type: 'auto', count: 1 } })
+    if (!autoBlocked) modes.push({ label: t('自动接话'), operation: { type: 'auto', count: 1 } })
     modes.push({ label: t('剧情摘要'), operation: { type: 'summarize' } })
   }
   modes.push({ label: t('代拟我的台词'), operation: { type: 'impersonate' } })

@@ -32,6 +32,32 @@ async function png(page, width = 48) {
   return { name: 'image.png', mimeType: 'image/png', buffer: Buffer.from(data.split(',')[1], 'base64') }
 }
 
+test('A settings sheet reserves the live height of an illustrated draft and does not intercept its buttons', async (t) => {
+  const { page, draft, pick, tray, button } = await open(t)
+  const input = 'A longer draft\n'.repeat(5)
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await draft.fill(input)
+  await pick(await png(page))
+  await tray.locator('img').waitFor()
+  await page.locator('nav').getByRole('button', { name: '用户设置' }).click()
+  await page.locator('#prefs .prefs-grid').waitFor()
+  const composer = page.locator('.composer')
+  for (const width of [1280, 1000, 760]) {
+    await page.setViewportSize({ width, height: 720 })
+    const bar = await composer.boundingBox()
+    const panel = await page.locator('#prefs').boundingBox()
+    assert.ok(panel.y + panel.height <= bar.y)
+    await button('发送').click({ trial: true })
+    assert.equal(await draft.inputValue(), input)
+  }
+  await button('会话菜单').click()
+  await page.locator('#prefs').waitFor({ state: 'detached' })
+  const menu = await button('搜索与收藏').boundingBox()
+  const header = await page.locator('.work-bar').boundingBox()
+  assert.ok(menu.y >= header.y + header.height)
+  assert.equal(await tray.locator('img').count(), 1)
+})
+
 test('An image-only draft is resized, previewed and shown immediately, then replayed when swiping', async (t) => {
   const ready = Promise.withResolvers()
   const calls = []

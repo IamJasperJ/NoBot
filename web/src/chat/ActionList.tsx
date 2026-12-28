@@ -1,10 +1,9 @@
-import type { IconDefinition } from '@fortawesome/free-solid-svg-icons'
-import { Icon, IconButton } from '../IconButton.tsx'
+import { type Glyph, Icon, IconButton } from '../IconButton.tsx'
 import { usePopup } from '../usePopup.ts'
 
 export type Action = {
   label: string
-  icon: IconDefinition
+  icon: Glyph
   run: () => void
   disabled?: boolean
   separator?: boolean
@@ -15,7 +14,7 @@ export type Action = {
 
 type Props = {
   label: string
-  icon: IconDefinition
+  icon: Glyph
   inline?: boolean
   size?: number
   title?: string

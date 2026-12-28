@@ -1,9 +1,9 @@
 import { faAddressCard, faArrowRight, faCubes, faPlug, faPlus } from '@fortawesome/free-solid-svg-icons'
-import { type PanelProps, request, useAction } from './api.ts'
-import { Icon } from './IconButton.tsx'
-import { useT } from './i18n.ts'
-import { selection } from './queries/resources.ts'
-import { Sessions } from './workspace/Worlds.tsx'
+import { type PanelProps, request, useAction } from '../api.ts'
+import { Icon } from '../IconButton.tsx'
+import { useT } from '../i18n.ts'
+import { selection } from '../queries/resources.ts'
+import { Sessions } from './Worlds.tsx'
 
 export function Welcome(props: PanelProps) {
   const {

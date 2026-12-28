@@ -1,21 +1,38 @@
 import type { IconDefinition } from '@fortawesome/free-solid-svg-icons'
 import type { ComponentProps } from 'react'
+import type { line } from './icons.ts'
 
-type SymbolProps = { icon: IconDefinition; size?: number }
+export type Glyph = IconDefinition | (typeof line)[keyof typeof line]
+type SymbolProps = { icon: Glyph; size?: number }
 export function Icon({ icon, size = 15, ...props }: SymbolProps & ComponentProps<'svg'>) {
-  const [width, height, , , path] = icon.icon
+  const labelled = !!props['aria-label']
+  const shape =
+    typeof icon === 'string'
+      ? { width: size, viewBox: '0 0 24 24', stroke: 'currentColor', fill: 'none', d: icon }
+      : {
+          width: (size * icon.icon[0]) / icon.icon[1],
+          viewBox: `0 0 ${icon.icon[0]} ${icon.icon[1]}`,
+          fill: 'currentColor',
+          d: icon.icon[4],
+        }
   return (
     <svg
-      width={(size * width) / height}
+      width={shape.width}
       height={size}
-      viewBox={`0 0 ${width} ${height}`}
-      fill="currentColor"
-      role={props['aria-label'] ? 'img' : 'presentation'}
+      viewBox={shape.viewBox}
+      fill={shape.fill}
+      stroke={shape.stroke}
+      role={labelled ? 'img' : 'presentation'}
       aria-label={props['aria-label']}
-      aria-hidden={props['aria-label'] ? undefined : true}
+      aria-hidden={labelled ? undefined : true}
       {...props}
     >
-      <path d={typeof path === 'string' ? path : path.join(' ')} />
+      <path
+        d={typeof shape.d === 'string' ? shape.d : shape.d.join(' ')}
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
     </svg>
   )
 }

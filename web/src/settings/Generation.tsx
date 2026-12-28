@@ -1,3 +1,4 @@
+import './settings.css'
 import {
   faFileCirclePlus,
   faFileExport,
@@ -16,7 +17,7 @@ import type { GenerationSettings, generationCapabilities } from '../../../src/pr
 import type { Preset } from '../../../src/prompt/preset.ts'
 import type { PresetRecord } from '../../../src/prompt/store.ts'
 import { chatPath, type PanelProps, request, useAction, useData } from '../api.ts'
-import type { Look } from '../appearance.tsx'
+import type { Look } from '../appearance.ts'
 import { IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
 import { presetPath as path, usePreset } from '../queries/presets.ts'

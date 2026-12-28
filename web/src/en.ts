@@ -1,4 +1,5 @@
 export const en = {
+  '英文界面加载失败，请保留草稿并重新加载。': 'Unable to load English. Keep a copy of your draft before reloading.',
   '设置面板加载失败。': 'Unable to load the settings panel.',
   '聊天界面加载失败。': 'Unable to load the chat view.',
   '插件面板加载失败。': 'Unable to load the plugin panel.',

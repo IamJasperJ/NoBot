@@ -4,84 +4,28 @@ import {
   faChevronLeft,
   faChevronRight,
   faGhost,
-  faPencil,
   faTrashCan,
   faXmark,
 } from '@fortawesome/free-solid-svg-icons'
-import {
-  Children,
-  memo,
-  type ReactNode,
-  useContext,
-  useId,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useSyncExternalStore,
-} from 'react'
-import Markdown, { type Components } from 'react-markdown'
+import { type ReactNode, useContext, useId, useLayoutEffect, useRef } from 'react'
 import type { VisibleMessage } from '../../../src/chats/timeline.ts'
-import { type Chat, chatPath, useData } from '../api.ts'
+import type { Chat } from '../api.ts'
 import { editorEvents, editorSubmit, messageRendered } from '../frontend-events.ts'
 import { Icon, IconButton } from '../IconButton.tsx'
 import { Language, useT } from '../i18n.ts'
-import { type Tag, useDisplay } from '../plugins/filters.ts'
-import { segments } from '../plugins/markup.ts'
+import { line as glyph } from '../icons.ts'
+import type { Tag } from '../plugins/filters.ts'
 import { Face } from '../workspace/face.tsx'
-import { MarkdownImage, MessageImages } from './Images.tsx'
-import { type LiveText, liveText } from './stream.ts'
+import { MessageImages } from './Images.tsx'
+import { Prose, StreamingText, TaggedText } from './Prose.tsx'
+import type { useSwipes } from './replies.ts'
+import type { LiveText } from './stream.ts'
 
-export type Variant = { id: number; preview: string; hasContinuation?: boolean }
-export const alternatives = (chat: Chat, id: number) => `${chatPath(chat)}/messages/${id}/alternatives`
-export const isReply = (line: VisibleMessage) =>
-  line.role === 'assistant' && (line.kind === 'dialogue' || line.kind === 'character')
-export function useSwipes(chat: Chat, allowed: boolean) {
-  const last = chat.messages.at(-1)
-  const { data, error } = useData<Variant[]>(allowed && last && isReply(last) ? alternatives(chat, last.id) : null)
-  const index = data?.findIndex((v) => v.id === last?.id) ?? -1
-  return { data, error, index }
-}
-
-// 引语只在 Markdown 正文中着色。用户提供的 HTML 和远程图片不会执行或加载。
-const markdown: Components = {
-  p: ({ children }) => (
-    <p>
-      {Children.map(children, (child) =>
-        typeof child === 'string'
-          ? child.split(/(「[^「」\n]+」|“[^“”\n]+”|"[^"\n]+")/g).map((part, i) =>
-              i % 2 ? (
-                <span className="spoken" key={i}>
-                  {part}
-                </span>
-              ) : (
-                part
-              ),
-            )
-          : child,
-      )}
-    </p>
-  ),
-  img: ({ src, alt }) => <MarkdownImage src={src} alt={alt} />,
-  a: ({ href, children }) =>
-    href && /^https?:\/\//i.test(href) ? (
-      <a href={href} target="_blank" rel="noopener noreferrer">
-        {children}
-      </a>
-    ) : (
-      children
-    ),
-}
 const time = {
   zh: new Intl.DateTimeFormat('zh-CN', { dateStyle: 'long', timeStyle: 'short' }),
   en: new Intl.DateTimeFormat('en', { dateStyle: 'long', timeStyle: 'short' }),
 }
 const sameDayTime = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
-const Prose = memo(({ text }: { text: string }) => (
-  <Markdown components={markdown} skipHtml>
-    {text}
-  </Markdown>
-))
-
 type RowProps = {
   name: string
   image?: string | null
@@ -229,6 +173,7 @@ function Editor({
 
 type Swipes = ReturnType<typeof useSwipes>
 interface Props {
+  tags?: Tag[]
   insert: (text: string) => void
   chat: Chat
   line: VisibleMessage
@@ -253,6 +198,7 @@ interface Props {
 
 export function Message({
   insert,
+  tags,
   chat,
   line,
   model,
@@ -284,7 +230,6 @@ export function Message({
   const editorId = useId()
   const rendered = !editing && replacement === undefined && line.kind !== 'comment' && !line.excluded
   const shown = line.displayContent ?? line.content
-  const tags = useDisplay(chat.cursor.id)
   useLayoutEffect(() => {
     if (rendered) messageRendered({ chatId: chat.cursor.id, id: line.id, role: line.role })
   }, [rendered, chat.cursor.id, line.id, line.role, shown])
@@ -314,16 +259,8 @@ export function Message({
       model={model}
       content={shown}
       body={
-        rendered && tags && line.role === 'assistant' ? (
-          <TaggedText
-            tags={tags}
-            text={shown}
-            source={line.content}
-            recent={chat.messages}
-            line={line}
-            insert={insert}
-            busy={busy || !!selection}
-          />
+        rendered && tags?.length && line.role === 'assistant' ? (
+          <TaggedText tags={tags} line={line} insert={insert} busy={busy || !!selection} />
         ) : undefined
       }
       editor={
@@ -357,7 +294,7 @@ export function Message({
         ) : (
           <div className="reply-actions">
             {more}
-            <IconButton label={t('编辑消息')} icon={faPencil} size={15} disabled={busy} onClick={() => edit(true)} />
+            <IconButton label={t('编辑消息')} icon={glyph.write} size={15} disabled={busy} onClick={() => edit(true)} />
           </div>
         )
       }
@@ -410,130 +347,49 @@ export function Message({
         </small>
       )}
       {swipes?.error && <small role="alert">{t('无法加载备选')}</small>}
-      {list && (
+      {list && (list.length > 1 || retry) && (
         <footer className="swipes">
-          {(list.length > 1 || !retry) && (
-            <IconButton
-              className="previous"
-              icon={faChevronLeft}
-              size={20}
-              label={t('上一版')}
-              disabled={busy || !prev}
-              onClick={() => prev && choose(prev.id)}
-            />
+          {list.length > 1 && (
+            <div className="variant-pages">
+              <IconButton
+                icon={faChevronLeft}
+                size={13}
+                label={t('上一版')}
+                disabled={busy || !prev}
+                onClick={() => prev && choose(prev.id)}
+              />
+              <button
+                type="button"
+                className="swipe-counter"
+                aria-label={t('查看备选')}
+                disabled={busy}
+                onClick={versions}
+              >
+                {index + 1} / {list.length}
+              </button>
+              <IconButton
+                icon={faChevronRight}
+                size={13}
+                label={t('下一版')}
+                disabled={busy || !next}
+                onClick={() => next && choose(next.id)}
+              />
+            </div>
           )}
-          {next || !retry || swipes?.error ? (
-            <IconButton
-              icon={faChevronRight}
-              size={20}
-              label={t('下一版')}
-              disabled={busy || !next}
-              onClick={() => next && choose(next.id)}
-            />
-          ) : (
-            <IconButton
+          {!next && retry && !swipes?.error && (
+            <button
+              type="button"
               className="generate-variant"
-              icon={faChevronRight}
-              size={20}
-              label={t('生成新备选')}
               title={t('调用模型生成新备选，可能产生费用。')}
               disabled={busy}
               onClick={retry}
-            />
+            >
+              <Icon icon={glyph.plus} size={15} />
+              {t('生成新备选')}
+            </button>
           )}
-          <button type="button" className="swipe-counter" aria-label={t('查看备选')} disabled={busy} onClick={versions}>
-            {index + 1}/{list.length}
-          </button>
         </footer>
       )}
     </MessageRow>
   )
-}
-
-function TaggedText({
-  tags,
-  text,
-  source,
-  line,
-  recent,
-  insert,
-  busy,
-}: {
-  tags: NonNullable<ReturnType<typeof useDisplay>>
-  text: string
-  source: string
-  line: VisibleMessage
-  recent: VisibleMessage[]
-  insert: (text: string) => void
-  busy: boolean
-}) {
-  const parts = useMemo(() => {
-    const visible = tags.filter(
-      (tag) =>
-        tag.depth === undefined ||
-        (line.kind === 'dialogue' && recent.slice(-tag.depth - 1).some((m) => m.id === line.id)),
-    )
-    return segments(text, source, visible)
-  }, [text, source, tags, recent, line.id, line.kind])
-  return parts.map(({ text: body, tag }, i) => {
-    if (!tag) return <Prose key={i} text={body} />
-    const options = tag.kind === 'choices' ? choices(body) : null
-    if (options)
-      return (
-        <fieldset key={i} className="message-choices" aria-label={tag.title}>
-          <strong>{tag.title}</strong>
-          {options.map((option, j) => (
-            <button type="button" key={j} disabled={busy} onClick={() => insert(option)}>
-              {option}
-            </button>
-          ))}
-        </fieldset>
-      )
-    return (
-      <Fold key={i} tag={tag}>
-        <Prose text={body} />
-      </Fold>
-    )
-  })
-}
-
-const idle = liveText()
-function StreamingText({ chat, fallback, stream = idle }: { chat: number; fallback: string; stream?: LiveText }) {
-  const text = useSyncExternalStore(stream.subscribe, stream.read) || fallback
-  const tags = useDisplay(chat)
-  if (!tags || !text.includes('<')) return text
-  const rules = tags.filter((t) => t.stream && t.kind === 'fold')
-  return segments(text, text, rules, true).map(({ text, tag }, i) =>
-    tag ? (
-      <Fold key={i} tag={tag}>
-        {text}
-      </Fold>
-    ) : (
-      text
-    ),
-  )
-}
-
-function Fold({ tag, children }: { tag: Tag; children: ReactNode }) {
-  const t = useT()
-  return (
-    <details className="message-fold" data-tone={tag.tone}>
-      <summary>
-        {tag.title}
-        {tag.tone && (
-          <span aria-hidden="true">
-            <span>{t('展开详情')}</span>
-            <span>{t('收起详情')}</span>
-          </span>
-        )}
-      </summary>
-      <div>{children}</div>
-    </details>
-  )
-}
-function choices(text: string) {
-  const parts = text.split(/^[ \t]*>[ \t]*选项[ \t]*[0-9０-９零〇一二三四五六七八九十百千万亿两]+[ \t]*[:：][ \t]*/gm)
-  if (parts.length < 2 || parts.length > 33 || parts.shift()!.trim()) return
-  const options = parts.map((part) => part.trim())
-  if (options.every(Boolean)) return options
 }

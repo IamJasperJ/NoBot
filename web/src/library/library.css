@@ -20,10 +20,10 @@
 }
 .people-tools {
   display: grid;
-  gap: 5px;
+  gap: 8px;
 }
 .character-layout .people-tools {
-  padding: 5px 5px 0;
+  padding-block-end: 6px;
 }
 .people-tools .library-bar,
 .library-pages,
@@ -36,7 +36,12 @@
   flex-basis: 75px;
   min-width: 60px;
 }
-.people-tools .icon,
+.people-tools .icon {
+  color: var(--ui-muted);
+  border-radius: 7px;
+  width: 27px;
+  height: 29px;
+}
 .card-controls :is(.icon, a),
 .tag-controls .icon,
 .persona-info .icon {
@@ -58,25 +63,37 @@
 .card-controls [aria-expanded="true"] {
   color: var(--quote);
 }
-.people-filters .icon {
-  border-radius: 50%;
-  width: 2rem;
-  height: 2rem;
-  color: var(--muted);
-  border-color: color-mix(in srgb, var(--text) 22%, transparent);
-  background: color-mix(in srgb, var(--text) 9%, transparent);
+.people-filters .icon[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--active);
 }
 .people-pages,
 .library-pages {
   justify-content: center;
-  font-weight: 700;
+  color: var(--ui-muted);
+  font-variant-numeric: tabular-nums;
+  font-weight: 480;
   font-size: 0.8rem;
 }
 .people-pages .library-pages {
   display: contents;
 }
+.people-pages > span {
+  margin-inline-end: auto;
+}
 .page-arrows {
   flex: none;
+}
+.people-pages .page-arrows {
+  order: 1;
+  justify-content: center;
+  flex-basis: 100%;
+}
+.people-pages .page-arrows:not(:has(:enabled)) {
+  display: none;
+}
+.people-filters .icon:where(:last-child) {
+  margin-inline-start: auto;
 }
 .library-pages .icon {
   width: 1.45rem;
@@ -106,8 +123,8 @@
   border: 0;
   gap: 5px;
   color: var(--text);
-  font-size: 1rem;
-  border-radius: 10px;
+  font-size: 14px;
+  border-radius: 9px;
 }
 .library-name,
 .library-name small {
@@ -117,7 +134,7 @@
 }
 .library-name {
   flex: 1;
-  font-weight: 700;
+  font-weight: 540;
 }
 .library-name small {
   display: block;
@@ -128,19 +145,21 @@
 .people-row {
   border-radius: 10px;
 }
-:where(.character-layout .library-list:not(.people-grid)) > .people-row {
-  border-radius: 4px;
-}
-:where(.character-layout .library-list:not(.people-grid) > .people-row) + .people-row {
-  border-top: 1px solid var(--divider);
-}
 .people-row .icon {
   width: 24px;
   margin-right: 3px;
   color: var(--muted);
 }
-.people-row:where(:hover, :focus-within, :has(.list-item[aria-pressed="true"])) {
-  background: var(--tint);
+.people-row:where(:hover, :focus-within) {
+  background: var(--hover);
+}
+.people-row:where(:has(.list-item[aria-pressed="true"])) {
+  background: var(--active);
+}
+@media (hover: hover) and (pointer: fine) {
+  .character-layout .people-row:not(:hover, :focus-within) > .icon {
+    opacity: 0;
+  }
 }
 .people-row .list-item:where(:enabled:hover) {
   background: none;
@@ -193,7 +212,7 @@
 .persona-layout .people-row {
   border: 2px solid transparent;
 }
-.persona-layout .people-row:has(.list-item[aria-pressed="true"]) {
+.persona-layout .people-row:where(:has(.list-item[aria-pressed="true"])) {
   border-color: color-mix(in srgb, var(--text) 80%, transparent);
   background: none;
 }
@@ -379,17 +398,6 @@
   -webkit-line-clamp: 3;
   overflow: hidden;
   overflow-wrap: anywhere;
-}
-.people-filters .icon:first-child {
-  background: color-mix(in srgb, #e5d024 28%, transparent);
-}
-.people-filters .icon:last-child {
-  background: none;
-  border: none;
-}
-.people-filters .icon[aria-pressed="true"] {
-  border-color: var(--quote);
-  color: var(--quote);
 }
 .people-row .icon:hover {
   color: var(--text);

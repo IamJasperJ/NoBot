@@ -1,3 +1,4 @@
+import './library.css'
 import {
   faAngleLeft,
   faAngleRight,

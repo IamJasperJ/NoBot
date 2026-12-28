@@ -201,3 +201,57 @@ test('Mobile reading stays at the last line when reply controls and a taller dra
   await page.locator('.draft').fill('First line\nSecond line\nThird line')
   assert.ok(await atEnd())
 })
+
+test('Scrolling history keeps the transparent composer in place and a larger draft clears the last message', async (t) => {
+  const { page, base, post } = await fixture(t)
+  const actor = await post('/characters', { name: 'Guide' })
+  const history = Array.from({ length: 24 }, (_, i) =>
+    JSON.stringify({ name: 'Guide', is_user: false, mes: `Line ${i + 1}\n\nAnother paragraph` }),
+  ).join('\n')
+  await post('/worlds/1/chats', { roster: { actors: [actor.id], muted: [] }, options: {}, history })
+  await page.goto(base)
+  const chat = page.locator('#chat')
+  const draft = page.locator('.draft')
+  const latest = page.getByRole('button', { name: '回到最新', exact: true })
+  const area = page.locator('.composer-area')
+  const input = page.locator('.composer')
+  await chat.locator('article').last().waitFor()
+  const clear = () =>
+    page.waitForFunction(() => {
+      const chat = document.querySelector('#chat')
+      const rows = chat.querySelectorAll('article')
+      const input = document.querySelector('.composer').getBoundingClientRect()
+      return (
+        chat.scrollHeight - chat.clientHeight - chat.scrollTop < 2 &&
+        rows[rows.length - 1].getBoundingClientRect().bottom <= input.top &&
+        chat.getBoundingClientRect().bottom >= input.bottom
+      )
+    })
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 720 })
+    await draft.fill('Some text\n'.repeat(4))
+    await clear()
+    assert.equal(await area.evaluate((n) => getComputedStyle(n).backgroundColor), 'rgba(0, 0, 0, 0)')
+    assert.equal(await input.evaluate((n) => getComputedStyle(n).boxShadow), 'none')
+    const before = await input.boundingBox()
+    await chat.evaluate((n) => {
+      n.scrollTop -= 420
+    })
+    await latest.waitFor()
+    const position = await latest.boundingBox()
+    assert.ok(position.width <= 44 && position.y + position.height <= before.y)
+    assert.deepEqual(await input.boundingBox(), before)
+    if (width === 1280) {
+      await latest.waitFor({ state: 'detached', timeout: 5000 })
+      assert.deepEqual(await input.boundingBox(), before)
+      await chat.evaluate((n) => {
+        n.scrollTop += 100
+      })
+    }
+    await latest.click()
+    await latest.waitFor({ state: 'detached' })
+    await clear()
+    await draft.fill('')
+    await clear()
+  }
+})

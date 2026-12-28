@@ -1,5 +1,5 @@
 .connection-form {
-  gap: 10px;
+  gap: 14px;
 }
 .connection-form h3 {
   font-size: 1.17em;
@@ -9,10 +9,10 @@
   padding-block-start: 10px;
 }
 .connection-form .field {
-  gap: 3px;
+  gap: 6px;
 }
 .connection-form label.field {
-  font-weight: 700;
+  font-weight: 520;
 }
 .connection-form :is(input, select) {
   font-weight: 400;
@@ -28,10 +28,8 @@
 }
 .connection-tools .icon {
   width: 29px;
-  height: 27px;
-  border: 1px solid var(--line);
-  background-color: var(--panel);
-  color: var(--text);
+  height: 31px;
+  color: var(--ui-muted);
 }
 .connection-value {
   display: flex;
@@ -39,8 +37,8 @@
   gap: 5px;
   background: var(--field);
   border: 1px solid var(--line);
-  border-radius: 5px;
-  padding: 3px 5px;
+  border-radius: 8px;
+  padding: 6px 8px;
   min-width: 0;
   color: var(--muted);
   overflow-wrap: anywhere;
@@ -57,7 +55,7 @@
 }
 .model-summary {
   display: grid;
-  gap: 3px;
+  gap: 6px;
   overflow-wrap: anywhere;
 }
 .model-pair,
@@ -77,5 +75,12 @@
 }
 .model-choices .list-item {
   justify-content: space-between;
+  min-height: 33px;
+  border: 0;
   overflow-wrap: anywhere;
+}
+
+.model-choices .list-item[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--active);
 }

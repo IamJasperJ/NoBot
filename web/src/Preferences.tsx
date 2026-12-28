@@ -1,113 +1,35 @@
 import { faFileExport, faFileImport, faRotateLeft } from '@fortawesome/free-solid-svg-icons'
-import { type CSSProperties, useRef, useState } from 'react'
-import { z } from 'zod'
-import type { ThemeInput, ThemeRecord } from '../../shared/themes.ts'
+import { useRef, useState } from 'react'
 import { AccountSettings } from './accounts/Account.tsx'
-import { currentSession, readDeviceSetting, storageKey } from './accounts/session.ts'
-import { type PanelProps, request, useAction, useData } from './api.ts'
+import { currentSession } from './accounts/session.ts'
+import { type PanelProps, request, useAction } from './api.ts'
+import { config, type Look } from './appearance.ts'
 import { IconButton } from './IconButton.tsx'
 import { useT } from './i18n.ts'
 import { Choice, Drawer, readJSON, saveJSON, Toggle } from './settings/controls.tsx'
-import { safeMode } from './themes/sheet.ts'
 import { ThemePicker } from './themes/ThemePicker.tsx'
 
 const paints = { text: '正文颜色', muted: '动作颜色', quote: '对白颜色', panel: '面板颜色' } as const
 type Paint = keyof typeof paints
-const colors = z.partialRecord(z.enum(['text', 'muted', 'quote', 'panel']), z.string().regex(/^#[0-9a-f]{6}$/i))
-const config = z.object({
-  themeId: z.string().uuid().nullable().default(null),
-  ids: z.boolean().default(false),
-  tokens: z.boolean().default(false),
-  colors: z.object({ dark: colors.default({}), light: colors.default({}) }).default({ dark: {}, light: {} }),
-  colorScheme: z.enum(['dark', 'light']).default(matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'),
-  size: z.number().min(12).max(26).default(16),
-  line: z.number().min(1.25).max(2.4).default(1.72),
-  width: z.number().min(35).max(72).default(56),
-  spacing: z.number().min(0).max(26).default(10),
-  avatars: z.boolean().default(true),
-  time: z.boolean().default(true),
-  portrait: z.number().min(30).max(72).default(38),
-  rounded: z.boolean().default(true),
-  follow: z.boolean().default(true),
-  enter: z.enum(['auto', 'enter', 'modifier']).default('auto'),
-  stream: z.boolean().default(true),
-  actions: z.boolean().default(false),
-  userRight: z.boolean().default(true),
-  wallpaper: z
-    .string()
-    .default('plain')
-    .transform((value) => (value === 'custom' ? 'custom' : 'plain')),
-  custom: z
-    .string()
-    .regex(/^\/api\/images\/[a-f0-9]{64}$/)
-    .optional(),
-  opacity: z.number().min(60).max(100).default(92),
-  blur: z.number().min(0).max(24).default(10),
-  shade: z.number().min(0).max(90).default(10),
-})
-const local = config.omit({ themeId: true, custom: true, wallpaper: true }).strict()
-export type Appearance = z.output<typeof config>
-const key = 'nobot.appearance'
-function load() {
-  try {
-    return { value: config.parse(JSON.parse(readDeviceSetting(key) ?? '{}')), error: false }
-  } catch {
-    return { value: config.parse({}), error: true }
-  }
-}
-export function useAppearance(ready: boolean) {
-  const [{ value: device, error }, set] = useState(load)
-  const [preview, setPreview] = useState<(ThemeInput & { full?: boolean }) | null>(null)
-  const {
-    data,
-    error: themeError,
-    isLoading,
-    refetch,
-  } = useData<ThemeRecord>(ready && device.themeId ? `/themes/${device.themeId}` : null)
-  const theme = { data, error: themeError, isLoading, refetch }
-  const active = safeMode ? null : (preview ?? (themeError ? null : data))
-  const v = active ? { ...device, colorScheme: active.colorScheme } : device
-  function change(update: Partial<Appearance>) {
-    const value = { ...device, ...update }
-    try {
-      localStorage.setItem(storageKey(key), JSON.stringify(value))
-      set({ value, error: false })
-    } catch {
-      set({ value, error: true })
-    }
-  }
-  const image = v.wallpaper === 'custom' ? v.custom : undefined
-  const style = {
-    ...Object.fromEntries(Object.entries(v.colors[v.colorScheme]).map(([key, hex]) => [`--${key}`, hex])),
-    backgroundImage: image ? `linear-gradient(rgb(0 0 0 / ${v.shade}%) 0 100%), url("${image}")` : undefined,
-    '--opacity': `${v.opacity}%`,
-    '--blur': `${v.blur}px`,
-    '--measure': `${v.width}vw`,
-    '--portrait': `${v.portrait}px`,
-    '--crop': v.rounded ? '50%' : '6px',
-    '--reading-size': `${v.size}px`,
-    '--reading-line': v.line,
-    '--reading-gap': `${v.spacing}px`,
-  } as CSSProperties
-  return { value: v, error, change, style, theme, preview, setPreview, css: active?.css ?? '' }
-}
-export type Look = ReturnType<typeof useAppearance>
+const portable = config.omit({ themeId: true, custom: true, wallpaper: true })
+const local = portable.strict()
 const ranges = {
-  size: ['正文字号', 12, 26, 1],
-  line: ['行距', 1.25, 2.4, 0.01],
-  width: ['阅读栏宽', 35, 72, 1],
-  spacing: ['段落间距', 0, 26, 1],
-  portrait: ['头像大小', 30, 72, 1],
-  opacity: ['阅读区不透明度', 60, 100, 1],
-  blur: ['背景模糊', 0, 24, 1],
-  shade: ['背景压暗', 0, 90, 1],
+  size: ['正文字号', 1],
+  line: ['行距', 0.01],
+  width: ['阅读栏宽', 1],
+  spacing: ['段落间距', 1],
+  portrait: ['头像大小', 1],
+  opacity: ['阅读区不透明度', 1],
+  blur: ['背景模糊', 1],
+  shade: ['背景压暗', 1],
 } as const
 function Sliders({ look, fields }: { look: Look; fields: (keyof typeof ranges)[] }) {
   const t = useT()
   return (
     <div className="sliders">
       {fields.map((field) => {
-        const [name, min, max, step] = ranges[field]
+        const [name, step] = ranges[field]
+        const bounds = config.shape[field].unwrap()
         const value = Number(look.value[field].toFixed(2))
         return (
           <label key={field} className={field === 'width' ? 'desktop' : undefined}>
@@ -115,8 +37,8 @@ function Sliders({ look, fields }: { look: Look; fields: (keyof typeof ranges)[]
             <input
               type="range"
               aria-label={t(name)}
-              min={min}
-              max={max}
+              min={bounds.minValue ?? undefined}
+              max={bounds.maxValue ?? undefined}
               step={step}
               value={value}
               onChange={(e) => look.change({ [field]: e.target.valueAsNumber })}
@@ -249,9 +171,7 @@ export function Preferences({ look, ...props }: PanelProps & { look: Look }) {
               <IconButton
                 icon={faFileExport}
                 label={t('导出外观')}
-                onClick={() =>
-                  saveJSON('NoBot', config.omit({ themeId: true, custom: true, wallpaper: true }).parse(v))
-                }
+                onClick={() => saveJSON('NoBot', portable.parse(v))}
               />
               <IconButton
                 icon={faRotateLeft}

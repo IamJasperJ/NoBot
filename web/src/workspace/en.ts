@@ -1,4 +1,5 @@
 export const workspaceEn = {
+  显示顶部工具栏: 'Show top toolbar',
   世界列表: 'Worlds',
   世界: 'Worlds',
   角色: 'Cast',

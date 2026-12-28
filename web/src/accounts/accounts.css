@@ -3,16 +3,17 @@
   height: 100dvh;
   overflow-y: auto;
   padding: clamp(16px, 5vw, 52px);
-  background: var(--page);
+  background: color-mix(in srgb, var(--text) 4%, var(--panel));
 }
 .signin-sheet {
-  width: min(100%, 23rem);
+  width: min(100%, 25rem);
   margin: auto;
   display: grid;
   gap: 22px;
   padding: clamp(16px, 5vw, 30px);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 18px;
+  box-shadow: 0 8px 36px light-dark(#1d25320a, #0002);
   background: var(--panel);
 }
 .signin-brand {
@@ -20,12 +21,13 @@
   gap: 7px;
   align-items: center;
   font-weight: 600;
-  letter-spacing: 0.04em;
-  color: var(--muted);
+  font-size: 18px;
+  letter-spacing: -0.5px;
 }
 .signin h1 {
-  font-size: 1.35rem;
-  margin-top: 14px;
+  font-size: 1.5rem;
+  margin-block: 24px 4px;
+  font-weight: 560;
 }
 .signin p,
 .signin small {
@@ -37,10 +39,12 @@
 }
 .signin .field {
   gap: 7px;
+  font-size: 14px;
 }
 .signin input,
 .signin button {
-  min-height: 40px;
+  min-height: 41px;
+  border-radius: 10px;
 }
 .signin .primary {
   margin-top: 4px;

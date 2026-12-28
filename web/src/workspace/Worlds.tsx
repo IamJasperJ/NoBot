@@ -1,15 +1,4 @@
-import {
-  faChevronDown,
-  faChevronRight,
-  faClockRotateLeft,
-  faFolderPlus,
-  faGear,
-  faMagnifyingGlass,
-  faMap,
-  faPlus,
-  faThumbtack,
-  faXmark,
-} from '@fortawesome/free-solid-svg-icons'
+import { faChevronDown, faChevronRight, faXmark } from '@fortawesome/free-solid-svg-icons'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { lazy, useContext, useEffect, useState } from 'react'
 import type { ChatMatch } from '../../../src/chats/search.ts'
@@ -19,6 +8,7 @@ import { currentSession } from '../accounts/session.ts'
 import { type PanelProps, request } from '../api.ts'
 import { Icon, IconButton } from '../IconButton.tsx'
 import { Language, useT } from '../i18n.ts'
+import { line as glyph } from '../icons.ts'
 import { Face } from './face.tsx'
 
 const WorldForm = lazy(async () => ({ default: (await import('../world/WorldSettings.tsx')).WorldForm }))
@@ -91,6 +81,7 @@ export function Sessions({
         const title = item.title || `${t('会话')} #${item.id}`
         const group = (chat?.actors.length ?? 0) > 1
         const actor = group ? undefined : chat?.actors[0]
+        const portrait = chat?.groupAvatar ?? actor?.avatar
         const hit =
           'messageId' in item && item.messageId !== null
             ? { messageId: item.messageId, revision: item.revision }
@@ -111,10 +102,10 @@ export function Sessions({
             title={title}
             onClick={() => void select(id, item.id, hit)}
           >
-            <Face name={actor?.name ?? title} image={chat?.groupAvatar ?? actor?.avatar} group={group} />
+            {portrait || group || limit ? <Face name={actor?.name ?? title} image={portrait} group={group} /> : null}
             <span className="project-copy">
               <span className="project-line">
-                {chat?.pinned && <Icon icon={faThumbtack} size={10} aria-label={t('已置顶')} />}
+                {chat?.pinned && <Icon icon={glyph.pin} size={13} aria-label={t('已置顶')} />}
                 <strong>{title}</strong>
                 <time dateTime={new Date(item.updatedAt).toISOString()}>{when(item.updatedAt, locale, t)}</time>
               </span>
@@ -188,6 +179,16 @@ export function Worlds({ tree, ...props }: PanelProps & { tree: ReturnType<typeo
   return (
     <section className="projects" aria-label={t('按世界浏览会话')}>
       <div className="project-tools">
+        <button
+          type="button"
+          className="project-start"
+          disabled={locked}
+          onClick={() => open('cast')}
+          title={t('选择或创建角色')}
+        >
+          <Icon icon={glyph.plus} size={17} /> {t('新对话')}
+        </button>
+        <IconButton icon={glyph.history} size={17} label={t('会话与群聊管理')} onClick={() => open('chats')} />
         <form
           className="project-search"
           onSubmit={(e) => {
@@ -195,7 +196,7 @@ export function Worlds({ tree, ...props }: PanelProps & { tree: ReturnType<typeo
             search(input.trim())
           }}
         >
-          <Icon icon={faMagnifyingGlass} size={13} />
+          <Icon icon={glyph.search} size={16} />
           <input
             type="search"
             enterKeyHint="search"
@@ -220,7 +221,6 @@ export function Worlds({ tree, ...props }: PanelProps & { tree: ReturnType<typeo
             />
           )}
         </form>
-        <IconButton icon={faClockRotateLeft} label={t('会话与群聊管理')} onClick={() => open('chats')} />
       </div>
       <div className="project-scroll">
         {query ? (
@@ -252,30 +252,19 @@ export function Worlds({ tree, ...props }: PanelProps & { tree: ReturnType<typeo
                     disabled={locked}
                     onClick={() => (here ? toggle(project.id) : void select(project.id))}
                   >
-                    <svg
-                      width="16"
-                      height="16"
-                      viewBox="0 0 20 20"
-                      aria-hidden="true"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.55"
-                      strokeLinejoin="round"
-                    >
-                      <path d="M2 5a1.7 1.7 0 0 1 1.7-1.7h4L10 5.8h6.3A1.7 1.7 0 0 1 18 7.5v7A1.7 1.7 0 0 1 16.3 16.2H3.7A1.7 1.7 0 0 1 2 14.5Z" />
-                    </svg>
+                    <Icon icon={glyph.folder} size={16} />
                     <span>{project.name}</span>
                     <small>{project.chats}</small>
                   </button>
                   {here && !world.rules.isDefault && (
                     <>
-                      <IconButton icon={faMap} size={13} label={t('世界地图')} onClick={() => open('atlas')} />
-                      <IconButton icon={faGear} size={13} label={t('世界设置')} onClick={() => open('world')} />
+                      <IconButton icon={glyph.map} size={16} label={t('世界地图')} onClick={() => open('atlas')} />
+                      <IconButton icon={glyph.settings} size={16} label={t('世界设置')} onClick={() => open('world')} />
                     </>
                   )}
                   <IconButton
-                    icon={faPlus}
-                    size={14}
+                    icon={glyph.plus}
+                    size={17}
                     label={`${t('发起对话')} · ${project.name}`}
                     disabled={locked}
                     onClick={() => void select(project.id, undefined, undefined, true)}
@@ -296,7 +285,7 @@ export function Worlds({ tree, ...props }: PanelProps & { tree: ReturnType<typeo
         {!query && (
           <div className="new-world">
             <button type="button" className="create-project" aria-expanded={creating} onClick={() => create(!creating)}>
-              <Icon icon={creating ? faXmark : faFolderPlus} size={14} />
+              <Icon icon={creating ? faXmark : glyph.plus} size={16} />
               {t(creating ? '取消' : '新建世界')}
             </button>
             {creating && (
@@ -310,7 +299,7 @@ export function Worlds({ tree, ...props }: PanelProps & { tree: ReturnType<typeo
       <footer className="profile-line">
         <Face name={account?.username ?? 'NoBot'} />
         <span>{account?.username ?? 'NoBot'}</span>
-        <IconButton icon={faGear} label={t('打开偏好设置')} onClick={() => open('prefs')} />
+        <IconButton icon={glyph.settings} size={17} label={t('打开偏好设置')} onClick={() => open('prefs')} />
       </footer>
     </section>
   )

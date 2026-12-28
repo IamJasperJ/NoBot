@@ -4,7 +4,7 @@ import type { Draft } from '../../../shared/generation.ts'
 import type { ImageFeed } from '../../../shared/image-tasks.ts'
 import type { VisibleMessage } from '../../../src/chats/timeline.ts'
 import { ApiError, type Chat, chatPath, request } from '../api.ts'
-import { Icon } from '../IconButton.tsx'
+import { IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
 import { trackHistory } from '../macro-view.ts'
 import { MessageRow } from './Message.tsx'
@@ -21,7 +21,6 @@ interface Props {
   editedLine?: Pick<VisibleMessage, 'id'>
   removed?: ReadonlySet<number>
   follow: boolean
-  box: RefObject<HTMLElement | null>
   row: (line: VisibleMessage, replacement?: string, stream?: LiveText) => ReactNode
   stream?: LiveText
   retryId?: number
@@ -39,7 +38,6 @@ export function History({
   before,
   editedLine,
   removed,
-  box,
   follow,
   row,
   outgoing,
@@ -50,6 +48,7 @@ export function History({
   onError,
 }: Props) {
   const t = useT()
+  const box = useRef<HTMLElement>(null)
   const [lines, replace] = useState(chat.messages)
   const { reading, bottom, preserve, track, restore } = useReadingPosition(box, follow)
   const [pending, loading] = useState(false)
@@ -165,12 +164,7 @@ export function History({
             )
           })}
       </section>
-      {reading && (
-        <button type="button" className="latest" onClick={bottom}>
-          <Icon icon={faArrowDown} size={14} />
-          {t('回到最新')}
-        </button>
-      )}
+      {reading && <IconButton className="latest" icon={faArrowDown} label={t('回到最新')} onClick={bottom} />}
     </>
   )
 }

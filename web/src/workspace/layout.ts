@@ -10,6 +10,26 @@ export type Left = (typeof leftViews)[number]
 export type Right = (typeof rightViews)[number]
 export type Side = 'left' | 'right'
 export type View = Panel | 'worlds' | 'track'
+export const names: Record<View, string> = {
+  worlds: '世界列表',
+  cast: '角色管理',
+  persona: '我的人设',
+  gen: '生成设置',
+  track: '信息追踪',
+  variables: '会话变量',
+  lore: '世界书',
+  plugins: '插件',
+  format: '回复格式',
+  link: '连接与模型',
+  scene: '聊天背景',
+  prefs: '用户设置',
+  chats: '历史会话',
+  world: '世界设置',
+  atlas: '世界地图',
+  importChat: '导入会话',
+  regex: '正则规则',
+}
+
 type Sheet = Exclude<Panel, Left | Right>
 type Mode = 'wide' | 'split' | 'mobile'
 const narrow = matchMedia('(max-width: 1039px)')
@@ -23,8 +43,9 @@ function listen(fn: () => void) {
 
 export const minWidth = 244
 export const maxWidth = 480
+export const clampWidth = (pixels: number) => Math.round(Math.min(maxWidth, Math.max(minWidth, pixels)))
 const width = z.number().int().min(minWidth).max(maxWidth)
-export const defaults = { left: 292, right: 304 }
+export const defaults = { left: 268, right: 284 }
 const preference = z.object({
   left: width.default(defaults.left),
   right: width.default(defaults.right),
@@ -32,16 +53,16 @@ const preference = z.object({
   showRight: z.boolean().default(true),
   pin: z.enum(['cast', 'gen']).nullable().default(null),
 })
-export function isLeft(id: View): id is Left {
+function isLeft(id: View): id is Left {
   return leftViews.some((view) => view === id)
 }
-export function isRight(id: View): id is Right {
+function isRight(id: View): id is Right {
   return rightViews.some((view) => view === id)
 }
 
 // The navigation and inspector are independent on desktop. A compact screen shows one
 // requested pane at a time without changing the user's desktop arrangement.
-export function useLayout() {
+export function useLayout(hasChat: boolean, fullPreview: boolean) {
   const mode = useSyncExternalStore(listen, getMode)
   const { value: prefs, error, save: update } = useDeviceOptions('nobot.workspace', preference)
   const [left, chooseLeft] = useState<Left>(prefs.pin ?? 'worlds')
@@ -60,11 +81,17 @@ export function useLayout() {
   }, [mode, prefs.showLeft])
   const visible = (side: Side) =>
     mode === 'wide' ? (side === 'left' ? prefs.showLeft : prefs.showRight) : side === single
-  const first = visible('left') ? (sheet === 'format' && left === 'gen' ? 'worlds' : left) : null
-  const second = visible('right') ? right : null
-  const editorLeft = first === 'worlds' ? null : first
-  const editorRight = second === 'track' ? null : second
+  const leftView = visible('left') ? (sheet === 'format' && left === 'gen' ? 'worlds' : left) : null
+  const rightView = visible('right') ? right : null
+  const editorLeft = leftView === 'worlds' ? null : leftView
+  const editorRight = rightView === 'track' ? null : rightView
   const active = sheet ?? (recent === 'left' ? (editorLeft ?? editorRight) : (editorRight ?? editorLeft))
+  const immersive = reading && hasChat
+  const floatingBar = hasChat && !immersive && !leftView && !rightView && !sheet
+  const mobileOverlay = mode === 'mobile' && !!(leftView || rightView || (sheet && !fullPreview))
+  const chatHidden = !!wide || mobileOverlay
+  const panelOpen = !fullPreview && (!!sheet || !!editorRight || mobileOverlay)
+
   function setSide(side: Side, shown: boolean) {
     show(null)
     widen(null)
@@ -86,13 +113,11 @@ export function useLayout() {
     if (mode === 'mobile') chooseSingle(null)
   }
   function open(view: View | null) {
-    widen(null)
     if (!view) {
       if (active) close(active)
       else returnToChat()
       return
     }
-    focus(false)
     if (isLeft(view)) {
       chooseLeft(view)
       setSide('left', true)
@@ -101,12 +126,14 @@ export function useLayout() {
       setSide('right', true)
     } else {
       if (mode === 'mobile') chooseSingle(null)
+      focus(false)
+      widen(null)
       show(view)
     }
   }
   function toggle(view: View) {
     if (view === sheet) close(view)
-    else if (!sheet && (view === first || view === second) && view !== 'worlds' && view !== 'track') close(view)
+    else if (!sheet && (view === leftView || view === rightView) && view !== 'worlds' && view !== 'track') close(view)
     else open(view)
   }
   function dismiss() {
@@ -118,10 +145,13 @@ export function useLayout() {
   }
   return {
     mode,
-    first,
-    second,
+    leftView,
+    rightView,
     active,
-    reading,
+    reading: immersive,
+    floatingBar,
+    chatHidden,
+    panelOpen,
     sheet,
     prefs,
     error,
@@ -141,8 +171,7 @@ export function useLayout() {
       focus(!reading)
     },
     pin: (id: 'gen' | 'cast') => update({ pin: prefs.pin === id ? null : id }),
-    resize: (side: Side, pixels: number) =>
-      update({ [side]: Math.round(Math.min(maxWidth, Math.max(minWidth, pixels))) }),
+    resize: (side: Side, pixels: number) => update({ [side]: clampWidth(pixels) }),
   }
 }
 export type Layout = ReturnType<typeof useLayout>

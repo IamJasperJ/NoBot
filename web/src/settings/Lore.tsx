@@ -1,3 +1,4 @@
+import './settings.css'
 import { faArrowsRotate, faCircleChevronDown, faFileImport, faPlus } from '@fortawesome/free-solid-svg-icons'
 import { useMemo, useRef, useState } from 'react'
 import { filterSources, type ImportIssue, type Mappings } from '../../../shared/lorebook.ts'

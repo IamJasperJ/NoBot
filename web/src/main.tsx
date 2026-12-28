@@ -1,17 +1,18 @@
 import './styles.css'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { useLayoutEffect } from 'react'
+import { type ReactNode, useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { AccessState } from '../../shared/accounts.ts'
+import { AsyncSection } from './AsyncSection.tsx'
 import { SignIn } from './accounts/SignIn.tsx'
 import { bindSession } from './accounts/session.ts'
 import { type Bootstrap, type Chat, request, useData, type World } from './api.ts'
-import { useAppearance } from './appearance.tsx'
+import { useAppearance } from './appearance.ts'
 import { ConfirmProvider } from './Confirm.tsx'
 import { bindDrafts } from './chat/drafts.ts'
 import { Language, useT } from './i18n.ts'
 import { invalidate } from './queries/resources.ts'
-import { Workspace } from './Workspace.tsx'
+import { Workspace } from './workspace/index.tsx'
 
 const cache = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } })
 function LoadError({ error }: { error: unknown }) {
@@ -23,6 +24,16 @@ function LoadError({ error }: { error: unknown }) {
         {t('重新加载')}
       </button>
     </main>
+  )
+}
+
+const initial = navigator.language.startsWith('zh') ? 'zh' : 'en'
+const loading = <progress className="gate" aria-label="NoBot" />
+function Localized({ language = initial, children }: { language?: 'zh' | 'en'; children: ReactNode }) {
+  return (
+    <AsyncSection message={language === 'en' ? 'Unable to load NoBot.' : '无法加载 NoBot。'} loading={loading}>
+      <Language.Provider value={language}>{children}</Language.Provider>
+    </AsyncSection>
   )
 }
 
@@ -38,7 +49,7 @@ function App() {
   }, [language, look.value.colorScheme])
   const error = app.error || resume.error || world.error
   return (
-    <Language.Provider value={language ?? (navigator.language.startsWith('zh') ? 'zh' : 'en')}>
+    <Localized language={language}>
       {error ? (
         <LoadError error={error} />
       ) : app.data && world.data && resume.data ? (
@@ -46,14 +57,15 @@ function App() {
           <Workspace look={look} app={app.data} world={world.data} chat={resume.data.chat} />
         </ConfirmProvider>
       ) : (
-        <progress className="gate" aria-label="NoBot" />
+        loading
       )}
-    </Language.Provider>
+    </Localized>
   )
 }
 const root = createRoot(document.getElementById('app')!)
-const initial = navigator.language.startsWith('zh') ? 'zh' : 'en'
-root.render(<progress className="gate" aria-label="NoBot" />)
+document.documentElement.dataset.theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+document.documentElement.lang = initial === 'en' ? 'en' : 'zh-CN'
+root.render(loading)
 request<AccessState>('/access').then(
   (access) => {
     bindDrafts(access.session)
@@ -66,16 +78,16 @@ request<AccessState>('/access').then(
           <App />
         </QueryClientProvider>
       ) : (
-        <Language.Provider value={initial}>
+        <Localized>
           <SignIn access={access} />
-        </Language.Provider>
+        </Localized>
       ),
     )
   },
   (error) =>
     root.render(
-      <Language.Provider value={initial}>
+      <Localized>
         <LoadError error={error} />
-      </Language.Provider>,
+      </Localized>,
     ),
 )

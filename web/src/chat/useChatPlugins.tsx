@@ -17,6 +17,7 @@ import type { VisibleMessage } from '../../../src/chats/timeline.ts'
 import { type Chat, chatPath, type PanelProps, request, useData } from '../api.ts'
 import { IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
+import { line as glyph } from '../icons.ts'
 import type { ActionPanel, Invocation } from '../plugins/Action.tsx'
 import { type Action, ActionList } from './ActionList.tsx'
 import { useGeneratedImages } from './GeneratedImages.tsx'
@@ -35,16 +36,16 @@ const imageModes = [
 
 type Props = Pick<PanelProps, 'notify' | 'onError'> & {
   chat: Chat
+  actors: Chat['members']
   disabled: boolean
   upload: ReturnType<typeof useImageUpload>
   setModal: (panel: ActionPanel | null) => void
 }
 
-export function useChatPlugins({ chat, disabled, upload, notify, onError, setModal }: Props) {
+export function useChatPlugins({ chat, actors, disabled, upload, notify, onError, setModal }: Props) {
   const t = useT()
   const path = chatPath(chat)
   const { revision } = chat.cursor
-  const actors = chat.members.filter((m) => m.controller === 'ai')
   const group = actors.length > 1
   const last = chat.messages.at(-1)
   const plugins = useData<PluginView[]>('/plugins', 30_000)
@@ -176,11 +177,11 @@ export function useChatPlugins({ chat, disabled, upload, notify, onError, setMod
   const attachments = (
     <>
       {drawings.length ? (
-        <ActionList label={t('添加图片')} icon={faImage} size={19} actions={imageActions} />
+        <ActionList label={t('添加图片')} icon={glyph.photo} size={19} actions={imageActions} />
       ) : (
         <IconButton
           label={t('添加图片')}
-          icon={faImage}
+          icon={glyph.photo}
           size={19}
           disabled={upload.uploadAction.disabled}
           onClick={upload.uploadAction.run}

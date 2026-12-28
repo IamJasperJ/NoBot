@@ -3,11 +3,8 @@ import {
   faCircleStop,
   faCommentDots,
   faComments,
-  faCompress,
-  faExpand,
   faEyeSlash,
   faMasksTheater,
-  faPaperPlane,
   faPlay,
   faSquarePollHorizontal,
   faTerminal,
@@ -15,26 +12,25 @@ import {
   faUserPen,
   faUserSecret,
   faVolumeXmark,
-  faWandMagicSparkles,
   faXmark,
 } from '@fortawesome/free-solid-svg-icons'
 import { type ReactNode, type RefObject, useId, useLayoutEffect, useSyncExternalStore } from 'react'
 import type { Operation } from '../../../shared/generation.ts'
 import { shouldWriteOnly } from '../../../shared/group.ts'
 import { hasContent } from '../../../shared/images.ts'
-import type { Chat } from '../api.ts'
-import type { Appearance } from '../appearance.tsx'
+import type { Appearance } from '../appearance.ts'
 import { editorEvents, editorSubmit } from '../frontend-events.ts'
 import { IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
+import { line as glyph } from '../icons.ts'
 import { ActionList } from './ActionList.tsx'
 import type { Draft, DraftBuffer } from './drafts.ts'
-import { isReply } from './Message.tsx'
+import type { ReplyOptions } from './replies.ts'
 
 type Props = {
   buffer: DraftBuffer
   field: RefObject<HTMLTextAreaElement | null>
-  chat: Chat
+  replies: ReplyOptions
   preferences: Appearance
   hidden: boolean
   reading: boolean
@@ -64,7 +60,7 @@ function fitDraft(input: HTMLTextAreaElement) {
 export function Composer({
   buffer,
   field,
-  chat,
+  replies,
   preferences,
   hidden,
   reading,
@@ -90,21 +86,15 @@ export function Composer({
   const draft = useSyncExternalStore(buffer.subscribe, buffer.visible)
   const { mode, text, images } = draft
   const update = buffer.write
-  const { leaf } = chat.cursor
-  const last = chat.messages.at(-1)
-  const actors = chat.members.filter((m) => m.controller === 'ai')
-  const player = chat.members.find((m) => m.controller === 'human')
-  const group = actors.length > 1
-  const enabled = actors.filter((m) => !m.muted).length
+  const { leaf, actors, player, group, canFollow, canContinue } = replies
   const hasInput = hasContent(draft)
-  const writeOnly = group && mode === 'ask' && shouldWriteOnly(chat.options.mode, actors, text, images)
+  const writeOnly = group && mode === 'ask' && shouldWriteOnly(replies.mode, actors, text, images)
   const labels = { ask: t('发送'), narrator: t('旁白'), comment: t('私密批注'), player: t('只写入我的台词') }
   const action = writeOnly
     ? t('仅发送我的台词')
     : mode === 'ask' && !text && !images?.length
       ? t('让角色接话')
       : labels[mode]
-  const canFollow = !!leaf && (!group || enabled > 0)
   const toggle = reading ? t('恢复工具栏') : t('沉浸阅读')
   useLayoutEffect(() => fitDraft(field.current!), [field, text, hidden])
   useLayoutEffect(() => {
@@ -140,11 +130,49 @@ export function Composer({
         </div>
       )}
       {tray}
+      <form
+        id={formId}
+        className="draft-form"
+        onSubmit={(event) => {
+          event.preventDefault()
+          send()
+        }}
+      >
+        <textarea
+          {...editorEvents('composer')}
+          className="draft"
+          ref={field}
+          rows={1}
+          maxLength={40000}
+          value={text}
+          aria-label={t('消息草稿')}
+          placeholder={
+            disconnected && mode === 'ask'
+              ? t('未连接到 API！')
+              : player
+                ? `${player.data.name} · ${t('写下动作或对白…')}`
+                : t('写下动作或对白…')
+          }
+          onChange={(e) => update(e.target.value, mode)}
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return
+            if (
+              !e.ctrlKey &&
+              !e.metaKey &&
+              (preferences.enter === 'modifier' ||
+                (preferences.enter === 'auto' && matchMedia('(pointer: coarse)').matches))
+            )
+              return
+            e.preventDefault()
+            if (hasInput) send()
+          }}
+        />
+      </form>
       <div className="writing-bar">
         {menu}
         <ActionList
           label={t('写作工具')}
-          icon={faWandMagicSparkles}
+          icon={glyph.spark}
           actions={() => [
             {
               label: t('让角色接话'),
@@ -159,14 +187,12 @@ export function Composer({
                 disabled,
                 run: () => open('auto'),
               },
-            last &&
-              isReply(last) &&
-              !last.excluded && {
-                label: t('续写最后一条回复'),
-                icon: faArrowRight,
-                disabled,
-                run: () => generate({ type: 'continue' }),
-              },
+            canContinue && {
+              label: t('续写最后一条回复'),
+              icon: faArrowRight,
+              disabled,
+              run: () => generate({ type: 'continue' }),
+            },
             {
               label: t('代拟我的台词'),
               icon: faUserSecret,
@@ -208,46 +234,14 @@ export function Composer({
           ]}
         />
         {attachments}
-        <form
-          id={formId}
-          className="draft-form"
-          onSubmit={(event) => {
-            event.preventDefault()
-            send()
-          }}
-        >
-          <textarea
-            {...editorEvents('composer')}
-            className="draft"
-            ref={field}
-            rows={1}
-            maxLength={40000}
-            value={text}
-            aria-label={t('消息草稿')}
-            placeholder={
-              disconnected && mode === 'ask'
-                ? t('未连接到 API！')
-                : player
-                  ? `${player.data.name} · ${t('写下动作或对白…')}`
-                  : t('写下动作或对白…')
-            }
-            onChange={(e) => update(e.target.value, mode)}
-            onKeyDown={(e) => {
-              if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return
-              if (
-                !e.ctrlKey &&
-                !e.metaKey &&
-                (preferences.enter === 'modifier' ||
-                  (preferences.enter === 'auto' && matchMedia('(pointer: coarse)').matches))
-              )
-                return
-              e.preventDefault()
-              if (hasInput) send()
-            }}
-          />
-        </form>
         {modelPicker}
-        <IconButton label={toggle} icon={reading ? faCompress : faExpand} onClick={focus} />
+        <IconButton
+          className="reading-toggle"
+          size={17}
+          label={toggle}
+          icon={reading ? glyph.collapse : glyph.expand}
+          onClick={focus}
+        />
         {running ? (
           <IconButton
             className="send-message"
@@ -263,8 +257,8 @@ export function Composer({
             form={formId}
             className="send-message"
             label={action}
-            icon={faPaperPlane}
-            size={16}
+            icon={glyph.arrow}
+            size={19}
             disabled={disabled || (!hasInput && (!!text || mode !== 'ask' || !canFollow))}
           />
         )}

@@ -16,7 +16,7 @@ async function setup(t, respond, source) {
   await page.goto(base)
   const draft = page.locator('textarea.draft')
   const button = (name) => page.getByRole('button', { name, exact: true })
-  const toast = page.locator('.reading > .toast[data-kind=error]')
+  const toast = page.getByRole('main').locator('.toast[data-kind=error]')
   const history = async () => (await (await apiFetch(`${base}/api/worlds/1/chats/${chat.id}`)).json()).messages
   return { page, draft, button, toast, history, calls: () => calls }
 }

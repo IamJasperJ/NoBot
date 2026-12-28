@@ -1,5 +1,3 @@
-import { people } from '../queries/resources.ts'
-import './library.css'
 import {
   faCheck,
   faFileImport,
@@ -33,6 +31,7 @@ import { ConfirmDialog } from '../Confirm.tsx'
 import { drafts } from '../chat/drafts.ts'
 import { Icon, IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
+import { people } from '../queries/resources.ts'
 import { Card } from './Card.tsx'
 import { cardFiles, useCardImport } from './CardImport.tsx'
 import { Avatar, type Face, Listing, Pagination, start } from './controls.tsx'
@@ -573,7 +572,7 @@ function People(props: PeopleProps) {
           )}
           <div className="library-bar people-pages">
             <span>
-              {cards.length ? offset + 1 : 0}-{Math.min(offset + limit, cards.length)} .. {cards.length}
+              {cards.length ? offset + 1 : 0}–{Math.min(offset + limit, cards.length)} / {cards.length}
             </span>
             <Pagination
               full

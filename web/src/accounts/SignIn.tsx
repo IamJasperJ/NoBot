@@ -1,4 +1,4 @@
-import { faLock, faUser, faUserPlus } from '@fortawesome/free-solid-svg-icons'
+import { faUser, faUserPlus } from '@fortawesome/free-solid-svg-icons'
 import { useState } from 'react'
 import { type AccessState, password, username } from '../../../shared/accounts.ts'
 import { ApiError, request } from '../api.ts'
@@ -52,7 +52,7 @@ export function SignIn({ access }: { access: AccessState }) {
       <section className="signin-sheet">
         <header>
           <span className="signin-brand">
-            <Icon icon={create ? faUserPlus : faLock} size={15} /> NoBot
+            <img src="/favicon.svg" width="26" height="26" alt="" /> NoBot
           </span>
           <h1>{label}</h1>
           {setup && <p>{t('第一个账号将管理此实例，并接管原有的聊天、角色和连接。')}</p>}

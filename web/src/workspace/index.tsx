@@ -1,43 +1,38 @@
-import { faLock, faUnlock, faXmark } from '@fortawesome/free-solid-svg-icons'
+import './layout.css'
 import { useQueryClient } from '@tanstack/react-query'
-import { type CSSProperties, useEffectEvent } from 'react'
-import { available, useCatalog } from './connections/catalog.ts'
-import { usePageEvents } from './frontend-events.ts'
-import { IconButton } from './IconButton.tsx'
-import { type Notice, Toast } from './Toast.tsx'
+import { type CSSProperties, lazy, useCallback, useEffect, useEffectEvent, useState } from 'react'
+import { AsyncSection } from '../AsyncSection.tsx'
+import { ApiError, type PanelProps, type PanelSession, request } from '../api.ts'
+import { type Look, readingStyle } from '../appearance.ts'
+import { available, useCatalog } from '../connections/catalog.ts'
+import { usePageEvents } from '../frontend-events.ts'
+import { useT } from '../i18n.ts'
+import { panelReady, usePresetPanels } from '../plugins/automatic.ts'
+import { useRefresh } from '../queries/resources.ts'
+import { loadDestination } from '../queries/resume.ts'
+import { type Notice, Toast } from '../Toast.tsx'
+import { safeMode, useStyleSheet } from '../themes/sheet.ts'
+import { Divider } from './Divider.tsx'
+import { useBackground } from './device.ts'
+import { useLayout, type View } from './layout.ts'
+import { PanelView } from './Panels.tsx'
+import { Toolbar } from './Toolbar.tsx'
+import { Tracker } from './Tracker.tsx'
 import { Welcome } from './Welcome.tsx'
-import { useLayout, type View } from './workspace/layout.ts'
-import { Divider, names, Toolbar } from './workspace/Toolbar.tsx'
-import { Tracker } from './workspace/Tracker.tsx'
-import { useWorldTree, Worlds } from './workspace/Worlds.tsx'
-import './workspace.css'
-import { lazy, useCallback, useEffect, useState } from 'react'
-import { isImageUrl } from '../../shared/images.ts'
-import { AsyncSection } from './AsyncSection.tsx'
-import { readDeviceSetting, storageKey } from './accounts/session.ts'
-import { ApiError, type Panel, type PanelProps, type PanelSession, request } from './api.ts'
-import type { Look } from './appearance.tsx'
-import { useT } from './i18n.ts'
-import { panelReady, usePresetPanels } from './plugins/automatic.ts'
-import { useRefresh } from './queries/resources.ts'
-import { loadDestination } from './queries/resume.ts'
-import { safeMode, useStyleSheet } from './themes/sheet.ts'
+import { useWorldTree, Worlds } from './Worlds.tsx'
 
-const LivePanels = lazy(() => import('./plugins/LivePanels.tsx'))
-const ChatView = lazy(() => import('./chat/index.tsx'))
-const DrawerContents = lazy(() => import('./DrawerContents.tsx'))
+const LivePanels = lazy(() => import('../plugins/LivePanels.tsx'))
+const ChatView = lazy(() => import('../chat/index.tsx'))
+
 export function Workspace({ world, app, chat, look }: Pick<PanelProps, 'world' | 'app' | 'chat'> & { look: Look }) {
   const t = useT()
   const cache = useQueryClient()
-  const { value: v } = look
-  const { preview, setPreview } = look
+  const { value: v, preview, setPreview } = look
   const fullPreview = !!preview?.full
   const styleError = useStyleSheet(look.css, t) ?? look.theme.error?.message
-  const layout = useLayout()
+  const layout = useLayout(!!chat, fullPreview)
   const tree = useWorldTree(world.world.id)
-  const { open, reading, sheet, first, second, mode, prefs } = layout
-  const immersive = reading && !!chat
-  const chatHidden = !!(layout.wide || (mode === 'mobile' && (first || second || (sheet && !fullPreview))))
+  const { open, reading, sheet, leftView, rightView, mode, prefs } = layout
   const [selecting, transition] = useState(false)
   const [landing, locate] = useState<{ chat: number; messageId: number; revision: number }>()
   const [busy, setBusy] = useState(false)
@@ -53,35 +48,14 @@ export function Workspace({ world, app, chat, look }: Pick<PanelProps, 'world' |
     ])
     layout.open(null)
   }
-  const wallpaperKey = `nobot.background.${world.world.id}.${chat?.cursor.id}`
-  const [localBackground, setLocal] = useState<{ key: string; url?: string }>()
-  const custom = localBackground?.key === wallpaperKey ? localBackground.url : readBackground()
-  function readBackground() {
-    if (!chat) return
-    try {
-      const url = readDeviceSetting(wallpaperKey)
-      return url && isImageUrl(url) ? url : undefined
-    } catch {
-      return
-    }
-  }
-  function background(url?: string) {
-    if (!chat || (url && !isImageUrl(url))) return
-    try {
-      if (url) localStorage.setItem(storageKey(wallpaperKey), url)
-      else localStorage.removeItem(storageKey(wallpaperKey))
-      setLocal({ key: wallpaperKey, url })
-      notify(t(url ? '已设置当前会话背景' : '已恢复默认背景'))
-    } catch {
-      notify(t('无法读写此设备的阅读设置。'), 'warning')
-    }
-  }
   const [toast, setToast] = useState<Notice>()
   const dismissToast = useCallback(() => setToast(undefined), [])
   const notify: PanelProps['notify'] = (message, kind = 'success') => setToast({ message, kind })
+  const { custom, background, error: backgroundError } = useBackground(chat, notify)
   useEffect(() => {
-    if (look.error || layout.error) setToast({ message: t('无法读写此设备的阅读设置。'), kind: 'warning' })
-  }, [look.error, layout.error, t])
+    if (look.error || layout.error || backgroundError)
+      setToast({ message: t('无法读写此设备的阅读设置。'), kind: 'warning' })
+  }, [look.error, layout.error, backgroundError, t])
   const handleEscape = useEffectEvent((event: KeyboardEvent) => {
     if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented || document.querySelector('dialog[open]'))
       return
@@ -89,8 +63,9 @@ export function Workspace({ world, app, chat, look }: Pick<PanelProps, 'world' |
     else layout.dismiss()
   })
   useEffect(() => {
-    document.addEventListener('keydown', handleEscape)
-    return () => document.removeEventListener('keydown', handleEscape)
+    // Popups and chat commands handle Escape before the workspace dismisses a panel.
+    window.addEventListener('keydown', handleEscape)
+    return () => window.removeEventListener('keydown', handleEscape)
   }, [])
 
   const { refresh, changes } = useRefresh()
@@ -142,42 +117,10 @@ export function Workspace({ world, app, chat, look }: Pick<PanelProps, 'world' |
   const effectiveModel = chat?.options.model ?? app.settings.model ?? catalog?.defaultModel
   const disconnected = !!catalog && !!effectiveModel && !available(catalog, effectiveModel)
   const style = {
-    ...look.style,
+    ...readingStyle(v, custom),
     '--left-width': `${prefs.left}px`,
     '--right-width': `${prefs.right}px`,
-    ...(custom && { backgroundImage: `linear-gradient(rgb(0 0 0 / ${v.shade}%) 0 100%), url("${custom}")` }),
   } as CSSProperties
-  function panel(id: Panel, side?: 'left' | 'right') {
-    const label = t(names[id])
-    const pinned = id === prefs.pin
-    const lock =
-      id === 'gen' || id === 'cast' ? (
-        <IconButton
-          className="desktop"
-          icon={pinned ? faLock : faUnlock}
-          size={14}
-          label={t(pinned ? '取消固定' : '固定面板')}
-          title={t('设为启动时的导航视图')}
-          aria-pressed={pinned}
-          onClick={() => layout.pin(id)}
-        />
-      ) : null
-    const dismiss = <IconButton icon={faXmark} label={t('关闭面板')} onClick={() => layout.close(id)} />
-    const place = side ?? (id === 'chats' ? 'right' : 'left')
-    return (
-      <aside
-        id={id}
-        key={id}
-        hidden={fullPreview && id === 'prefs'}
-        aria-label={label}
-        className={`panel ${side ? 'dock' : 'sheet'} ${place}`}
-      >
-        <AsyncSection message={t('设置面板加载失败。')} loading={<small>{t('加载中…')}</small>}>
-          <DrawerContents id={id} label={label} look={look} props={props} lock={lock} dismiss={dismiss} />
-        </AsyncSection>
-      </aside>
-    )
-  }
   function rail(side: 'left' | 'right', view: View | null) {
     if (!view) return null
     return (
@@ -187,7 +130,7 @@ export function Workspace({ world, app, chat, look }: Pick<PanelProps, 'world' |
         ) : view === 'track' ? (
           <Tracker {...props} />
         ) : (
-          panel(view, side)
+          <PanelView key={view} id={view} side={side} layout={layout} look={look} props={props} />
         )}
         {mode !== 'mobile' && !layout.wide && <Divider layout={layout} side={side} />}
       </div>
@@ -203,13 +146,13 @@ export function Workspace({ world, app, chat, look }: Pick<PanelProps, 'world' |
       data-actions={v.actions}
       data-ids={v.ids}
       data-tokens={v.tokens}
-      data-focus={immersive}
+      data-focus={reading}
+      data-floating-bar={layout.floatingBar}
       data-mode={mode}
-      data-left={!!first}
-      data-right={!!second}
-      data-panel={
-        !!(sheet || (second && second !== 'track') || (mode === 'mobile' && (first || second))) && !fullPreview
-      }
+      data-left={!!leftView}
+      data-right={!!rightView}
+      data-panel={layout.panelOpen}
+      data-chat-hidden={layout.chatHidden}
       data-sheet={!!sheet && !fullPreview}
       data-wide={layout.wide ?? undefined}
       onPointerDown={(event) => {
@@ -228,36 +171,38 @@ export function Workspace({ world, app, chat, look }: Pick<PanelProps, 'world' |
         </button>
       )}
       <Toolbar layout={layout} chat={chat} world={world} disconnected={disconnected} />
-      {rail('left', first)}
-      {rail('right', second)}
-      {sheet && panel(sheet)}
-      {chat ? (
-        <AsyncSection
-          key={chat.cursor.id}
-          message={t('聊天界面加载失败。')}
-          loading={<progress className="gate" aria-label={t('加载中…')} />}
-        >
-          <ChatView
-            {...props}
-            chat={chat}
-            landing={landing?.chat === chat.cursor.id ? landing : undefined}
-            consumed={() => locate(undefined)}
-            setBusy={setBusy}
-            inactive={selecting || chatHidden}
-            background={background}
-            hasBackground={!!custom}
-            refreshChat={refreshChat}
-            preferences={v}
-            catalog={catalog}
-            effectiveModel={effectiveModel}
-            disconnected={disconnected}
-            reading={reading}
-            focus={layout.toggleReading}
-          />
-        </AsyncSection>
-      ) : (
-        <Welcome {...props} />
-      )}
+      {rail('left', leftView)}
+      {rail('right', rightView)}
+      <div className="work-area">
+        {sheet && <PanelView key={sheet} id={sheet} layout={layout} look={look} props={props} />}
+        {chat ? (
+          <AsyncSection
+            key={chat.cursor.id}
+            message={t('聊天界面加载失败。')}
+            loading={<progress className="gate" aria-label={t('加载中…')} />}
+          >
+            <ChatView
+              {...props}
+              chat={chat}
+              landing={landing?.chat === chat.cursor.id ? landing : undefined}
+              consumed={() => locate(undefined)}
+              setBusy={setBusy}
+              inactive={selecting || layout.chatHidden}
+              background={background}
+              hasBackground={!!custom}
+              refreshChat={refreshChat}
+              preferences={v}
+              catalog={catalog}
+              effectiveModel={effectiveModel}
+              disconnected={disconnected}
+              reading={reading}
+              focus={layout.toggleReading}
+            />
+          </AsyncSection>
+        ) : (
+          <Welcome {...props} />
+        )}
+      </div>
       {(styleError || safeMode) && (
         <div className="theme-recovery" role="alert">
           {styleError || t('安全模式下已暂停自定义 CSS。')}

@@ -261,9 +261,8 @@ export function PromptList({
                   aria-expanded={s.identifier === selected}
                   onClick={() => select(s.identifier === selected ? '' : s.identifier)}
                 >
-                  <span>
-                    {name(p)} {active && <small>{active.blockTokens[p.identifier] ?? 0} t</small>}
-                  </span>
+                  <span>{name(p)}</span>
+                  {active && <small>{active.blockTokens[p.identifier] ?? 0} t</small>}
                   <Icon icon={faPencil} size={14} />
                 </button>
                 {[-1, 1].map((step) => (

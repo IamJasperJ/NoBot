@@ -1,5 +1,15 @@
 import { type RefObject, useLayoutEffect, useRef, useState } from 'react'
 
+// The timeline extends behind the composer. Reserve its actual height only at the end of the scroll range.
+export function observeDock(dock: HTMLDivElement) {
+  const reader = dock.parentElement!
+  const observer = new ResizeObserver(([entry]) => {
+    if (entry) reader.style.setProperty('--dock-height', `${entry.borderBoxSize[0]!.blockSize}px`)
+  })
+  observer.observe(dock, { box: 'border-box' })
+  return () => observer.disconnect()
+}
+
 type Anchor = { element: Element; offset: number; width: number }
 
 // Only mounted rows participate. Locate the first visible paragraph without measuring the whole chat.
@@ -24,13 +34,14 @@ function anchorAt(node: HTMLElement): Anchor | null {
 
 export function useReadingPosition(box: RefObject<HTMLElement | null>, follow: boolean) {
   const [reading, setReading] = useState(false)
+  const hideTimer = useRef<number>(undefined)
   const anchor = useRef<Anchor | null>(null)
   const atEnd = useRef(true)
   function remember() {
     const node = box.current!
     atEnd.current = node.scrollHeight - node.scrollTop - node.clientHeight < 48
     anchor.current = follow && atEnd.current ? null : anchorAt(node)
-    setReading(!atEnd.current)
+    if (atEnd.current) setReading(false)
   }
   function bottom() {
     const node = box.current!
@@ -43,7 +54,13 @@ export function useReadingPosition(box: RefObject<HTMLElement | null>, follow: b
   }
   function track() {
     // Browsers can clamp scrollTop before ResizeObserver sees the new column width.
-    if (!anchor.current || anchor.current.width === box.current?.clientWidth) remember()
+    if (anchor.current && anchor.current.width !== box.current?.clientWidth) return
+    remember()
+    clearTimeout(hideTimer.current)
+    if (!atEnd.current) {
+      setReading(true)
+      hideTimer.current = window.setTimeout(() => setReading(false), 2500)
+    }
   }
   function restore() {
     const node = box.current!
@@ -58,6 +75,7 @@ export function useReadingPosition(box: RefObject<HTMLElement | null>, follow: b
   }
   useLayoutEffect(() => {
     bottom()
+    return () => clearTimeout(hideTimer.current)
   }, [])
   useLayoutEffect(() => {
     const node = box.current!

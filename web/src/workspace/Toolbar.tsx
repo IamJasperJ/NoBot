@@ -1,45 +1,18 @@
 import {
   faAddressCard,
-  faBookAtlas,
-  faChevronRight,
-  faCompress,
   faCubes,
   faEllipsis,
-  faExpand,
   faFaceSmile,
-  faFont,
-  faGear,
-  faPanorama,
-  faPlug,
   faPlugCircleExclamation,
-  faSliders,
 } from '@fortawesome/free-solid-svg-icons'
-import { type KeyboardEvent, type PointerEvent, useRef } from 'react'
+import { useEffect, useState } from 'react'
 import type { Panel, PanelProps } from '../api.ts'
-import { Icon, IconButton } from '../IconButton.tsx'
+import { type Glyph, Icon, IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
+import { line as glyph } from '../icons.ts'
 import { usePopup } from '../usePopup.ts'
-import { defaults, type Layout, leftViews, maxWidth, minWidth, rightViews, type Side, type View } from './layout.ts'
+import { type Layout, leftViews, names, rightViews, type Side } from './layout.ts'
 
-export const names: Record<View, string> = {
-  worlds: '世界列表',
-  cast: '角色管理',
-  persona: '我的人设',
-  gen: '生成设置',
-  track: '信息追踪',
-  variables: '会话变量',
-  lore: '世界书',
-  plugins: '插件',
-  format: '回复格式',
-  link: '连接与模型',
-  scene: '聊天背景',
-  prefs: '用户设置',
-  chats: '历史会话',
-  world: '世界设置',
-  atlas: '世界地图',
-  importChat: '导入会话',
-  regex: '正则规则',
-}
 const short = {
   worlds: '世界',
   cast: '角色',
@@ -51,21 +24,21 @@ const short = {
   plugins: '插件',
 }
 const tools = {
-  gen: faSliders,
-  link: faPlug,
-  format: faFont,
-  lore: faBookAtlas,
-  scene: faPanorama,
+  gen: glyph.sliders,
+  link: glyph.plug,
+  format: glyph.type,
+  lore: glyph.book,
+  scene: glyph.photo,
   plugins: faCubes,
   persona: faFaceSmile,
   cast: faAddressCard,
-  prefs: faGear,
-} satisfies Partial<Record<Panel, typeof faGear>>
+  prefs: glyph.settings,
+} satisfies Partial<Record<Panel, Glyph>>
 
 function Toggle({ side, layout }: { side: Side; layout: Layout }) {
   const t = useT()
   const left = side === 'left'
-  const expanded = !!(left ? layout.first : layout.second)
+  const expanded = !!(left ? layout.leftView : layout.rightView)
   const label = t(left ? (expanded ? '收起导航栏' : '展开导航栏') : expanded ? '收起信息栏' : '展开信息栏')
   return (
     <button
@@ -111,15 +84,27 @@ export function Toolbar({
   disconnected,
 }: Pick<PanelProps, 'chat' | 'world'> & { layout: Layout; disconnected: boolean }) {
   const t = useT()
-  const { first, second, sheet, mode, toggle, wide } = layout
+  const { leftView, rightView, sheet, mode, toggle, wide } = layout
   const mobile = mode === 'mobile'
   const menu = usePopup('vertical')
+  const [revealed, reveal] = useState(true)
+  const transient = layout.floatingBar && !menu.expanded
+  const tucked = transient && !revealed
+  useEffect(() => {
+    if (!transient) {
+      reveal(true)
+      return
+    }
+    if (!revealed) return
+    const timer = window.setTimeout(() => reveal(false), 2500)
+    return () => clearTimeout(timer)
+  }, [transient, revealed])
   const more: (keyof typeof tools)[] = ['format', 'scene']
-  if (!first) more.push('persona', 'cast')
-  if (!second) more.push('lore', 'plugins')
+  if (!leftView) more.push('persona', 'cast')
+  if (!rightView) more.push('lore', 'plugins')
   function tabs(side: Side) {
     const left = side === 'left'
-    const active = left ? first : second
+    const active = left ? leftView : rightView
     if (!active) return null
     return (
       <fieldset className={`view-switch ${side}-switch`} aria-label={t(left ? '导航视图' : '信息视图')}>
@@ -139,7 +124,7 @@ export function Toolbar({
         ))}
         {!mobile && active !== 'worlds' && active !== 'track' && (
           <IconButton
-            icon={wide === side ? faCompress : faExpand}
+            icon={wide === side ? glyph.collapse : glyph.expand}
             size={12}
             label={t(wide === side ? '还原侧栏' : '展开到工作区')}
             onClick={() => layout.zoom(side)}
@@ -149,7 +134,7 @@ export function Toolbar({
     )
   }
   function tool(view: keyof typeof tools) {
-    const selected = view === sheet || view === first || view === second
+    const selected = view === sheet || view === leftView || view === rightView
     const offline = view === 'link' && disconnected
     return (
       <IconButton
@@ -158,23 +143,35 @@ export function Toolbar({
         title={offline ? t('当前模型尚未配置连接') : t(names[view])}
         icon={offline ? faPlugCircleExclamation : tools[view]}
         className={offline ? 'offline' : ''}
-        size={16}
+        size={18}
         aria-expanded={selected}
         onClick={() => toggle(view)}
       />
     )
   }
   return (
-    <nav className="toolbar" aria-label={t('工具栏')}>
+    <nav className="toolbar" aria-label={t('工具栏')} data-tucked={tucked}>
+      {tucked && (
+        <button
+          type="button"
+          className="toolbar-edge"
+          tabIndex={-1}
+          aria-label={t('显示顶部工具栏')}
+          onPointerEnter={(event) => {
+            if (event.pointerType === 'mouse') reveal(true)
+          }}
+          onClick={() => reveal(true)}
+        />
+      )}
       <div className="work-bar">
         <div className="brand">
-          <Toggle side="left" layout={layout} />
           {mode !== 'mobile' && (
             <>
-              <img src="/favicon.svg" width="22" height="22" alt="" />
+              <img src="/favicon.svg" width="23" height="23" alt="" />
               <b>NoBot</b>
             </>
           )}
+          <Toggle side="left" layout={layout} />
         </div>
         <button
           type="button"
@@ -186,13 +183,17 @@ export function Toolbar({
           {(!mobile || !chat) && <span>{world.world.name}</span>}
           {chat && (
             <>
-              {!mobile && <Icon icon={faChevronRight} size={10} />}
+              {!mobile && (
+                <span className="path-divider" aria-hidden="true">
+                  /
+                </span>
+              )}
               <strong>{chat.options.title}</strong>
             </>
           )}
         </button>
         <div className="bar-tools">
-          {!first && tool('gen')}
+          {!leftView && tool('gen')}
           {tool('link')}
           {!mobile && more.map(tool)}
           {tool('prefs')}
@@ -232,66 +233,5 @@ export function Toolbar({
       {tabs('left')}
       {tabs('right')}
     </nav>
-  )
-}
-
-export function Divider({ side, layout }: { side: Side; layout: Layout }) {
-  const t = useT()
-  const drag = useRef<{ x: number; width: number; root: HTMLElement } | null>(null)
-  const left = side === 'left'
-  const initial = layout.prefs[side]
-  const sign = left ? 1 : -1
-  const prop = left ? '--left-width' : '--right-width'
-  const resize = (event: PointerEvent<HTMLHRElement>) => {
-    const start = drag.current
-    if (!start) return
-    const width = Math.round(Math.max(minWidth, Math.min(maxWidth, start.width + (event.clientX - start.x) * sign)))
-    start.root.style.setProperty(prop, `${width}px`)
-    return width
-  }
-  const reset = () => {
-    const start = drag.current
-    if (!start) return
-    start.root.style.setProperty(prop, `${initial}px`)
-    drag.current = null
-  }
-  function step(event: KeyboardEvent) {
-    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-      event.preventDefault()
-      layout.resize(side, initial + (event.key === 'ArrowRight' ? 1 : -1) * sign * (event.shiftKey ? 40 : 12))
-    } else if (event.key === 'Home' || event.key === 'End') {
-      event.preventDefault()
-      layout.resize(side, event.key === 'Home' ? minWidth : maxWidth)
-    } else if (event.key === 'Enter') layout.resize(side, defaults[side])
-  }
-  return (
-    <hr
-      className={`divider divider-${side}`}
-      tabIndex={0}
-      aria-orientation="vertical"
-      aria-label={t(left ? '导航栏宽度' : '信息栏宽度')}
-      aria-valuemin={minWidth}
-      aria-valuemax={maxWidth}
-      aria-valuenow={initial}
-      title={t('拖动调整宽度，双击复原')}
-      onDoubleClick={() => layout.resize(side, defaults[side])}
-      onKeyDown={step}
-      onPointerDown={(e) => {
-        if (e.button !== 0) return
-        const root = e.currentTarget.closest<HTMLElement>('.workspace')
-        if (!root) return
-        e.currentTarget.setPointerCapture(e.pointerId)
-        drag.current = { x: e.clientX, width: e.currentTarget.parentElement!.getBoundingClientRect().width, root }
-      }}
-      onPointerMove={resize}
-      onPointerCancel={reset}
-      onPointerUp={(e) => {
-        const width = resize(e)
-        if (width !== undefined) {
-          drag.current = null
-          layout.resize(side, width)
-        }
-      }}
-    />
   )
 }

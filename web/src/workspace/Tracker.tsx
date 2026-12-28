@@ -1,18 +1,57 @@
-import { faAngleRight, faThumbtack } from '@fortawesome/free-solid-svg-icons'
+import { faAngleRight, faChartSimple } from '@fortawesome/free-solid-svg-icons'
 import { useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { z } from 'zod'
 import { variableName } from '../../../shared/variables.ts'
 import type { PlayStore } from '../../../src/play/store.ts'
 import type { VariableView } from '../../../src/variables/schema.ts'
 import { type Chat, chatPath, contentRevision, type PanelProps, request, useData } from '../api.ts'
-import { Icon, IconButton } from '../IconButton.tsx'
+import { type Glyph, Icon, IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
+import { line } from '../icons.ts'
 import { useDeviceOptions } from './device.ts'
 import { Face } from './face.tsx'
 
+type GroupProps = {
+  title: string
+  icon: Glyph
+  count?: number
+  action?: { label: string; run: () => void }
+  children: ReactNode
+  collapsed?: boolean
+}
+function TrackerGroup({ title, icon, count, action, children, collapsed = false }: GroupProps) {
+  const [expanded, toggle] = useState(!collapsed)
+  return (
+    <section className="tracker-group">
+      <header>
+        <h3>
+          <button
+            type="button"
+            className="tracker-title"
+            aria-expanded={expanded}
+            aria-label={title}
+            onClick={() => toggle(!expanded)}
+          >
+            <Icon icon={icon} size={16} />
+            <span>{title}</span>
+            {count !== undefined && <small>{count}</small>}
+            <Icon className="toggle-indicator" icon={faAngleRight} size={10} />
+          </button>
+        </h3>
+        {action && (
+          <button className="track-edit" type="button" onClick={action.run}>
+            {action.label}
+          </button>
+        )}
+      </header>
+      {expanded && <div className="tracker-content">{children}</div>}
+    </section>
+  )
+}
+
 const watchOptions = z.object({ pins: z.array(variableName).default([]) })
-function Watch({ chat, open, refresh }: Pick<PanelProps, 'open' | 'refresh'> & { chat: Chat }) {
+function Watch({ chat, refresh }: Pick<PanelProps, 'refresh'> & { chat: Chat }) {
   const t = useT()
   const {
     value: { pins },
@@ -39,17 +78,7 @@ function Watch({ chat, open, refresh }: Pick<PanelProps, 'open' | 'refresh'> & {
     ? []
     : (data?.entries.toSorted((a, b) => Number(pinnedNames.has(b.name)) - Number(pinnedNames.has(a.name))) ?? [])
   return (
-    <section>
-      <header>
-        <h3>
-          {t('共享变量')}
-          {!!rows.length && <small>{rows.length}</small>}
-        </h3>
-        <button type="button" className="track-edit" onClick={() => open('variables')}>
-          {t('管理变量')}
-          <Icon icon={faAngleRight} size={11} />
-        </button>
-      </header>
+    <>
       {error && <small role="alert">{t('无法读写此设备的阅读设置。')}</small>}
       {query.error ? (
         <button type="button" onClick={() => void query.refetch()}>
@@ -72,8 +101,8 @@ function Watch({ chat, open, refresh }: Pick<PanelProps, 'open' | 'refresh'> & {
                 <dt>
                   <IconButton
                     label={`${t(pinned ? '取消置顶变量' : '置顶变量')} · ${name}`}
-                    icon={faThumbtack}
-                    size={11}
+                    icon={line.pin}
+                    size={14}
                     aria-pressed={pinned}
                     onClick={() => save({ pins: pinned ? pins.filter((n) => n !== name) : [...pins, name] })}
                   />
@@ -99,32 +128,16 @@ function Watch({ chat, open, refresh }: Pick<PanelProps, 'open' | 'refresh'> & {
           {t(all ? '收起' : '显示全部')}
         </button>
       )}
-    </section>
+    </>
   )
 }
 
 function StoryNote({ chat }: { chat: Chat }) {
-  const [expanded, toggle] = useState(false)
   const t = useT()
-  const query = useData<ReturnType<PlayStore['summary']>>(
-    expanded ? `${chatPath(chat)}/summary?revision=${chat.cursor.revision}` : null,
-  )
-  return (
-    <section>
-      <details onToggle={(event) => toggle(event.currentTarget.open)}>
-        <summary>{t('已采纳的摘要')}</summary>
-        {query.error ? (
-          <p role="alert">{query.error.message}</p>
-        ) : query.isPending ? (
-          <small>{t('加载中…')}</small>
-        ) : query.data ? (
-          <p>{query.data.text}</p>
-        ) : (
-          <p>{t('暂无摘要。可在会话菜单中生成或填写。')}</p>
-        )}
-      </details>
-    </section>
-  )
+  const query = useData<ReturnType<PlayStore['summary']>>(`${chatPath(chat)}/summary?revision=${chat.cursor.revision}`)
+  if (query.error) return <p role="alert">{query.error.message}</p>
+  if (query.isPending) return <small>{t('加载中…')}</small>
+  return <p>{query.data?.text ?? t('暂无摘要。可在会话菜单中生成或填写。')}</p>
 }
 
 export function Tracker({ chat, world, app, open, refresh }: PanelProps) {
@@ -149,38 +162,29 @@ export function Tracker({ chat, world, app, open, refresh }: PanelProps) {
         </section>
       )}
       {(where || scene || time) && (
-        <section>
-          <header>
-            <h3>{t('当前场景')}</h3>
-            {world.atlas && (
-              <button className="track-edit" type="button" onClick={() => open('atlas')}>
-                {t('查看地图')}
-                <Icon icon={faAngleRight} size={11} />
-              </button>
-            )}
-          </header>
-          {where && <strong>{where.name}</strong>}
+        <TrackerGroup
+          title={t('当前场景')}
+          icon={line.place}
+          action={world.atlas ? { label: t('查看地图'), run: () => open('atlas') } : undefined}
+        >
+          {where && <strong className="place-name">{where.name}</strong>}
           {time && (
-            <div className="story-clock">
-              {t('世界时间')} · {time}
+            <div className="story-clock" title={t('世界时间')}>
+              <Icon icon={line.clock} size={14} />
+              {time}
             </div>
           )}
           {where?.description && <p>{where.description}</p>}
           {scene && <p>{scene}</p>}
-        </section>
+        </TrackerGroup>
       )}
       {chat && (
-        <section>
-          <header>
-            <h3>
-              {t('会话成员')}
-              {!!members.length && <small>{members.length}</small>}
-            </h3>
-            <button type="button" className="track-edit" onClick={() => open('chats')}>
-              {t('会话设置')}
-              <Icon icon={faAngleRight} size={11} />
-            </button>
-          </header>
+        <TrackerGroup
+          title={t('会话成员')}
+          icon={line.people}
+          count={members.length}
+          action={{ label: t('会话设置'), run: () => open('chats') }}
+        >
           {members.map((m) => (
             <div className="track-member" key={m.id}>
               <Face name={m.data.name} image={m.data.avatar} />
@@ -189,22 +193,31 @@ export function Tracker({ chat, world, app, open, refresh }: PanelProps) {
             </div>
           ))}
           {!members.length && <small>{t('普通对话')}</small>}
-        </section>
+        </TrackerGroup>
       )}
-      {chat && <Watch key={chat.cursor.id} chat={chat} open={open} refresh={refresh} />}
-      {chat?.cursor.leaf != null && <StoryNote key={`summary/${chat.cursor.id}`} chat={chat} />}
+      {chat && (
+        <TrackerGroup
+          title={t('共享变量')}
+          icon={line.variables}
+          action={{ label: t('管理变量'), run: () => open('variables') }}
+        >
+          <Watch key={chat.cursor.id} chat={chat} refresh={refresh} />
+        </TrackerGroup>
+      )}
+      {chat?.cursor.leaf != null && (
+        <TrackerGroup key={chat.cursor.id} title={t('已采纳的摘要')} icon={line.book} collapsed>
+          <StoryNote chat={chat} />
+        </TrackerGroup>
+      )}
       {info && (
-        <section className="turn-stats">
-          <header>
-            <h3>{t('最近回复')}</h3>
-          </header>
+        <TrackerGroup title={t('最近回复')} icon={faChartSimple}>
           <dl>
             <dt>{t('输入 Token')}</dt>
             <dd>{info.input.toLocaleString()}</dd>
             <dt>{t('输出 Token')}</dt>
             <dd>{info.output.toLocaleString()}</dd>
           </dl>
-        </section>
+        </TrackerGroup>
       )}
     </section>
   )

@@ -1,26 +1,27 @@
 .model-picker {
   display: flex;
   min-width: 0;
-  max-width: 32%;
+  max-width: min(54%, 360px);
   align-items: center;
-  padding: 0 6px;
+  padding-inline-start: 5px;
 }
 .model-trigger {
   border: 0;
   background: none;
-  color: var(--muted);
-  min-height: 23px;
-  font-size: 12px;
+  color: var(--ui-muted);
+  min-height: 30px;
+  font-size: 13px;
   max-width: 100%;
-  padding: 1px 5px;
+  padding: 2px 6px;
+  border-radius: 7px;
   gap: 7px;
 }
 .model-trigger span {
   flex: none;
+  font-size: 12px;
 }
 .model-trigger strong {
-  border-inline-start: 1px solid var(--line);
-  padding-inline-start: 7px;
+  color: var(--ui-strong);
   font-weight: 500;
 }
 .model-trigger strong,
@@ -40,19 +41,19 @@
 .model-popup {
   position: absolute;
   z-index: 2;
-  inset-inline-end: 0;
+  inset-inline-start: min(96px, max(0px, 100% - 420px));
   bottom: calc(100% + 6px);
   display: flex;
   flex-direction: column;
   gap: 6px;
   width: min(420px, 100%);
-  max-height: min(30rem, 55dvh);
+  max-height: min(30rem, 55dvh, var(--popup-space));
   overflow: auto;
   padding: 8px;
   font-size: 0.9rem;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 12px;
   box-shadow: 0 5px 28px var(--shadow);
 }
 .model-popup > :is(.model-entry, input) {

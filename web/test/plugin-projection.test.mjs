@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { apiFetch, fixture } from './fixture.mjs'
 
 const source = `<button>Store</button><output></output><script>
-NoBot.display([{name:'options',kind:'choices',title:'Options'},{name:'summary',kind:'fold',title:'Summary'}])
+NoBot.display([{name:'options',kind:'choices',title:'Options'},{name:'summary',kind:'fold',title:'Summary',depth:1}])
 NoBot.onState(async ({mode})=>{
  if(mode!=='live'||window.started)return
  window.started=true
@@ -102,6 +102,8 @@ test('Direct bridge controls change only the model projection, with device state
   )
   const read = async () => (await (await apiFetch(`${base}/api${path}`)).json()).messages.map((m) => m.content)
   assert.deepEqual(await read(), [greeting, 'Original\nWalk', 'Done'])
+  await page.locator('.message-fold').waitFor({ state: 'detached' })
+  await button('Walk').waitFor()
   await button('结束运行').click()
   await button('Walk').waitFor({ state: 'detached' })
   await open()

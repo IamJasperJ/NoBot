@@ -68,7 +68,7 @@ export function useRemoval() {
     if (target.mode === 'turn') await request(`${path}/messages/${target.id}`, 'DELETE', { revision })
     else await request(url, 'DELETE', { ...target, revision })
     if (target.mode === 'chat') drafts.delete(chat.id)
-    // 清除未打开的历史页和备选，防止再次打开时短暂显示已删除的消息。
+    // Clear unopened history pages and fallbacks to prevent deleted messages from briefly reappearing when reopened.
     cache.removeQueries({
       type: 'inactive',
       predicate: ({ queryKey: [key] }) =>

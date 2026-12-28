@@ -17,7 +17,7 @@ const submission = actionOptions.extend({
 })
 type Job = { chatId: number; task: ImageTask; controller: AbortController }
 
-// 每个账号的工作区独立管理任务。浏览器切换会话或关闭连接不应取消已提交的绘图。
+// Manage jobs independently for each account's workspace. Switching chats or closing the browser connection must not cancel a submitted image-generation job.
 export function imageRoutes(app: Hono, host: PluginHost, services: Services) {
   const { store, t } = services
   const images = store.generatedImages
@@ -32,7 +32,7 @@ export function imageRoutes(app: Hono, host: PluginHost, services: Services) {
   app.get(feed, (c) => {
     const chat = cursor(c, services)
     const tasks = [...jobs.values()].filter((job) => visible(chat, job)).map((job) => job.task)
-    // 只要等待的任务都还在，就不重复发送所有历史图片的提示词与参数。
+    // While all waiting jobs are still present, do not resend prompts and parameters for every historical image.
     const watching = c.req.query('watch')?.split(',')
     if (watching?.every((ticket) => tasks.some((task) => task.ticket === ticket))) return c.json({ tasks })
     return c.json({ images: images.list(chat), tasks })

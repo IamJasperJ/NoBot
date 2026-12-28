@@ -31,7 +31,7 @@ export function Versions({ chat, id, choose }: { chat: Chat; id?: number; choose
   ))
 }
 
-// 搜索内容和未发送草稿都只保留到弹窗关闭为止。
+// Keep search content and unsent drafts only until the dialog closes.
 function useReading<T>(queryFn: (signal: AbortSignal) => Promise<T>, seq = 1) {
   const id = useId()
   return useQuery({

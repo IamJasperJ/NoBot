@@ -12,7 +12,7 @@ import { transaction } from '../storage/database.ts'
 import { segments } from './branch-path.ts'
 import type { ChatCursor } from './store.ts'
 
-// 生图记录不占消息节点。消息配图绑定目标本身，独立图片只借助锚点定位。
+// Generated-image records do not occupy message nodes. Message images are bound to their target; standalone images are positioned using anchors only.
 export const generatedImageSchema = `
 CREATE TABLE IF NOT EXISTS generated_images (
   id TEXT PRIMARY KEY,
@@ -49,7 +49,7 @@ export class GeneratedImages {
     this.db = db
   }
 
-  // 异步出图期间可能已追加消息或切换分支，校验实际路径，不依赖发起时的修订号。
+  // Messages may have been added or the branch may have changed while image generation was in progress. Validate the actual path instead of relying on the revision at request time.
   private path(chat: ChatCursor) {
     const row = this.db.prepare('SELECT active_leaf_id FROM chats WHERE id=? AND world_id=?').get(chat.id, chat.worldId)
     return row && { chat: chat.id, world: chat.worldId, leaf: row.active_leaf_id ?? null }

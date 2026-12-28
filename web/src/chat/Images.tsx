@@ -91,7 +91,7 @@ export function MarkdownImage({ src, alt }: { src?: string | Blob; alt?: string 
 
 const formats = ['image/png', 'image/jpeg', 'image/webp']
 
-// 统一校正拍摄方向并移除原图元数据。逐张解码，避免同时保留多张原尺寸位图。
+// Normalize image orientation and remove source metadata. Decode one image at a time to avoid retaining multiple full-size bitmaps simultaneously.
 async function prepare(file: File, t: ReturnType<typeof useT>) {
   const invalid = t('无法读取这张图片。')
   const bitmap = await createImageBitmap(file).catch(() => {
@@ -144,7 +144,7 @@ export function useImageUpload({ images = [], disabled, change, notify, onError 
     fail(false)
     setQueue([])
   }
-  // 上传过程中仍可编辑文字，完成时追加到最新草稿。
+  // Text remains editable during upload; append the image to the latest draft when the upload completes.
   const uploaded = useEffectEvent((url: string) => {
     if (!isImageUrl(url)) throw new Error(t('图片地址无效。'))
     change([...images, url])

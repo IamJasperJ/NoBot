@@ -4,7 +4,7 @@ import type { useT } from '../i18n.ts'
 
 export const safeMode = new URLSearchParams(location.search).get('safe') === '1'
 
-// 样式只经浏览器的 CSS 解析器处理，不写入 HTML，也不修改站点的内容安全策略。
+// Process styles only through the browser's CSS parser; do not write them into HTML or modify the site's content security policy.
 export function parseStyle(source: string, t: ReturnType<typeof useT>) {
   if (source.length > cssLimit) throw new Error(t('自定义 CSS 超过长度上限。'))
   if (!source.trim()) return null

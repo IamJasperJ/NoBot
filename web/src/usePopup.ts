@@ -13,7 +13,7 @@ export function usePopup(navigation?: 'both' | 'vertical') {
     function key(event: KeyboardEvent) {
       if (event.isComposing || event.defaultPrevented) return
       if (event.key === 'Escape') {
-        // 先关闭列表，避免把同一次 Esc 传递给停止生成或退出阅读。
+        // Close the list first so the same Escape key press is not also passed to stop generation or exit reading.
         event.preventDefault()
         event.stopPropagation()
         expand(false)

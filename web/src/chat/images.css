@@ -95,7 +95,7 @@
   margin-left: auto;
 }
 
-/* 占位和成图共享同一画框，重画时保留旧图作为底图。 */
+/* Placeholders and generated images share the same frame; keep the previous image as the background while redrawing. */
 .image-task {
   --preview-height: min(16rem, 33dvh);
   max-width: min(100%, 14rem);

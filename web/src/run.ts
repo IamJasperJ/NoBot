@@ -157,7 +157,7 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
       if (run.id !== id || run.chatId !== chatId || run.worldId !== worldId)
         return end(undefined, new Error(t('任务与会话不匹配。')))
       if (run.phase !== 'writing') return end(run)
-      // 新快照已包含旧增量，工具往返与断流恢复都以服务端为准。
+      // The new snapshot already includes previous deltas; the server remains the source of truth for tool round trips and stream recovery.
       delta = ''
       reconnect(false)
       stream = liveText(run.drafts.at(-1)?.text)
@@ -198,7 +198,7 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
     connect()
     return close
   }, [id, base, chatId, worldId, t])
-  // 提交中的操作和重连快照都指向同一个待替换节点，未保存时随同步状态恢复旧版。
+  // The pending operation and reconnect snapshot refer to the same node being replaced; if it was not saved, restore the previous version with the sync state.
   const operation = run?.stage === 'starting' ? run.operation : progress?.operation
   const offset = chat.run?.id === progress?.id ? (chat.run?.completedReplies ?? 0) : 0
   const attempt = failure?.submission

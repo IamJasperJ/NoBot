@@ -321,7 +321,7 @@ function Entries({
     book.revision,
   )
   const detail = useVersioned<ReturnType<BookLibrary['entry']>>(draft?.id ? entryPath : null, book.revision)
-  // 启停覆写不改变请求地址。只展示与当前书版本一致的缓存，避免把旧内容带入草稿。
+  // Enabling or disabling an override does not change the request URL. Show only cached content matching the current book version to avoid including stale content in the draft.
   const data = page.data?.info.revision === book.revision ? page.data : undefined
   const outdated = !!page.data && !data && !page.isFetching && !loading && !pending
   const disabled = pending || loading || props.busy || book.readOnly || outdated
@@ -522,7 +522,7 @@ export function Books({ props, back, initial }: { props: PanelProps; back: () =>
   const list = useData<Book[]>(scoped(base, chat?.cursor.id))
   const active = list.data?.find((b) => b.id === selected)
   const dual = active?.linked && active.worldLinked
-  // 仅在双重启用且手动切到世界级时，单独读取未叠加会话覆写的书。
+  // Read the book without the session override only when both overrides are enabled and the user manually switches to world scope.
   const showWorld = dual && worldOnly
   const worldBooks = useData<Book[]>(showWorld ? base : null)
   const book = showWorld ? worldBooks.data?.find((b) => b.id === selected && b.revision === active?.revision) : active

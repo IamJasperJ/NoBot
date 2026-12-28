@@ -32,7 +32,7 @@ async function fixture(t: TestContext) {
       activate({ action }) {
         const render: ActionHandler = async ({ input, signal }) => {
           entered.resolve(signal)
-          // 即便插件没有响应取消，也不能让迟到的结果回写。
+          // Even if a plugin does not respond to cancellation, a late result must not be written back.
           await gate.promise
           return input === 'failure' ? 'HTTP 400' : { images: [url] }
         }

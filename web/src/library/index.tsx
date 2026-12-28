@@ -63,7 +63,7 @@ function ConfirmRemoval({
   const t = useT()
   const [include, toggle] = useState(false)
   const path = `/characters/${target.id}/removal`
-  // 每次确认都重新取得关联范围，提交时绑定用户看到的这次预览。
+  // Re-fetch the associated scope for each confirmation and bind the submission to the preview the user saw.
   const { data, error, isFetching } = useQuery({
     queryKey: ['card-removal', target.id],
     queryFn: ({ signal }) => request<RemovalPreview>(path, 'GET', undefined, signal),
@@ -351,7 +351,7 @@ function People(props: PeopleProps) {
           back()
           pick(null)
           cache.removeQueries({ queryKey: [path] })
-          // 删除原卡可能涉及多个世界。已打开的面板统一刷新，未打开的面板不再读取旧人设或会话。
+          // Deleting the original card may affect multiple worlds. Refresh all open panels; closed panels must not read the old character or chat again.
           cache.removeQueries({
             type: 'inactive',
             predicate: ({ queryKey: [key] }) =>

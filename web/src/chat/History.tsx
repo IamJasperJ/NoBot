@@ -76,14 +76,14 @@ export function History({
   }
   useLayoutEffect(() => {
     version.current = current
-    // 首屏是滚动窗口，提交新消息后沿用已加载的更早记录。
+    // The initial view is a scrolling window; keep earlier loaded history when a new message is submitted.
     replace((list) => {
       const overlap = list.findIndex((m) => m.id === chat.messages[0]?.id)
       return overlap > 0 ? [...list.slice(0, overlap), ...chat.messages] : chat.messages
     })
   }, [chat.messages, current])
   const appliedEdit = useRef<Pick<VisibleMessage, 'id'>>(undefined)
-  // 删除旧页的消息时保留阅读位置，并将连续删除后的第一条消息接回保留的上文。
+  // Preserve the reading position when deleting messages from an older page, and reconnect the first message after consecutive deletions to the retained context.
   useLayoutEffect(() => {
     if (!removed) return
     replace((list) => {
@@ -97,7 +97,7 @@ export function History({
       return kept
     })
   }, [removed])
-  // 已加载的旧页不在会话刷新结果内。仅在显示规则或旧正文改变后，按原分页重新取得投影。
+  // Loaded older pages are not included in session refresh results. Fetch the projection again using the original pagination only when display rules or older message content changes.
   useEffect(() => {
     const overlap = lines.findIndex((line) => line.id === chat.messages[0]?.id)
     if (overlap <= 0) return

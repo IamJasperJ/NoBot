@@ -62,7 +62,7 @@ export function Pagination({ full, first, previous, next, last, children }: Pagi
   )
 }
 
-// 多取一项即可判断有没有下一页，不需要对整个角色库或历史做计数。
+// Fetch one extra item to determine whether there is another page; there is no need to count the entire character library or history.
 export function Listing<T extends { id: number | string }>({
   path,
   label,

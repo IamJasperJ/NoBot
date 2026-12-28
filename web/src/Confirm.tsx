@@ -18,7 +18,7 @@ export function useConfirm() {
   return confirm
 }
 
-// 数据预览型确认与普通确认共用一个弹窗，保留原生焦点约束及 Esc 键行为。
+// Data-preview confirmations share a dialog with regular confirmations, preserving native focus constraints and Escape-key behavior.
 export function ConfirmDialog({
   title,
   message,
@@ -77,7 +77,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
   const confirm = useCallback<Confirm>(
     (options) =>
       new Promise((resolve) => {
-        // 同一时刻只允许一项待确认操作，重复点击不会替换已经展示的操作。
+        // Allow only one pending confirmation at a time; repeated clicks must not replace the operation already shown.
         if (pending.current) return resolve(false)
         pending.current = resolve
         show(options)

@@ -172,7 +172,7 @@ test('World and chat overrides preserve visibility, precedence and the original 
   assert.deepEqual(await notes(), ['LIGHTHOUSE_NOTE'])
   assert.deepEqual(await notes(other), ['LIGHTHOUSE_NOTE'])
 
-  // 只剩阿月的会话启用时，阿星的会话可查看原书，不能修改它。
+  // When only Ayue's chat has the book enabled, A-Xing's chat can view the original book but cannot edit it.
   await worldLink.click()
   await pane.getByRole('button', { name: '世界级覆写' }).waitFor({ state: 'detached' })
   await pane.getByText('会话级覆写', { exact: true }).waitFor()
@@ -219,7 +219,7 @@ test('V3 import reports skipped entries, paginates and searches, and exports ind
   assert.equal(exported.data.entries.length, 41)
   assert.doesNotMatch(JSON.stringify(exported), /restricted/)
   await page.getByText(/已导出条目 41.*已跳过条目 0/).waitFor()
-  // 编辑期间另一会话改变书的版本，不能拿新版本提交旧草稿。
+  // If another chat changes the book version during editing, do not submit the old draft against the new version.
   await row('Entry 37').click()
   await field('条目内容').fill('local edit')
   const [saved] = await list()

@@ -98,7 +98,7 @@ export function useGeneratedImages(
     }
   }
 
-  // 任务和落库后的图片共享同一个 id。重画期间保留上一次成功的图片。
+  // The job and its persisted image share the same ID. Keep the last successful image visible while it is being redrawn.
   const items = new Map<string, Item>()
   for (const image of feed.data?.images ?? []) items.set(image.id, { image })
   for (const task of feed.data?.tasks ?? []) items.set(task.id, { ...items.get(task.id), task })

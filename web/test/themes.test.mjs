@@ -101,7 +101,7 @@ test('Server themes are selected per device and safe mode can disable CSS withou
   await page.goto(`${base}/?safe=1`)
   const disable = button('停用此设备的主题')
   await disable.waitFor()
-  // 等选中的主题加载完成，避免在 CSS 下载前误判安全模式生效。
+  // Wait for the selected theme to finish loading to avoid incorrectly assuming safe mode is active before the CSS is downloaded.
   await open()
   await button('编辑主题').waitFor()
   await waitForColor(page, '.workspace', original)

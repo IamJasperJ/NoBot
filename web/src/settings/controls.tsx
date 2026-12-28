@@ -126,7 +126,7 @@ export function Amount({
   )
 }
 
-// 草稿只留在当前标签页，异步提交完成时不能丢弃用户后来输入的新稿。
+// Keep drafts only in the current tab. When an asynchronous submission completes, do not discard newer text entered by the user.
 export function useDraft<T>(store: Map<string, T>, key: string) {
   const [draft, update] = useState(() => store.get(key))
   function set(next: T | undefined) {

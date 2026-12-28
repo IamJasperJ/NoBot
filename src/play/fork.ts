@@ -121,7 +121,7 @@ function copyStory(db: DatabaseSync, chat: ChatCursor, to: number, target: numbe
   db.prepare(`INSERT INTO variable_documents(scope,owner,world_id,message_id,version,data)
     SELECT 'message',CAST(CAST(? AS INTEGER)+f.ordinal AS TEXT),v.world_id,?+f.ordinal,v.version,v.data FROM temp.fork_path f
     CROSS JOIN variable_documents v ON v.message_id=f.source WHERE v.scope='message'`).run(base, base)
-  // 开场前的独立图片没有锚点。其余图片只跟随复制到新会话的消息，重画时使用新会话的角色编号。
+  // Standalone images before the opening message have no anchor. Other images follow only messages copied to the new chat; redraws use the new chat's character IDs.
   const images = db.prepare(`SELECT g.id,g.rounds,f.ordinal FROM generated_images g
     LEFT JOIN temp.fork_path f ON f.source=g.anchor_id
     WHERE g.chat_id=? AND (g.anchor_id IS NULL OR f.ordinal IS NOT NULL) ORDER BY g.rowid`)
@@ -132,7 +132,7 @@ function copyStory(db: DatabaseSync, chat: ChatCursor, to: number, target: numbe
   for (const row of images.iterate(chat.id)) {
     const rounds = JSON.parse(String(row.rounds)) as GeneratedRound[]
     for (const { options } of rounds) {
-      // 已退场角色沿用历史编号，避免清空后把重画请求交给别的角色。
+      // Departed characters retain their historical IDs so clearing them does not route redraw requests to another character.
       if (options.actor && participants.has(options.actor)) options.actor = participants.get(options.actor)
     }
     insertImage.run({

@@ -5,7 +5,9 @@ import type { PluginHost } from '../plugins/host.ts'
 import { isolatedFrame } from './frame.ts'
 import { rev } from './input.ts'
 
-const sdk = readFileSync(new URL('../plugins/panel-runtime.js', import.meta.url), 'utf8')
+const sdk = ['panel-runtime.js', 'panel-chat.js', 'panel-floating.js']
+  .map((file) => readFileSync(new URL(`../plugins/${file}`, import.meta.url), 'utf8'))
+  .join('\n')
 const shell = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">

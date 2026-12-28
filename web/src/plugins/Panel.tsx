@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
+import { z } from 'zod'
 import { type PluginValues, type PluginView, pluginValues, resolveValues } from '../../../shared/plugins.ts'
 import { sessionURL } from '../accounts/session.ts'
 import { contentRevision, type PanelProps, type PanelSession } from '../api.ts'
@@ -7,6 +8,9 @@ import { observe } from '../frontend-events.ts'
 import { useT } from '../i18n.ts'
 import { Access, useAccess } from './Access.tsx'
 import { panelReady } from './automatic.ts'
+
+const coordinate = z.number().int().min(-100000).max(100000)
+const regions = z.array(z.tuple([coordinate, coordinate, coordinate, coordinate])).max(64)
 
 type Props = {
   session?: PanelSession
@@ -25,11 +29,27 @@ export function Frame({ plugin, panel, values, patch, props, session }: Props) {
   const { language } = props.app.settings
   const hasChat = !!props.chat
   const url = sessionURL(`/api/plugins/${plugin.id}/panel/${plugin.revision}`)
+  const floating = !!(session && panel.floating)
   const access = useAccess(session, plugin, props, channel)
   const receive = useEffectEvent((data: unknown) => {
-    if (session?.preset && data && typeof data === 'object' && 'type' in data && data.type === 'ready') {
+    if (
+      floating &&
+      frame.current &&
+      data &&
+      typeof data === 'object' &&
+      'type' in data &&
+      data.type === 'regions' &&
+      'bounds' in data
+    ) {
+      const areas = regions.safeParse(data.bounds)
+      if (!areas.success) return fail(t('插件界面运行出错。'))
+      const shape = areas.data.map(([x, y, r, b]) => `M${x} ${y}H${r}V${b}H${x}Z`).join('')
+      frame.current.style.clipPath = shape ? `path("${shape}")` : 'inset(100%)'
+      return
+    }
+    if (session && data && typeof data === 'object' && 'type' in data && data.type === 'ready') {
       const message = 'error' in data && typeof data.error === 'string' ? data.error.slice(0, 240) : undefined
-      panelReady(session.key, message)
+      if (session.preset) panelReady(session.key, message)
       if (message) props.onError(new Error(message))
       return
     }
@@ -100,6 +120,7 @@ export function Frame({ plugin, panel, values, patch, props, session }: Props) {
   const regex = session?.permissions.includes('regex.read') ? props.changes.regex : undefined
   useEffect(() => {
     channel?.postMessage({
+      floating,
       contentRevision: revision,
       booksRevision: books,
       regexRevision: regex,
@@ -130,7 +151,13 @@ export function Frame({ plugin, panel, values, patch, props, session }: Props) {
   return (
     <>
       {error && <small role="alert">{error}</small>}
-      <iframe title={panel.title} sandbox="allow-scripts" ref={frame} referrerPolicy="no-referrer" />
+      <iframe
+        className={floating ? 'floating-plugin' : undefined}
+        title={panel.title}
+        sandbox="allow-scripts"
+        ref={frame}
+        referrerPolicy="no-referrer"
+      />
     </>
   )
 }
@@ -141,15 +168,26 @@ export function PluginPanel(input: Props) {
   const ask = useConfirm()
   const launch = input.props.launchPanel
   const permissions = input.panel.permissions ?? []
+  const running =
+    input.panel.floating &&
+    input.props.runningPanels?.some((s) => s.id === input.plugin.id && s.chat === input.props.chat?.cursor.id)
+  if (running)
+    return (
+      <button type="button" onClick={() => input.props.stopPanel?.(input.plugin.id)}>
+        {t('结束运行')}
+      </button>
+    )
   return (
     <section className="plugin-surface">
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {open ? t('关闭插件界面') : input.panel.title}
-      </button>
+      {!input.panel.floating && (
+        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? t('关闭插件界面') : input.panel.title}
+        </button>
+      )}
       {launch && (!!input.panel.events?.length || permissions.length > 0) && (
         <button
           type="button"
-          disabled={!!input.panel.direct && !input.props.chat}
+          disabled={!!(input.panel.direct || input.panel.floating) && !input.props.chat}
           onClick={async () => {
             if (input.panel.direct) {
               launch(input.plugin.id, input.plugin.revision, permissions)

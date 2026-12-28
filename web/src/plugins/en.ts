@@ -23,7 +23,6 @@ export const pluginsEn = {
   '当前预设没有启用的脚本。': 'No scripts are enabled in this preset.',
   '当前预设的助手脚本随会话自动运行。': 'Scripts in the current preset run automatically in this chat.',
   '无法读写本机插件设置。': 'Unable to access local plugin settings.',
-  '同时只能运行一个对话处理插件。': 'Run only one dialogue filter at a time.',
   '启动后脚本可直接修改当前对话、共享变量、预设、正则和会话世界书。仅运行可信脚本。':
     'Scripts can directly change this chat, shared variables, presets, rules and linked books. Run only trusted scripts.',
   '读取消息还允许此插件处理显示和发送给模型的对话。':

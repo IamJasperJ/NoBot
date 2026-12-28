@@ -25,6 +25,7 @@ function Surface({
   const panel = plugin.panel!
   return (
     <section
+      data-entry={panel.entry && expanded ? true : undefined}
       data-automatic={automatic || undefined}
       className={`plugin-surface ${large && expanded ? 'plugin-expanded' : ''} ${automatic && !expanded ? 'plugin-minimized' : ''}`}
     >
@@ -82,13 +83,38 @@ export default function LivePanels({
   useEffect(() => {
     if (data) for (const { plugin, id, preset } of active) if (!plugin && !preset) close(id)
   }, [data, active, close])
+  const views = active.flatMap((session) => {
+    const { plugin } = session
+    return plugin ? [{ session, plugin }] : []
+  })
+  const docked = views.filter(({ plugin }) => !plugin.panel?.floating)
   return (
-    <aside className="live-plugins">
-      {active.map((session) => {
-        const { id, plugin } = session
-        if (!plugin) return null
-        return <Surface key={session.key} session={session} plugin={plugin} props={props} close={() => close(id)} />
-      })}
-    </aside>
+    <>
+      {views
+        .filter(({ plugin }) => plugin.panel?.floating)
+        .map(({ plugin, session }) => (
+          <Frame
+            key={session.key}
+            session={session}
+            plugin={plugin}
+            props={props}
+            panel={plugin.panel!}
+            values={plugin.values}
+          />
+        ))}
+      {!!docked.length && (
+        <aside className="live-plugins">
+          {docked.map(({ plugin, session }) => (
+            <Surface
+              key={session.key}
+              session={session}
+              plugin={plugin}
+              props={props}
+              close={() => close(session.id)}
+            />
+          ))}
+        </aside>
+      )}
+    </>
   )
 }

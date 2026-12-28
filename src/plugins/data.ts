@@ -4,6 +4,7 @@ import type { DataPermission } from '../../shared/plugins.ts'
 import { documentPatch } from '../../shared/variables.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
+import { loreSettings } from '../lore/settings.ts'
 import type { LoreEntry } from '../lore/store.ts'
 import { generationSchema } from '../prompt/generation.ts'
 import { builtins, definitionSchema } from '../prompt/preset.ts'
@@ -185,6 +186,8 @@ export function pluginData(
       return store.regex.selectPreset(chat, patch.revision, patch.id, patch.fingerprint, patch.enabled).revision
     }
     case 'books.read': {
+      if (z.strictObject({ settings: z.literal(true) }).safeParse(args).success)
+        return loreSettings.parse(store.prompts.get(activePreset()).preset)
       const { book, entry, offset } = z
         .strictObject({
           book: z.string().uuid().optional(),

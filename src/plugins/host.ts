@@ -98,6 +98,8 @@ export class PluginHost {
         panel: {
           title: panel.title,
           fields: panel.fields,
+          ...(panel.floating && { floating: true }),
+          ...(panel.entry && { entry: panel.entry }),
           ...(entry.direct && { direct: true, start: panel.start }),
           ...(panel.filters && { filters: panel.filters }),
           ...(panel.events && { events: panel.events }),

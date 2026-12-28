@@ -40,6 +40,7 @@ export function Workspace({ world, app, chat, look }: Pick<PanelProps, 'world' |
   const automatic = usePresetPanels(safeMode ? null : chat)
   const sessions = [...manual, ...automatic]
   usePageEvents(world.world.id, chat, layout.active, prefs.pin ? [prefs.pin] : [])
+  const stopPanel = (id: string) => schedule((old) => old.filter((p) => p.id !== id))
   const launchPanel: PanelProps['launchPanel'] = (id, revision, permissions) => {
     const key = performance.now()
     schedule((old) => [
@@ -102,6 +103,8 @@ export function Workspace({ world, app, chat, look }: Pick<PanelProps, 'world' |
   }
   const props: PanelProps = {
     launchPanel,
+    runningPanels: manual,
+    stopPanel,
     app,
     chat,
     world,
@@ -222,11 +225,7 @@ export function Workspace({ world, app, chat, look }: Pick<PanelProps, 'world' |
             for (const session of automatic) panelReady(session.key, message)
           }}
         >
-          <LivePanels
-            sessions={sessions}
-            props={props}
-            close={(id) => schedule((old) => old.filter((p) => p.id !== id))}
-          />
+          <LivePanels sessions={sessions} props={props} close={stopPanel} />
         </AsyncSection>
       )}
       {toast && <Toast key={toast.message} notice={toast} dismiss={dismissToast} />}

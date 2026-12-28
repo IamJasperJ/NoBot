@@ -42,6 +42,8 @@ export interface PanelProps {
   world: World
   chat: Chat | null
   busy: boolean
+  runningPanels?: readonly PanelSession[]
+  stopPanel?: (id: string) => void
   launchPanel?: (id: string, revision: number, permissions: DataPermission[]) => void
   open: (panel: Panel | null) => void
   select: (worldId: number, chatId?: number | null, hit?: { messageId: number; revision: number }) => Promise<void>

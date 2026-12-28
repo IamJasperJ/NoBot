@@ -43,3 +43,12 @@ test('Only live text can fold an unfinished opening tag with streaming enabled',
   assert.deepEqual(segments(text, text, [rule]), [{ text }])
   assert.deepEqual(segments(text, text, [fold], true), [{ text }])
 })
+
+test('A live display rule hides only complete state blocks, leaving source and code samples intact', () => {
+  const tag = { name: 'rpg_state', title: 'State', kind: 'hide' }
+  const sample = 'One<rpg_state>HP:7</rpg_state>Two'
+  assert.deepEqual(segments(sample, sample, [tag]), [{ text: 'One' }, { text: 'Two' }])
+  assert.deepEqual(segments(sample, sample, []), [{ text: sample }])
+  const literal = '`<rpg_state>Example</rpg_state>`'
+  assert.deepEqual(segments(literal, literal, [tag]), [{ text: literal }])
+})

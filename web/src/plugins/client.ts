@@ -32,7 +32,7 @@ export function connectPanel(
   const controller = new AbortController()
   const { signal } = controller
   const direct = plugin.panel?.direct
-  const device = direct ? deviceStorage(plugin.id, session.world, signal) : undefined
+  const device = direct || plugin.panel?.entry ? deviceStorage(plugin.id, session.world, signal) : undefined
   let grant: Promise<{ token: string }> | undefined
   let history: { id: string; messages: object[] } | undefined
   let renewed = 0
@@ -72,7 +72,15 @@ export function connectPanel(
   const filters = plugin.panel?.filters ?? []
   const detach =
     session.permissions.includes('messages.read') && filters.length
-      ? attach({ port, authorize: checkDialogue, signal, chat: chat.cursor.id, t })
+      ? attach({
+          plugin: plugin.id,
+          preset: !!session.preset,
+          port,
+          authorize: checkDialogue,
+          signal,
+          chat: chat.cursor.id,
+          t,
+        })
       : undefined
 
   function reply(id: number, result: { error: string } | { value: unknown }) {

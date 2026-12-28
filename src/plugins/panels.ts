@@ -121,11 +121,11 @@ export class PanelSessions {
     const { panel } = this.authorize(chat, token, 'messages.read', id)
     if (!panel.filters?.includes('dialogue')) denied()
   }
-  // Strip the bearer token at the HTTP boundary. The generation pipeline sees only a checked text projection.
+  // Strip the bearer tokens at the HTTP boundary. The generation pipeline sees only a checked text projection.
   context(chat: ChatCursor, operation: Operation, browser?: BrowserContext) {
     if (!browser?.projection) return browser && { isMobile: browser.isMobile, firstDisplayed: browser.firstDisplayed }
-    const { token, dialogue } = browser.projection
-    this.checkDialogue(chat, token)
+    const { tokens, dialogue } = browser.projection
+    for (const token of tokens) this.checkDialogue(chat, token)
     if (operation.type !== 'ask' || !operation.text.trim()) denied()
     if (dialogue.previous) {
       if (chat.leaf !== dialogue.previous.id) denied()

@@ -272,7 +272,11 @@
   width: min(740px, calc(100vw - 16px));
   max-height: calc(100dvh - var(--bar-h) - var(--tab-h) - 16px);
 }
-.plugin-expanded iframe {
+.plugin-surface[data-entry] iframe {
+  display: block;
+  height: min(40dvh, 480px);
+}
+.plugin-surface.plugin-expanded iframe {
   height: calc(100dvh - 144px);
 }
 .live-plugins .plugin-surface {
@@ -303,7 +307,7 @@
   pointer-events: none;
   width: min(720px, calc(100vw - 36px));
 }
-.plugin-minimized iframe {
+.plugin-surface.plugin-minimized iframe {
   height: calc(100dvh - 144px);
 }
 .plugin-actions .primary:enabled {
@@ -435,4 +439,22 @@
   .image-studio .plugin-fields {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+.floating-plugin {
+  --inset: 0px;
+  position: fixed;
+  inset: var(--inset) 0 0;
+  width: 100%;
+  height: calc(100% - var(--inset));
+  z-index: 3;
+  border: 0;
+  background: transparent;
+  clip-path: inset(100%);
+}
+.workspace[data-panel="true"] > .floating-plugin {
+  visibility: hidden;
+}
+.workspace[data-right="true"]:not([data-focus="true"]) > .floating-plugin {
+  --inset: var(--tab-h);
 }

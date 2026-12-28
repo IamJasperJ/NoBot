@@ -37,7 +37,10 @@ export interface PluginContext {
   ) => () => void
   readonly variables: ReturnType<VariableDocuments['plugin']>
   readonly panel: (
-    options: Pick<PluginPanel, 'title' | 'html' | 'events' | 'permissions' | 'filters' | 'start'> & {
+    options: Pick<
+      PluginPanel,
+      'title' | 'html' | 'entry' | 'floating' | 'events' | 'permissions' | 'filters' | 'start'
+    > & {
       fields?: string[]
     },
   ) => void
@@ -50,6 +53,7 @@ export interface PluginContext {
   readonly signal: AbortSignal
 }
 export interface PluginModule {
+  panelScript?: (name: string) => string
   activate(context: PluginContext): void | Promise<void>
 }
 export type PluginLoader = () => PluginModule | Promise<PluginModule>
@@ -172,7 +176,14 @@ export async function prepareInstance(
             !result.data.fields.every((key) => manifest.settings.some((f) => f.key === key && f.type !== 'secret'))
           )
             throw new DomainError('PLUGIN_INVALID')
-          instance.panel = result.data
+          const panel = result.data
+          if (panel.entry) {
+            if (!manifest.assets?.includes(panel.entry) || !module.panelScript) throw new DomainError('PLUGIN_INVALID')
+            // Keep the browser bundle out of the guest VM and the plugin catalog. Capture it once per revision.
+            const source = JSON.stringify(module.panelScript(panel.entry)).replaceAll('<', '\\u003c')
+            panel.html += `<script type="module">const entry=document.createElement('script');entry.type='module';entry.textContent=${source};document.body.append(entry)</script>`
+          }
+          instance.panel = panel
         },
       })
     })

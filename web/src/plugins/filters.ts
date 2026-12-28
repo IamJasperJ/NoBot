@@ -10,7 +10,7 @@ const tags = z
     z.strictObject({
       name: z.string().regex(/^[a-z][a-z0-9_~-]{0,47}$/i),
       title: z.string().min(1).max(80),
-      kind: z.enum(['fold', 'choices']),
+      kind: z.enum(['fold', 'choices', 'hide']),
       leading: z.boolean().optional(),
       stream: z.boolean().optional(),
       recover: z.boolean().optional(),
@@ -21,6 +21,8 @@ const tags = z
   .max(24)
 export type Tag = z.infer<typeof tags>[number]
 type Binding = {
+  plugin: string
+  preset: boolean
   port: MessagePort
   authorize: (revision: number) => Promise<{ token: string }>
   signal: AbortSignal
@@ -111,10 +113,9 @@ export async function projection(
   if (chat.scriptPreset) await waitForPanels(chat.cursor.id)
   const bindings = [...active.values()].filter((b) => b.chat === chat.cursor.id && b.prepare)
   if (!bindings.length) return
-  if (bindings.length > 1) throw new Error(bindings[0]!.t('同时只能运行一个对话处理插件。'))
-  const binding = bindings[0]!
-  const { token } = await binding.authorize(chat.cursor.revision)
-  binding.signal.throwIfAborted()
+  // Preset transformations run before chat extensions. Never depend on iframe startup order.
+  bindings.sort((a, b) => Number(b.preset) - Number(a.preset) || a.plugin.localeCompare(b.plugin, 'en'))
+  const grants = await Promise.all(bindings.map((b) => b.authorize(chat.cursor.revision)))
   const last = chat.messages.at(-1)
   const previous =
     last &&
@@ -125,9 +126,13 @@ export async function projection(
     last.content
       ? { id: last.id, text: last.content }
       : undefined
-  const value = await transform(binding, { text, previous }, chat.cursor.revision, preview)
+  let value: Dialogue = { text, previous }
+  for (const binding of bindings) {
+    binding.signal.throwIfAborted()
+    value = await transform(binding, value, chat.cursor.revision, preview)
+  }
   if (value.text === text && value.previous?.text === previous?.text) return
   if (value.previous?.text === previous?.text) delete value.previous
-  binding.signal.throwIfAborted()
-  return { token, dialogue: value }
+  for (const binding of bindings) binding.signal.throwIfAborted()
+  return { tokens: grants.map((g) => g.token), dialogue: value }
 }

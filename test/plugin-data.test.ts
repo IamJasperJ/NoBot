@@ -132,7 +132,7 @@ test('An ordinary message read grant cannot project dialogue or inject a previou
     body: JSON.stringify({
       revision: chat.revision,
       operation: { type: 'ask', text: 'real' },
-      browser: { isMobile: false, projection: { token, dialogue: { text: 'unexpected' } } },
+      browser: { isMobile: false, projection: { tokens: [token], dialogue: { text: 'unexpected' } } },
     }),
   })
   assert.equal(res.status, 400)
@@ -280,4 +280,15 @@ test('Panel history references stay within a grant and compare the entire public
     ).status,
     400,
   )
+})
+
+test('Worldbook read access exposes scan settings without returning preset prompts or scripts', async (t) => {
+  const { data, grant, preset } = await setup(t)
+  const token = await grant(['books.read'])
+  const r = await data(token, 'books.read', { settings: true })
+  assert.equal(r.status, 200)
+  const { result } = (await r.json()) as { result: Record<string, unknown> }
+  assert.equal(result.scanDepth, preset.preset.scanDepth)
+  assert.ok(!('prompts' in result || 'scripts' in result || 'generation' in result))
+  assert.equal((await data(await grant(['messages.read']), 'books.read', { settings: true })).status, 400)
 })

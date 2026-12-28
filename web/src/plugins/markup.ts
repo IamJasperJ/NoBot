@@ -54,7 +54,7 @@ export function segments(text: string, source: string, tags: Tag[], streaming = 
   // Some display filters remove an entire annotated span. Restore only explicitly requested
   // sections from the public text, leaving every other substitution and exclusion intact.
   if (source !== text) {
-    const missing = tags.filter((t) => t.recover && !found.some((r) => r.tag === t))
+    const missing = tags.filter((t) => t.kind !== 'hide' && t.recover && !found.some((r) => r.tag === t))
     if (missing.length) {
       for (const r of ranges(source, missing)) {
         if (r.body && !text.includes(r.body)) {
@@ -67,7 +67,7 @@ export function segments(text: string, source: string, tags: Tag[], streaming = 
   let offset = 0
   for (const r of found) {
     if (r.start > offset) parts.push({ text: text.slice(offset, r.start) })
-    if (r.body) parts.push({ text: r.body, tag: r.tag })
+    if (r.body && r.tag.kind !== 'hide') parts.push({ text: r.body, tag: r.tag })
     offset = r.end
   }
   if (offset < text.length) parts.push({ text: text.slice(offset) })

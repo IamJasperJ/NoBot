@@ -15,7 +15,7 @@ export type Dialogue = z.infer<typeof dialogue>
 export const browserContext = z.strictObject({
   isMobile: z.boolean(),
   firstDisplayed: id.optional(),
-  projection: z.strictObject({ token: key, dialogue }).optional(),
+  projection: z.strictObject({ tokens: z.array(key).min(1).max(128), dialogue }).optional(),
 })
 export type BrowserContext = z.infer<typeof browserContext>
 export type GenerationContext = Omit<BrowserContext, 'projection'> & { dialogue?: Dialogue }

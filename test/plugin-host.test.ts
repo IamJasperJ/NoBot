@@ -393,3 +393,31 @@ test('A changed manifest never returns obsolete fields or a value that is now a 
   assert.deepEqual(view.values, { prefix: 'keep' })
   assert.doesNotMatch(JSON.stringify(view), /formerly-public|obsolete/)
 })
+
+test('A browser entry must be declared and remains private to the activated panel revision', async (t) => {
+  const { service } = fixture()
+  t.after(() => service.close())
+  const { plugins } = service
+  const loaded: string[] = []
+  let entry = 'other.js'
+  await plugins.register({ ...manifest, assets: ['view.js'] }, () => ({
+    activate({ panel }) {
+      panel({ title: 'View', entry, html: '<main></main>', permissions: ['messages.read'], floating: true })
+    },
+    panelScript(name) {
+      loaded.push(name)
+      return 'const marker = "</script><main>test marker</main>"'
+    },
+  }))
+  const enable = () => plugins.update(manifest.id, { revision: 0, enabled: true, values: {} })
+  await assert.rejects(enable())
+  entry = '../view.js'
+  await assert.rejects(enable())
+  assert.deepEqual(loaded, [])
+  entry = 'view.js'
+  const view = await enable()
+  assert.equal(view.panel?.floating, true)
+  assert.doesNotMatch(JSON.stringify(plugins.list()), /test marker/)
+  assert.doesNotMatch(plugins.panel(manifest.id, view.revision), /<main>test marker/)
+  assert.deepEqual(loaded, ['view.js'])
+})

@@ -307,7 +307,13 @@ export const panelAccess = z
   .refine((list) => new Set(list).size === list.length)
 export const pluginPanel = z
   .strictObject({
+    floating: z.boolean().optional(),
     title: text,
+    entry: z
+      .string()
+      .max(120)
+      .regex(/^[a-zA-Z0-9_-][a-zA-Z0-9._-]*\.js$/)
+      .optional(),
     html: z
       .string()
       .min(1)

@@ -69,6 +69,7 @@ export async function loadPlugins(
       await host.register(
         manifest,
         () => ({
+          panelScript: (file) => packageText(packageDirectory(root, name), file, 2 * 1024 * 1024),
           activate: (context) => activateGuest(context, manifest, packageDirectory(root, name), scope),
         }),
         direct,

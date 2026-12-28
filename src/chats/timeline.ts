@@ -326,13 +326,17 @@ export class Timeline {
 
   // Number only public messages on this branch. Do not decode hidden text, images or alternate turns.
   pluginHistory(chat: ChatCursor, limit: number) {
-    const list: { id: number; role: string; name: string | null; text: string }[] = []
+    const list: { id: number; role: string; name: string | null; text: string; swipe?: number }[] = []
     const ranges = branchRanges(this.db, chat)
     const count = this.db.prepare(
       "SELECT count(*) AS n FROM messages WHERE chat_id=? AND id BETWEEN ? AND ? AND excluded=0 AND kind<>'comment'",
     )
     const read = this.db.prepare(
-      "SELECT id,role,speaker_name,content FROM messages WHERE chat_id=? AND id BETWEEN ? AND ? AND excluded=0 AND kind<>'comment' ORDER BY id DESC LIMIT ?",
+      `SELECT m.id,m.role,m.speaker_name,m.content,
+        CASE WHEN m.role='assistant' AND m.kind IN ('dialogue','character')
+          THEN (SELECT count(*) FROM messages s WHERE ${sibling} AND s.id<m.id) END AS swipe
+        FROM messages m WHERE m.chat_id=? AND m.id BETWEEN ? AND ? AND m.excluded=0 AND m.kind<>'comment'
+        ORDER BY m.id DESC LIMIT ?`,
     )
     let total = 0
     let size = 0
@@ -348,7 +352,13 @@ export class Timeline {
             break
           }
           size += text.length
-          list.push({ id: Number(row.id), role: String(row.role), name: stringOrNull(row.speaker_name), text })
+          list.push({
+            id: Number(row.id),
+            role: String(row.role),
+            name: stringOrNull(row.speaker_name),
+            text,
+            ...(row.swipe !== null && { swipe: Number(row.swipe) }),
+          })
           seen++
         }
         if (!full) {

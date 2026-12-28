@@ -19,6 +19,9 @@
     ready(error) {
       port1.postMessage({ type: 'ready', error: error ? String(error).slice(0, 240) : undefined })
     },
+    setRegions(bounds) {
+      port1.postMessage({ type: 'regions', bounds })
+    },
     display(tags) {
       port1.postMessage({ type: 'filter', name: 'display', value: tags })
     },

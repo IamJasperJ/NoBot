@@ -193,7 +193,7 @@ test('Expired sessions, expired invitations and forged roles are rejected even w
 test('Access rejects overlarge bodies, limits repeated failures and issues secure cookies on a trusted HTTPS origin', async (t) => {
   const root = storage(t)
   const origin = 'https://nobot.example.org'
-  const service = createApp({ root, pluginDir: join(root, 'empty'), origin })
+  const service = createApp({ root, pluginDir: join(root, 'empty'), origins: [origin] })
   try {
     const headers = { origin, 'x-nobot': '1', 'content-type': 'application/json', 'accept-language': 'en' }
     const post = (route: string, fields: unknown) =>
@@ -212,4 +212,46 @@ test('Access rejects overlarge bodies, limits repeated failures and issues secur
   } finally {
     await service.close()
   }
+})
+
+test('Public hosts check the corresponding origin and cannot reuse one another’s cookies', async (t) => {
+  const root = storage(t)
+  const a = 'https://a.example.org',
+    b = 'https://b.example.org'
+  const service = createApp({ root, origins: [a, b] })
+  t.after(() => service.close())
+  const request = (target: string, origin: string, cookie = '') =>
+    service.app.request(`${target}/api/access`, { headers: { origin, cookie } })
+  for (const [target, origin] of [
+    [a, b],
+    [b, a],
+    [a, 'http://a.example.org'],
+    ['https://other.example.org', a],
+    ['http://localhost', 'http://localhost'],
+  ] as const) {
+    assert.equal((await request(target, origin)).status, 403)
+  }
+  const login = async (target: string, path: string) => {
+    const res = await service.app.request(`${target}/api/access${path}`, {
+      method: 'POST',
+      headers: { origin: target, 'x-nobot': '1', 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'owner', password }),
+    })
+    assert.equal(res.status, 200)
+    const header = res.headers.get('set-cookie')!
+    assert.match(header, /^__Host-/)
+    assert.match(header, /; Secure/)
+    return header.split(';')[0]!
+  }
+  const first = await login(a, '/setup')
+  const second = await login(b, '')
+  assert.notEqual(first.split('=')[0], second.split('=')[0])
+  for (const [target, own, foreign] of [
+    [a, first, second],
+    [b, second, first],
+  ] as const) {
+    assert.match(await (await request(target, target, own)).text(), /"session"/)
+    assert.doesNotMatch(await (await request(target, target, foreign)).text(), /"session"/)
+  }
+  assert.equal((await service.app.request('http://127.0.0.1/api/health')).status, 200)
 })

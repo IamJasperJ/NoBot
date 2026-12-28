@@ -30,13 +30,13 @@ async function watchWeb(root: string) {
 async function start() {
   const options = serverOptions(process.argv.slice(2))
   if (!options) return console.info(usage)
-  const { dev, host, port, dataDir, pluginDir, origin, imports } = options
+  const { dev, host, port, dataDir, pluginDir, origins, imports } = options
   const downloader = createDownloader(imports)
   if (dataDir) setDataDirectory(dataDir)
   const root = join(import.meta.dirname, '../web')
   const dist = join(root, 'dist')
   const watcher = dev ? await watchWeb(root) : undefined
-  const backend = createApp({ origin, downloader, pluginDir })
+  const backend = createApp({ origins, downloader, pluginDir })
   if (existsSync(join(dist, 'index.html'))) {
     const files = serveStatic({
       root: dist,
@@ -85,7 +85,7 @@ async function start() {
     const address = server.address()
     const listenPort = address && typeof address === 'object' ? address.port : port
     const hostname = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host
-    logListening(origin || `http://${hostname}:${listenPort}`)
+    logListening(origins[0] ?? `http://${hostname}:${listenPort}`)
   } catch (error) {
     await stop()
     throw error

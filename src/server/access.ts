@@ -19,7 +19,7 @@ import { browserText, limitBody } from './http.ts'
 import { input, uuid } from './input.ts'
 
 export type ServerEnv = {
-  Variables: { session: Session }
+  Variables: { session: Session; secure: boolean }
   Bindings: { incoming?: import('node:http').IncomingMessage }
 }
 
@@ -27,8 +27,9 @@ export function localHost(host: string) {
   return ['localhost', '127.0.0.1', '[::1]', '::1'].includes(host)
 }
 
-export function protectOrigin(app: Hono<ServerEnv>, origin: string | undefined) {
-  const allowed = origin ? new URL(origin) : undefined
+export function protectOrigin(app: Hono<ServerEnv>, origins: readonly string[]) {
+  // A proxy terminates TLS. Match the request host to its own public origin, never the whole list.
+  const allowed = new Map(origins.map((origin) => [new URL(origin).host, origin]))
   app.use('/api/*', async (c, next) => {
     c.header('Cache-Control', 'private, no-store')
     c.header('X-Content-Type-Options', 'nosniff')
@@ -36,15 +37,16 @@ export function protectOrigin(app: Hono<ServerEnv>, origin: string | undefined) 
     const url = new URL(c.req.url)
     const host = c.req.header('host') ?? url.host
     const from = c.req.header('origin')
-    const permitted =
-      allowed?.host === host ? allowed.origin : localHost(url.hostname) && url.host === host ? url.origin : null
+    const local = localHost(url.hostname) && url.host === host && (!allowed.size || c.req.path === '/api/health')
+    const permitted = allowed.get(host) ?? (local ? url.origin : null)
     if (
       !permitted ||
-      (from && from !== permitted) ||
+      (from !== undefined && from !== permitted) ||
       c.req.header('sec-fetch-site') === 'cross-site' ||
       (c.req.method !== 'GET' && c.req.header('x-nobot') !== '1')
     )
       return c.json({ error: browserText(c)('请求来源不受信任。') }, 403)
+    c.set('secure', permitted.startsWith('https://'))
     await next()
   })
 }
@@ -68,7 +70,6 @@ class Attempts {
 
 export function installAccess(
   app: Hono<ServerEnv>,
-  origin: string | undefined,
   accounts: Accounts,
   models: SharedModels,
   interrupt: (userId: string, sessionId?: string) => void,
@@ -79,10 +80,10 @@ export function installAccess(
     events.revoke(account, session)
     interrupt(account, session)
   }
-  const secure = origin?.startsWith('https://') === true
-  const cookie = (c: Context) => `${secure ? '__Host-' : ''}nobot_${digest(new URL(c.req.url).host).slice(0, 16)}`
-  const current = (c: Context) => accounts.session(getCookie(c, cookie(c)))
-  const signedIn = (c: Context, login: { token: string; session: Session }) => {
+  const cookie = (c: Context<ServerEnv>) =>
+    `${c.get('secure') ? '__Host-' : ''}nobot_${digest(new URL(c.req.url).host).slice(0, 16)}`
+  const current = (c: Context<ServerEnv>) => accounts.session(getCookie(c, cookie(c)))
+  const signedIn = (c: Context<ServerEnv>, login: { token: string; session: Session }) => {
     const previous = current(c)
     if (previous) {
       accounts.revoke(previous)
@@ -90,7 +91,7 @@ export function installAccess(
     }
     setCookie(c, cookie(c), login.token, {
       httpOnly: true,
-      secure,
+      secure: c.get('secure'),
       sameSite: 'Strict',
       path: '/',
       maxAge: sessionLifetime / 1000,
@@ -143,7 +144,7 @@ export function installAccess(
     const session = c.get('session')
     accounts.revoke(session)
     revoke(session.account.id, session.id)
-    deleteCookie(c, cookie(c), { path: '/', secure, sameSite: 'Strict' })
+    deleteCookie(c, cookie(c), { path: '/', secure: c.get('secure'), sameSite: 'Strict' })
     return c.json({ ok: true })
   })
   app.put('/api/access/password', async (c) => {

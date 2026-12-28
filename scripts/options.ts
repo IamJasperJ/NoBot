@@ -8,7 +8,7 @@ export const usage = `Usage: npm start -- [options]
   --port PORT             Listen on this port (default: 3210, 0 for a free port)
   --data-dir PATH         Store chats and credentials here (default: project data/)
   --plugin-dir PATH       Load trusted server plugins here (default: project plugins/)
-  --origin URL            Public HTTP(S) origin for remote access
+  --origin URL            Public HTTP(S) origin, repeat for each allowed host
   --import-domains LIST   Comma-separated hosts for direct HTTPS imports (empty disables)
   --import-fake-ip-cidr CIDR
                           Trusted local DNS pool within 198.18.0.0/15
@@ -29,7 +29,7 @@ function parse(args: string[]) {
         port: { ...option, default: '3210' },
         'data-dir': option,
         'plugin-dir': option,
-        origin: option,
+        origin: { ...option, multiple: true },
         'import-domains': option,
         'import-fake-ip-cidr': option,
       },
@@ -48,26 +48,31 @@ export function serverOptions(args: string[]) {
     throw new DomainError('INVALID_SERVER_OPTIONS')
   const port = Number(flags.port)
   if (!/^\d+$/.test(flags.port) || port > 65535) throw new DomainError('INVALID_SERVER_PORT')
-  const origin = flags.origin === undefined ? undefined : URL.parse(flags.origin)
-  if (
-    origin !== undefined &&
-    (!origin ||
-      !['http:', 'https:'].includes(origin.protocol) ||
-      origin.username ||
-      origin.password ||
-      origin.pathname !== '/' ||
-      origin.search ||
-      origin.hash)
-  )
-    throw new DomainError('INVALID_SERVER_ORIGIN')
-  if (!localHost(host) && (dev || !origin)) throw new DomainError('REMOTE_ACCESS_CONFIG_REQUIRED')
+  const allowed = new Map<string, string>()
+  for (const value of flags.origin ?? []) {
+    const url = URL.parse(value)
+    if (
+      !url ||
+      !['http:', 'https:'].includes(url.protocol) ||
+      url.username ||
+      url.password ||
+      url.hostname.includes('*') ||
+      url.pathname !== '/' ||
+      url.search ||
+      url.hash ||
+      (allowed.has(url.host) && allowed.get(url.host) !== url.origin)
+    )
+      throw new DomainError('INVALID_SERVER_ORIGIN')
+    allowed.set(url.host, url.origin)
+  }
+  if (!localHost(host) && (dev || !allowed.size)) throw new DomainError('REMOTE_ACCESS_CONFIG_REQUIRED')
   return {
     dev,
     host: host === '[::1]' ? '::1' : host,
     port,
     dataDir,
     pluginDir,
-    origin: origin?.origin,
+    origins: [...allowed.values()],
     imports: { domains: flags['import-domains'], fakeIpCidr: flags['import-fake-ip-cidr'] },
   }
 }

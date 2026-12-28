@@ -18,7 +18,7 @@ export const regexEn = {
   按预设启用: 'Use preset defaults',
   预设已停用: 'Off in preset',
   '包含交互脚本，无法在此运行。': 'Contains an interactive script that cannot run here.',
-  'HTML 仅显示文本': 'HTML shown as plain text',
+  静态富文本: 'Static rich text',
   搜索规则: 'Search rules',
   '没有匹配的规则。': 'No matching rules.',
   正则规则: 'Regex rules',

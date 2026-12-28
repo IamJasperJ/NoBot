@@ -111,7 +111,7 @@ export function macros(
     original = '',
     as = assistant,
     fields: Record<string, string> = {},
-    block?: string,
+    block?: string | NonNullable<MacroOptions['variables']>,
     memberOnly = false,
   ): string {
     let vars = variables.get(as)
@@ -133,7 +133,11 @@ export function macros(
       },
       unsupported,
       outlets,
-      block && options?.variables ? { ...options, block } : options,
+      typeof block === 'object'
+        ? { ...options, variables: block }
+        : block && options?.variables
+          ? { ...options, block }
+          : options,
     )
   }
   const cards = groupCards(round, actors, assistant, (text, member) => expand(text, '', member, {}, undefined, true))
@@ -156,5 +160,7 @@ export function macros(
       options?.variables?.finishBlock?.(id)
     return result
   }
-  return { persona, expand, presetText, format, example, exampleMarker, unsupported, cards }
+  const loreText = (text: string, resolve: NonNullable<MacroOptions['variables']>['resolve']) =>
+    expand(text, '', assistant, {}, { resolve })
+  return { persona, expand, loreText, presetText, format, example, exampleMarker, unsupported, cards }
 }

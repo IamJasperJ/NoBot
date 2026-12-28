@@ -28,7 +28,27 @@ function validPattern(key: string) {
   }
 }
 
+// Tavern exports an entry-wide V3 regex flag even when its scanner uses per-key /patterns/.
+// Recognize its World Info metadata at the import boundary and keep the original for export.
+function importEntry(data: Original) {
+  const ext = data.extensions
+  if (
+    data.use_regex === true &&
+    ext &&
+    typeof ext === 'object' &&
+    'display_index' in ext &&
+    typeof ext.display_index === 'number' &&
+    'selectiveLogic' in ext &&
+    typeof ext.selectiveLogic === 'number'
+  ) {
+    const { use_regex: _flag, ...entry } = data
+    return entry
+  }
+  return data
+}
+
 export function decodeBook(raw: unknown, bindings: Mappings | 'defer' = []) {
+  const standalone = raw && typeof raw === 'object' && 'spec' in raw && raw.spec === 'lorebook_v3'
   const source = bookData(raw)
   const { entries: items, spec: _spec, ...meta } = book.parse(source)
   const entries: { entry: LoreEntry; original: Original }[] = []
@@ -45,7 +65,8 @@ export function decodeBook(raw: unknown, bindings: Mappings | 'defer' = []) {
     else if (resolved && filter.some((f) => !resolved.has(filterKey(f.type, f.name)))) reason = 'unmapped'
     else if (typeof data?.content !== 'string' || !data.content.trim()) reason = 'empty'
     else {
-      const [entry] = readBook({ ...meta, entries: [item] }, resolved ? () => resolved : 'defer')
+      const normalized = standalone ? data : importEntry(data)
+      const [entry] = readBook({ ...meta, entries: [normalized] }, resolved ? () => resolved : 'defer')
       if (!entry) reason = 'invalid'
       else if (entry.useRegex && !entry.keys.every(validPattern)) reason = 'regex'
       else {

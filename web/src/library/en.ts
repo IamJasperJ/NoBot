@@ -1,4 +1,5 @@
 export const libraryEn = {
+  '角色卡不能超过 32 MiB。': 'Character cards must be 32 MiB or smaller.',
   '导入信息（V3）': 'Imported metadata (V3)',
   原卡创建时间: 'Card created',
   原卡修改时间: 'Card updated',

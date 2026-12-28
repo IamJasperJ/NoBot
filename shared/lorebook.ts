@@ -1,5 +1,8 @@
 import { z } from 'zod'
 
+export const maxEntryLength = 65536
+export const maxEffectDuration = 1000000
+
 const kind = z.enum(['character', 'tag', 'persona'])
 const mode = z.enum(['oneOf', 'required', 'excluded'])
 const label = z.string().trim().min(1).max(256)

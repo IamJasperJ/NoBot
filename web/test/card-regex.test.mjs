@@ -27,7 +27,7 @@ async function setup(t) {
     await page.goto(base)
     if (page.viewportSize().width < 760) await button('展开导航栏').click()
     await page.locator('nav').getByRole('button', { name: '角色管理' }).click()
-    const saved = page.waitForResponse('**/characters/import')
+    const saved = page.waitForResponse('**/characters/import?summary=true')
     await page.getByLabel('选择角色卡文件').setInputFiles(file)
     await page.getByRole('status').filter({ hasText: '内置正则' }).waitFor()
     return (await saved).json()

@@ -41,7 +41,7 @@ test('Large prompt orders retain native preset rules once and report incompatibl
     count: 3,
     available: 2,
     defaults: 2,
-    staticText: 1,
+    richText: 1,
     interactive: 1,
     conflicts: [0],
     truncated: 0,
@@ -82,7 +82,7 @@ test('Approval follows the active preset and script content, while pause and cop
   assert.equal(display(), undefined)
   assert.throws(() => select([2]))
   const active = select([0, 1])
-  assert.equal(display(), 'visible-1')
+  assert.equal(display(), '<div>visible-1</div>')
   assert.equal(display(other), undefined)
   assert.match(context(), /model-2/)
   assert.doesNotMatch(context(), /visible-1|raw-2/)
@@ -92,13 +92,13 @@ test('Approval follows the active preset and script content, while pause and cop
   const fork = await store.files.fork(chat)
   assert.ok(store.regex.list(fork).paused)
   store.regex.setPaused(chat, paused.revision, false)
-  assert.equal(display(), 'visible-1')
+  assert.equal(display(), '<div>visible-1</div>')
   assert.equal(display(fork), undefined)
   chat = store.configure(chat, { promptPreset: null })
   assert.equal(display(), undefined)
   chat = store.configure(chat, { promptPreset: saved.id })
   const renamed = store.prompts.update(saved.id, saved.revision, { ...preset, name: 'Renamed' })
-  assert.equal(display(), 'visible-1')
+  assert.equal(display(), '<div>visible-1</div>')
   preset.regex!.scripts[0] = { ...rule, replaceString: 'other-$1' }
   store.prompts.update(saved.id, renamed.revision, preset)
   assert.equal(display(), undefined)

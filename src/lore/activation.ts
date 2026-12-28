@@ -18,6 +18,7 @@ interface Scan {
   maxContext: number
   meter?: TokenMeter
   expand: (text: string) => string
+  evaluate?: (candidate: Candidate, body: string) => { text: string; accept?: () => void }
   turn: number
   previous: Map<string, number>
   trigger: string
@@ -111,12 +112,11 @@ export function activateLore(input: Candidate[], scan: Scan) {
     if (entry.delayUntilRecursion) levels.add(entry.delayUntilRecursion)
     candidates.push(candidate)
   }
-  candidates.sort(
-    (a, b) =>
-      Number(sticky.has(b)) - Number(sticky.has(a)) ||
-      sourceRank(a.source, settings.characterStrategy) - sourceRank(b.source, settings.characterStrategy) ||
-      b.entry.priority - a.entry.priority,
-  )
+  const priority = (a: Candidate, b: Candidate) =>
+    Number(sticky.has(b)) - Number(sticky.has(a)) ||
+    sourceRank(a.source, settings.characterStrategy) - sourceRank(b.source, settings.characterStrategy) ||
+    b.entry.priority - a.entry.priority
+  candidates.sort(priority)
   const vectorHits = scan.vectors?.(candidates, scan.recent)
   const matcher = new LoreMatcher(scan.recent, scan.fields ?? {}, settings, scan.expand)
   const delayed = [...levels].sort((a, b) => a - b)
@@ -166,6 +166,11 @@ export function activateLore(input: Candidate[], scan: Scan) {
       matches.push(candidate)
     }
     const dropped = chooseGroups(matches, occupied, sticky, matcher, settings.useGroupScoring, random)
+    // Resolve equal-priority initializers first, after group selection. Never scan the entire book for macros.
+    if (scan.evaluate) {
+      const writers = new Set(matches.filter((c) => !dropped.has(c) && /\{\{\s*setvar(?:\s|:)/i.test(c.entry.content)))
+      if (writers.size) matches.sort((a, b) => priority(a, b) || Number(writers.has(b)) - Number(writers.has(a)))
+    }
     const next: string[] = []
     const priorCost = priorTokens + estimateBytes(priorBytes)
     let currentBytes = 0
@@ -184,8 +189,10 @@ export function activateLore(input: Candidate[], scan: Scan) {
         continue
       }
       const directive = directives.get(candidate)
-      const text = scan.expand(directive?.text ?? entry.content)
-      if (!text) continue
+      const body = directive?.text ?? entry.content
+      const evaluated = scan.evaluate?.(candidate, body)
+      const text = evaluated?.text ?? scan.expand(body)
+      if (!text && !evaluated?.accept) continue
       const limit = candidate.bookBudget
       if (limit && !entry.ignoreBudget) {
         const left = remaining.get(limit.id) ?? limit.tokens
@@ -197,7 +204,7 @@ export function activateLore(input: Candidate[], scan: Scan) {
         remaining.set(limit.id, left - size)
       }
       // Count each line once. Round only the unmeasured bytes at the batch boundary.
-      const measured = scan.meter?.measure(`${text}\n`)
+      const measured = text ? scan.meter?.measure(`${text}\n`) : 0
       const bytes = measured === undefined ? Buffer.byteLength(text) + 1 : 0
       currentBytes += bytes
       currentTokens += measured ?? 0
@@ -206,6 +213,7 @@ export function activateLore(input: Candidate[], scan: Scan) {
         excluded.push({ key, reason: 'loreBudget' })
         continue
       }
+      evaluated?.accept?.()
       accepted.push({
         ...candidate,
         text,
@@ -221,7 +229,7 @@ export function activateLore(input: Candidate[], scan: Scan) {
         timed: !held && Boolean(entry.sticky || entry.cooldown),
       })
       if (entry.group) for (const name of groupNames(candidate)) occupied.add(name)
-      if (!entry.preventRecursion) {
+      if (text && !entry.preventRecursion) {
         next.push(text)
         priorBytes += bytes
         priorTokens += measured ?? 0

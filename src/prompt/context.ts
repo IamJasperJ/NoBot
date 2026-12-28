@@ -63,14 +63,16 @@ function readRound(
     ? Math.max(scanDepth, minActivationDepth ? Math.min(1000, minActivationDepth + 1) : 1000)
     : scanDepth
   let historyDepth = 0
-  let window = 0
+  let delay = 0
+  let duration = 0
   for (const person of participants)
     for (const { entry } of person.books) {
       if (!entry.enabled) continue
       historyDepth = Math.max(historyDepth, entry.scanDepth ?? searchDepth)
-      window = Math.max(window, entry.delay, entry.sticky + entry.cooldown)
+      delay = Math.max(delay, entry.delay)
+      duration = Math.max(duration, entry.sticky + entry.cooldown)
     }
-  const clock = store.prompts.timing(chat, window)
+  const clock = store.prompts.timing(chat, duration, delay)
   const length = clock.length + Number(newInput)
   const previous = new Map<string, number>()
   if (clock.starts.size) {

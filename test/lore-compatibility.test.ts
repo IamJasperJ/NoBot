@@ -211,3 +211,37 @@ test('Quick entry toggling edits just the selected overlay and cannot reuse stal
   assert.equal(store.books.entry(1, id, row.id).entry.enabled, true)
   assert.equal((await api(path, { revision: 2, enabled: true }, 'PATCH')).status, 409)
 })
+
+test('Embedded World Info keeps per-key matching, long content and large cooldowns without changing the source', (t) => {
+  const { store, view } = setup(t)
+  const row = {
+    keys: ['river', '/ocean/i'],
+    use_regex: true,
+    selective: true,
+    secondary_keys: ['blue'],
+    content: 'An island appears',
+    extensions: { display_index: 1, selectiveLogic: 0, cooldown: 999999 },
+  }
+  const long = { ...row, keys: ['wind'], content: 'x'.repeat(24225) }
+  const book = { entries: [row, long, { ...row, content: '' }] }
+  const decoded = decodeBook(book)
+  assert.equal(decoded.entries.length, 2)
+  assert.equal(decoded.issues?.[0]?.reason, 'empty')
+  assert.equal(decoded.entries[1]?.entry.content, long.content)
+  assert.equal(decoded.entries[0]?.entry.cooldown, 999999)
+  assert.equal(decoded.entries[0]?.original.use_regex, true)
+  assert.equal(decoded.entries[0]?.entry.useRegex, undefined)
+  assert.deepEqual(decoded.entries[0]?.entry.secondary, ['blue'])
+  assert.equal(decodeBook({ spec: 'lorebook_v3', data: book }).entries[0]?.entry.useRegex, true)
+  for (const [greeting, expected] of [
+    ['river', false],
+    ['blue river', true],
+    ['blue riverside', false],
+    ['blue OCEAN', true],
+  ] as const) {
+    const actor = store.characters.create({ name: 'Reader', greeting, characterBook: book })
+    const chat = store.start(1, { actors: [actor.id], muted: [] })
+    assert.equal(view(chat, actor.id).includes(row.content), expected)
+    assert.equal(store.characters.get(actor.id).characterBook?.entries[0]?.use_regex, true)
+  }
+})

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { maxEffectDuration, maxEntryLength } from '../../../shared/lorebook.ts'
 import type { LoreEntry } from '../../../src/lore/store.ts'
 import type { World } from '../api.ts'
 import { useT } from '../i18n.ts'
@@ -191,7 +192,7 @@ export function EntryFields({ entry: e, world, edit, mapped }: EntryProps) {
         <textarea
           rows={5}
           required
-          maxLength={12000}
+          maxLength={maxEntryLength}
           value={e.content ?? ''}
           onChange={(ev) => edit({ content: ev.target.value })}
         />
@@ -246,9 +247,9 @@ export function EntryFields({ entry: e, world, edit, mapped }: EntryProps) {
       </Drawer>
       <Drawer title={t('时效与递归')}>
         <div className="lore-properties">
-          {number('sticky', '持续', 0, 10000)}
-          {number('cooldown', '冷却', 0, 10000)}
-          {number('delay', '延迟', 0, 10000)}
+          {number('sticky', '持续', 0, maxEffectDuration)}
+          {number('cooldown', '冷却', 0, maxEffectDuration)}
+          {number('delay', '延迟', 0, maxEffectDuration)}
           {number('delayUntilRecursion', '递归延迟', 0)}
         </div>
         {check('excludeRecursion', '从递归扫描排除')}

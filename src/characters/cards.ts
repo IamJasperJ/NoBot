@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { crc32 } from 'node:zlib'
 import { z } from 'zod'
 import { imagePrefix, maxUploadBytes as maxBytes } from '../../shared/images.ts'
-import type { CardVariant } from '../../shared/imports.ts'
+import { type CardVariant, maxCardBytes } from '../../shared/imports.ts'
 import { DomainError } from '../i18n/index.ts'
 import { patternFor } from '../lore/match.ts'
 import { isArchive } from './archive.ts'
@@ -69,7 +69,7 @@ function embedAssets(card: CharacterData, assets: Map<string, string>, size: num
     const value = assets.get(asset.uri.slice('__asset:'.length))
     if (!value || !/^[A-Za-z0-9+/]+={0,2}$/.test(value)) throw new DomainError('INVALID_CHARACTER_CARD')
     size += value.length
-    if (size > maxBytes) throw new DomainError('IMAGE_TOO_LARGE')
+    if (size > maxCardBytes) throw new DomainError('CARD_TOO_LARGE')
     const type = /^(?:png|gif|webp|jpeg|avif)$/i.test(asset.ext) ? `image/${asset.ext}` : 'application/octet-stream'
     asset.uri = `data:${type};base64,${value}`
   }
@@ -166,7 +166,7 @@ export function exportCard(card: CharacterData, version: CardVersion = card.v3 ?
 
 // Select complete definitions. Never merge independent PNG revisions or characters from one archive.
 export function cardSource(input: Buffer) {
-  if (input.length > maxBytes) throw new DomainError('IMAGE_TOO_LARGE')
+  if (input.length > maxCardBytes) throw new DomainError('CARD_TOO_LARGE')
   const archive = isArchive(input) ? archiveDefinitions(input) : undefined
   const image = !archive && input.subarray(0, 8).equals(png) ? pngParts(input) : undefined
   const records = image ? [...(image.v3.size ? image.v3 : image.v2)] : []

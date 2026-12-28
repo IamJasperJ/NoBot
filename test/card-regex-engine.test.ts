@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { type RegexRule, ruleLimit } from '../shared/regex.ts'
+import { importedPatternLimit, importedReplacementLimit, type RegexRule, ruleLimit } from '../shared/regex.ts'
 import { applyRules } from '../src/regex/apply.ts'
 import { parseCardRules } from '../src/regex/card.ts'
 
@@ -110,8 +110,8 @@ test('Malformed and unsupported card scripts are bounded and reported without dr
     { ...base, findRegex: '/x/gg' },
     { ...base, replaceString: '{{setvar::secret::1}}' },
     { ...base, substituteRegex: 3 },
-    { ...base, findRegex: 'x'.repeat(513) },
-    { ...base, replaceString: 'x'.repeat(4001) },
+    { ...base, findRegex: 'x'.repeat(importedPatternLimit + 1) },
+    { ...base, replaceString: 'x'.repeat(importedReplacementLimit + 1) },
     { ...base, minDepth: 4, maxDepth: 2 },
     { ...base, trimStrings: Array(33).fill('x') },
   ]
@@ -159,4 +159,28 @@ test('Depth zero applies only to the newest message and a missing upper bound re
     assert.equal(f('assistant', 'raw-1', 10000), 'older-1')
     assert.equal(f('user', 'raw-2', 0), 'raw-2')
   })
+})
+
+test('Imported static card markup shares the preset template budget and rejects executable templates', () => {
+  const template = `<details><summary>Details</summary>${'a'.repeat(8000)}-$1</details>`
+  const rule = parse({ replaceString: template, markdownOnly: true })
+  assert.equal(
+    applyRules([rule], (f) => f('assistant', 'RAW-2')),
+    template.replace('$1', '2'),
+  )
+  const blocked = parseCardRules([{ ...base, replaceString: '<script>run()</script>' }], names)
+  assert.equal(blocked.rules[0]?.view.problem, 'interactive')
+})
+
+test('An interactive template is limited to an explicit HTML document in the display projection', () => {
+  const replaceString = ['```html', '<button onclick="NoBot.suggest(this.textContent)">$1</button>', '```'].join('\n')
+  const result = parseCardRules(
+    [
+      { ...base, replaceString, markdownOnly: true },
+      { ...base, replaceString, promptOnly: true },
+    ],
+    names,
+  )
+  assert.ok(result.rules[0]?.rule)
+  assert.equal(result.rules[1]?.view.problem, 'interactive')
 })

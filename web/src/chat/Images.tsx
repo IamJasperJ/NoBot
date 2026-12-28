@@ -9,13 +9,30 @@ import {
   useState,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { isImageUrl, maxImageBytes, maxImageSide, maxImages, maxUploadBytes } from '../../../shared/images.ts'
+import {
+  externalImage,
+  isImageUrl,
+  maxImageBytes,
+  maxImageSide,
+  maxImages,
+  maxUploadBytes,
+} from '../../../shared/images.ts'
+import { sessionURL } from '../accounts/session.ts'
 import { type PanelProps, request } from '../api.ts'
 import { IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
+import { safeMode } from '../themes/sheet.ts'
 import './images.css'
 
-function Viewer({ images, index, select }: { images: string[]; index: number; select: (index?: number) => void }) {
+type GalleryItem = string | { frame: string }
+
+function ImageContent({ src, alt }: { src: GalleryItem; alt: string }) {
+  if (typeof src !== 'string')
+    return <iframe loading="lazy" sandbox="" title={alt} tabIndex={-1} src={src.frame} referrerPolicy="no-referrer" />
+  return <img src={src} loading="lazy" decoding="async" alt={alt} />
+}
+
+function Viewer({ images, index, select }: { images: GalleryItem[]; index: number; select: (index?: number) => void }) {
   const t = useT()
   const dialog = useRef<HTMLDialogElement>(null)
   useLayoutEffect(() => {
@@ -36,7 +53,7 @@ function Viewer({ images, index, select }: { images: string[]; index: number; se
         else if (event.key === 'ArrowRight') move(1)
       }}
     >
-      <img src={images[index]} alt={`${t('图片')} ${index + 1}`} />
+      <ImageContent src={images[index]!} alt={`${t('图片')} ${index + 1}`} />
       <div>
         {images.length > 1 && (
           <>
@@ -54,13 +71,13 @@ function Viewer({ images, index, select }: { images: string[]; index: number; se
   )
 }
 
-function Gallery({ images, alt, remove }: { images: string[]; alt?: string; remove?: (index: number) => void }) {
+function Gallery({ images, alt, remove }: { images: GalleryItem[]; alt?: string; remove?: (index: number) => void }) {
   const t = useT()
   const [selected, select] = useState<number>()
   return (
     <span className="chat-images">
       {images.map((url, i) => (
-        <span key={`${url}-${i}`}>
+        <span key={`${typeof url === 'string' ? url : url.frame}-${i}`}>
           <button
             type="button"
             aria-label={`${t('查看图片')} ${i + 1}`}
@@ -69,7 +86,7 @@ function Gallery({ images, alt, remove }: { images: string[]; alt?: string; remo
               select(i)
             }}
           >
-            <img src={url} loading="lazy" decoding="async" alt={alt || `${t('图片')} ${i + 1}`} />
+            <ImageContent src={url} alt={alt || `${t('图片')} ${i + 1}`} />
           </button>
           {remove && (
             <IconButton icon={faXmark} size={12} label={`${t('移除图片')} ${i + 1}`} onClick={() => remove(i)} />
@@ -86,7 +103,12 @@ export function MessageImages({ images }: { images?: string[] }) {
 }
 
 export function MarkdownImage({ src, alt }: { src?: string | Blob; alt?: string }) {
-  return typeof src === 'string' && isImageUrl(src) ? <Gallery images={[src]} alt={alt} /> : alt
+  if (typeof src !== 'string') return alt
+  if (isImageUrl(src)) return <Gallery key={src} images={[src]} alt={alt} />
+  const url = externalImage(src)
+  if (!url || safeMode) return alt
+  const frame = sessionURL(`/api/images/external?url=${encodeURIComponent(url.href)}`)
+  return <Gallery key={src} images={[{ frame }]} alt={alt || url.host} />
 }
 
 const formats = ['image/png', 'image/jpeg', 'image/webp']

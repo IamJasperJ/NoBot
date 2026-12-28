@@ -129,7 +129,7 @@ export type ImportReport = {
     conflicts: number[]
     truncated: number
     interactive: number
-    staticText: number
+    richText: number
   }
   scriptsBlocked?: number
   variableMacros?: boolean

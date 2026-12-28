@@ -1,7 +1,8 @@
-import type { Context, Env, Hono } from 'hono'
+import type { Context, Env, Hono, MiddlewareHandler } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { routePath } from 'hono/route'
 import { z } from 'zod'
+import { maxCardBytes } from '../../shared/imports.ts'
 import { Conflict, DomainError, type Translator, translator } from '../i18n/index.ts'
 import { logFailure } from '../runtime/log.ts'
 
@@ -13,13 +14,14 @@ export function browserText(c: Context) {
 
 const limits = {
   account: { bytes: 8192, message: '请求内容不能超过 8 KB。' },
+  card: { bytes: maxCardBytes, message: new DomainError('CARD_TOO_LARGE') },
   workspace: { bytes: 12 * 1024 * 1024, message: '请求内容不能超过 12 MB。' },
 }
-export function limitBody<E extends Env>(app: Hono<E>, path: string, area: keyof typeof limits, localize?: Translator) {
+export function limitBody(area: keyof typeof limits, localize?: Translator): MiddlewareHandler {
   const { bytes: limit, message } = limits[area]
   // The Node adapter can supply a stream even for an empty DELETE. Count bytes when the length is unknown.
   // Rebuild the request from its URL and headers because the original stream has already been consumed.
-  app.use(path, async (c, next) => {
+  return async (c, next) => {
     const raw = c.req.raw
     const length = raw.headers.get('content-length')
     const reject = () => c.json({ error: (localize ?? browserText(c))(message) }, 413)
@@ -41,7 +43,7 @@ export function limitBody<E extends Env>(app: Hono<E>, path: string, area: keyof
       })
     }
     await next()
-  })
+  }
 }
 
 function status(error: DomainError) {

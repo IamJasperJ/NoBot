@@ -10,11 +10,13 @@ import { Generations } from '../runtime/generations.ts'
 import { LoginManager } from '../runtime/login.ts'
 import { atlasRoutes } from './atlas.ts'
 import { bookRoutes } from './books.ts'
-import { characterRoutes } from './characters.ts'
+import { cardImportRoutes, characterRoutes } from './characters.ts'
 import { chatRoutes, resumeView } from './chats.ts'
+import { messageFrame } from './frame.ts'
 import { groupRoutes } from './groups.ts'
 import { limitBody, reportErrors } from './http.ts'
 import { imageRoutes } from './image-tasks.ts'
+import { mediaRoutes } from './images.ts'
 import { loreRoutes } from './lore.ts'
 import { macroRoutes } from './macros.ts'
 import { playRoutes } from './play.ts'
@@ -46,14 +48,18 @@ export function createWorkspace(store: ChatStore, downloader = createDownloader(
   const bookImports = createBookImports(store, downloader)
   const panels = new PanelSessions(plugins, store, (chat) => jobs.assertIdle(chat))
   const services = { store, jobs, auth, t, cardImports, bookImports, panels }
-  limitBody(app, '/api/*', 'workspace', t)
   reportErrors(app, t, store.catalog.redactKeys)
+  // Binary card uploads have a dedicated limit. All subsequent routes share the workspace limit.
+  cardImportRoutes(app, services)
+  app.use('/api/*', limitBody('workspace', t))
+  app.get('/api/message-frame', messageFrame)
   app.get('/api/bootstrap', (c) => c.json(bootstrap(store)))
   // Resume with the current page and participant summaries. Defer images and other chats until requested.
   app.get('/api/resume', (c) => c.json(resumeView(services, c.req.header('x-nobot-run'))))
   settingsRoutes(app, services)
   themeRoutes(app, services)
   pluginRoutes(app, plugins, services)
+  mediaRoutes(app, services)
   const stopImages = imageRoutes(app, plugins, services)
   regexRoutes(app, services)
   variableRoutes(app, services)

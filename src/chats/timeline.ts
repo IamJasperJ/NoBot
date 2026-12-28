@@ -8,7 +8,7 @@ import { chatMacros } from '../macros/chat.ts'
 import type { MessageKind } from '../play/schema.ts'
 import { applyRules } from '../regex/apply.ts'
 import { projections } from '../regex/store.ts'
-import { ancestors, segments } from './branch-path.ts'
+import { ancestors, branchRanges, segments } from './branch-path.ts'
 import { hydrateIllustrations, removeIllustration, setIllustrations } from './illustrations.ts'
 import { attachments, imageColumn } from './images.ts'
 import type { ReplyInfo } from './message.ts'
@@ -291,13 +291,6 @@ export class Timeline {
     }
   }
 
-  private ranges(chat: ChatCursor) {
-    return this.db
-      .prepare(`${segments} SELECT first_id,last_id FROM selected ORDER BY last_id`)
-      .all({ chat: chat.id, world: chat.worldId, leaf: chat.leaf })
-      .map((row) => ({ first: Number(row.first_id), last: Number(row.last_id) }))
-  }
-
   // A lazy view of the actual prompt branch, including a retry's earlier parent.
   // Only read completed generated dialogue. Never open transcripts or hidden model data.
   replies(chat: ChatCursor) {
@@ -307,7 +300,7 @@ export class Timeline {
       leaf,
       scan: (marker: string, after?: number) => {
         if (!marker || marker.length > 128) throw new DomainError('PLUGIN_DATA_INVALID')
-        const ranges = this.ranges(chat)
+        const ranges = branchRanges(this.db, chat)
         const incremental = after !== undefined && ranges.some((r) => after >= r.first && after <= r.last)
         const since = incremental ? after : 0
         const rows: { id: number; text: string }[] = []
@@ -334,7 +327,7 @@ export class Timeline {
   // Number only public messages on this branch. Do not decode hidden text, images or alternate turns.
   pluginHistory(chat: ChatCursor, limit: number) {
     const list: { id: number; role: string; name: string | null; text: string }[] = []
-    const ranges = this.ranges(chat)
+    const ranges = branchRanges(this.db, chat)
     const count = this.db.prepare(
       "SELECT count(*) AS n FROM messages WHERE chat_id=? AND id BETWEEN ? AND ? AND excluded=0 AND kind<>'comment'",
     )
@@ -374,7 +367,7 @@ export class Timeline {
       this.db.prepare(`SELECT m.id,m.content,m.role,m.speaker_name,m.created_at,o.original,${imageColumn},
       ${includeSwipes ? swipeColumn : 'NULL'} AS swipes FROM messages m LEFT JOIN message_sources o ON o.message_id=m.id
       WHERE m.chat_id=? AND m.id BETWEEN ? AND ? AND m.excluded=0 ORDER BY m.id`)
-    for (const { first, last } of this.ranges(chat)) {
+    for (const { first, last } of branchRanges(this.db, chat)) {
       for (const row of statement.iterate(chat.id, first, last))
         yield {
           user: row.role === 'user',

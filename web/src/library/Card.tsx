@@ -207,10 +207,7 @@ export function Card(props: Props) {
   const t = useT()
   const confirm = useConfirm()
   const { run, pending: saving } = useAction(props, ...people)
-  const importer = useCardImport(props, () => {
-    back()
-    props.notify(t('角色卡已更新'))
-  })
+  const importer = useCardImport(props, back)
   const pending = saving || importer.pending
   const uid = useId()
   const alternates = useRef<string[]>(null)

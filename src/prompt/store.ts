@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync, StatementSync } from 'node:sqlite'
+import { branchRanges } from '../chats/branch-path.ts'
 import type { ChatCursor } from '../chats/store.ts'
 import { playerTurns } from '../chats/timeline.ts'
 import type { HookBus } from '../hooks/bus.ts'
@@ -155,38 +156,50 @@ export class PromptStore {
   }
 
   // Author notes count player turns. Lore effects count visible messages on the active branch.
-  // Only the longest effect determines how far back we need to look.
-  timing(chat: ChatCursor | undefined, window: number) {
+  // Timers only need the distance to recorded events. Delay alone needs a minimum visible length.
+  timing(chat: ChatCursor | undefined, duration: number, delay = duration) {
     const turn = chat ? playerTurns(this.db, chat) : 0
     const starts = new Map<string, { age: number; cooling: boolean }>()
     let latest: LoreEvent[] = []
     let length = 0
-    if (chat?.leaf && window > 0) {
-      // Comments and hidden messages do not advance the clock. Tool steps share a single reply node.
-      const rows = this.db
-        .prepare(`WITH RECURSIVE recent(id,parent_id,age) AS (
-          SELECT m.id,m.parent_id,1-m.excluded FROM messages m JOIN chats c ON c.id=m.chat_id
-          WHERE m.id=$leaf AND m.chat_id=$chat AND c.world_id=$world
-          UNION ALL
-          SELECT m.id,m.parent_id,r.age+1-m.excluded FROM recent r CROSS JOIN messages m ON m.id=r.parent_id
-          WHERE m.chat_id=$chat AND r.age<$window
-        ) SELECT r.id,r.age,a.entries FROM recent r LEFT JOIN lore_activations a ON a.message_id=r.id
-          WHERE a.message_id IS NOT NULL OR r.age=$window OR r.parent_id IS NULL`)
-        .iterate({ chat: chat.id, leaf: chat.leaf, world: chat.worldId, window })
-      for (const row of rows) {
-        const distance = Number(row.age)
-        length = Math.max(length, distance)
-        if (!row.entries) continue
-        const entries = JSON.parse(String(row.entries)) as LoreEvent[]
-        if (row.id === chat.leaf) latest = entries
-        for (const event of entries) {
-          const key = typeof event === 'string' ? event : event.key
-          // A continuation starts with the reply already present, so exclude that node from its age.
-          const age = distance - Number(typeof event !== 'string' && event.continued)
-          const cooling = typeof event !== 'string' && event.cooling
-          const prior = starts.get(key)
-          if (!prior || prior.age > age) starts.set(key, { age, cooling })
+    if (chat?.leaf && (duration || delay)) {
+      const ranges = branchRanges(this.db, chat)
+      const events = this.db.prepare(`SELECT a.message_id,a.entries FROM lore_activations a
+        CROSS JOIN messages m ON m.id=a.message_id AND m.chat_id=?
+        WHERE a.message_id BETWEEN ? AND ? AND m.excluded=0 ORDER BY a.message_id DESC LIMIT ?`)
+      const visible = this.db.prepare(`SELECT count(*) AS n FROM (
+        SELECT 1 FROM messages WHERE chat_id=? AND id BETWEEN ? AND ? AND excluded=0 ORDER BY id DESC LIMIT ?)`)
+      const count = (first: number, last: number, limit: number) => Number(visible.get(chat.id, first, last, limit)!.n)
+      for (let i = ranges.length - 1; i >= 0; i--) {
+        const { first, last } = ranges[i]!
+        let end = last
+        if (length < duration) {
+          for (const row of events.iterate(chat.id, first, last, duration - length)) {
+            const id = Number(row.message_id)
+            const entries = JSON.parse(String(row.entries)) as LoreEvent[]
+            // Newer activations supersede older ones. Measure each gap only for a newly seen timer.
+            if (entries.every((event) => starts.has(typeof event === 'string' ? event : event.key))) continue
+            length += count(id, end, duration + 1 - length)
+            end = id - 1
+            if (length > duration) break
+            if (id === chat.leaf) latest = entries
+            for (const event of entries) {
+              const key = typeof event === 'string' ? event : event.key
+              // A continuation starts with the reply already present, so exclude that node from its age.
+              const age = length - Number(typeof event !== 'string' && event.continued)
+              const cooling = typeof event !== 'string' && event.cooling
+              const prior = starts.get(key)
+              if (!prior || prior.age > age) starts.set(key, { age, cooling })
+            }
+            if (length === duration) break
+          }
         }
+        // No older event can exist before the first segment. Avoid counting an entire long story
+        // just because an imported entry with a long cooldown has never activated.
+        const needed = i ? Math.max(delay, duration) : delay
+        if (length >= needed) break
+        length += count(first, end, needed - length)
+        if (length >= needed) break
       }
     }
     return { turn, length, starts, latest }

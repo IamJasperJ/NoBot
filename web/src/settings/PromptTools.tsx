@@ -30,8 +30,8 @@ export function Report({ data }: { data: ImportReport & { scripts?: number } }) 
             {t('预设正则')} · {data.regex.count}
           </strong>
           <small>
-            {t('可用')} {data.regex.available} · {t('默认勾选')} {data.regex.defaults} · {t('仅保留静态文字')}{' '}
-            {data.regex.staticText} · {t('交互脚本未启用')} {data.regex.interactive}
+            {t('可用')} {data.regex.available} · {t('默认勾选')} {data.regex.defaults} · {t('富文本模板')}{' '}
+            {data.regex.richText} · {t('不支持的交互脚本')} {data.regex.interactive}
           </small>
           <small>{t('在会话菜单的正则规则中确认启用，导入不会改变现有开关。')}</small>
           {data.regex.conflicts.length > 0 && (

@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
 import { strToU8, zipSync } from 'fflate'
 import { maxUploadBytes } from '../shared/images.ts'
+import { maxCardBytes } from '../shared/imports.ts'
 import { cardSource, exportCard } from '../src/characters/cards.ts'
 import type { Character } from '../src/characters/character.ts'
 import { ChatStore } from '../src/chats/store.ts'
@@ -179,4 +180,39 @@ test('Tag catalog uses world overrides and archived characters cannot be selecte
   assert.deepEqual(await tags(1), [{ tag: 'Reef', ids: [visitor.id] }])
   store.characters.setArchived(original.id, false)
   assert.deepEqual(await tags(world.id), [{ tag: 'Ocean', ids: [original.id] }])
+})
+
+test('Only local card imports and replacements accept containers over the workspace limit', async (t) => {
+  const { app, send } = setup(t)
+  const data = JSON.stringify({ name: 'Keeper' }).padEnd(maxUploadBytes + 1)
+  const created = await send(data)
+  assert.equal(created.status, 201)
+  const card = (await created.json()) as Character
+  const request = (path: string, size: number) =>
+    app.request(`http://localhost/api/characters${path}`, {
+      method: 'POST',
+      headers: { 'x-nobot': '1', 'content-length': String(size) },
+      body: data,
+    })
+  assert.equal((await request(`/${card.id}/import?updatedAt=${card.updatedAt}`, data.length)).status, 200)
+  assert.equal((await request('', data.length)).status, 413)
+  assert.equal((await request('/remote', data.length)).status, 413)
+  assert.equal((await request('/import', maxCardBytes + 1)).status, 413)
+})
+
+test('Card receipts use the stored import counts without echoing source content or scripts', async (t) => {
+  const { send } = setup(t)
+  const result = await send(
+    JSON.stringify({
+      name: 'Reader',
+      first_mes: 'Private',
+      extensions: { regex_scripts: [{ disabled: true }] },
+      character_book: { entries: [{ content: 'Lore' }, { content: '' }] },
+    }),
+    '?summary=true',
+  )
+  assert.equal(result.status, 201)
+  const { id, ...fields } = (await result.json()) as Record<string, unknown>
+  assert.equal(typeof id, 'string')
+  assert.deepEqual(fields, { name: 'Reader', avatar: null, rules: 1, book: { total: 2, skipped: 1 } })
 })

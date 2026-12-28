@@ -6,7 +6,7 @@ import type { MacroState } from '../macros/engine.ts'
 import { type PromptPolicy, requestParams, toolHeader } from '../providers/prompt.ts'
 import type { MacroRenderer } from '../regex/apply.ts'
 import type { SpeakerVariables } from '../variables/runtime.ts'
-import { buildBlocks } from './blocks.ts'
+import { buildBlocks, planPrompts } from './blocks.ts'
 import type { Round } from './context.ts'
 import { type Customization, customize, requirePrepared } from './customize.ts'
 import { draftPrompt } from './drafts.ts'
@@ -97,6 +97,7 @@ export function compilePrompt(round: Round, index: number, input: PromptInput) {
   if (operation === 'summarize' && !history.length) throw new DomainError('NOTHING_TO_SUMMARIZE')
   const { budget, unsupported } = generation
   const trigger = generationType(operation, input.retryMode)
+  const plan = planPrompts(preset, operation, input.retryMode)
   const info = prepareWorldInfo(round, index, {
     variables: input.variables,
     state: input.state,
@@ -115,13 +116,13 @@ export function compilePrompt(round: Round, index: number, input: PromptInput) {
     text,
     trigger,
     maxContext: Math.max(1, budget.window - budget.output),
-    scanNote: preset.order.some((slot) => slot.identifier === 'authorsNote' && slot.enabled),
+    enabled: plan.enabled,
   })
   const draft =
     operation === 'impersonate' || operation === 'summarize'
       ? draftPrompt(round, operation, info, input.player, input.hint)
       : null
-  const result = draft ?? buildBlocks(round, index, history, operation, info, policy.structured, input.retryMode)
+  const result = draft ?? buildBlocks(round, index, history, operation, info, policy.structured, plan)
   const completion = generation.completion
   const prefill = operation === 'impersonate' ? completion.impersonationPrefill : completion.prefill
   if (operation === 'continue' && completion.continuePrefill && history.at(-1)?.role === 'assistant') {
@@ -162,12 +163,14 @@ export function compilePrompt(round: Round, index: number, input: PromptInput) {
     const packed = pack(pending)
     if (!model.input.includes('image') && packed.messages.some((m) => imageRefs(m)?.length))
       throw new DomainError('VISION_UNSUPPORTED')
-    input.variables?.accept(packed.placements, [...result.excluded, ...packed.excluded])
+    input.variables?.accept(packed.placements, [...result.excluded, ...packed.excluded], info.silent)
     const continued = operation === 'continue'
     const effects: LoreEffects = {
       turn: round.clock.turn,
       entries: [
-        ...packed.effects.map((key) => (continued ? { key, continued, cooling: false } : key)),
+        ...[...packed.effects, ...info.silentTimers].map((key) =>
+          continued ? { key, continued, cooling: false } : key,
+        ),
         ...cooling.map((key) => ({ key, continued, cooling: true })),
       ],
     }

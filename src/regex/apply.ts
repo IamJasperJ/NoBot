@@ -97,8 +97,7 @@ export function compileRule(rule: Rule, render?: MacroRenderer, speakerId?: stri
   const { pattern, flags, replacement, substituteRegex } = rule
   const global = flags.includes('g')
   const card = 'trimStrings' in rule ? rule : undefined
-  const preset = card?.origin === 'preset'
-  const maxReplacement = preset ? importedReplacementLimit : 4000
+  const maxReplacement = card ? importedReplacementLimit : 4000
   function expand(source: string, escaped = false, literal?: (text: string) => string) {
     if (!hasMacros(source)) return source
     if (/\{\{\s*(?:last(?:user|char)?message|input|original)\s*\}\}/i.test(source)) throw new DomainError('REGEX_MACRO')
@@ -112,7 +111,7 @@ export function compileRule(rule: Rule, render?: MacroRenderer, speakerId?: stri
   const regex = expression(
     substituteRegex ? expand(pattern, substituteRegex === 2) : pattern,
     flags,
-    preset ? importedPatternLimit : 512,
+    card ? importedPatternLimit : 512,
   )
   const trims = card?.trimStrings.map((s) => expand(s)).filter(Boolean) ?? []
   function capture(match: RegExpMatchArray, part: Capture) {

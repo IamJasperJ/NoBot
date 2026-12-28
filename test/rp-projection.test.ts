@@ -4,7 +4,7 @@ import { fauxAssistantMessage as say } from '@earendil-works/pi-ai'
 import { ChatSession } from '../src/runtime/session.ts'
 import { model, setup } from './hook-fixture.ts'
 
-test('A model-only replacement can trigger lore without executing a write from its text', async (t) => {
+test('A model-only replacement can activate a worldbook assignment without mutating the original text', async (t) => {
   const { store, a, mock } = setup(t)
   let chat = store.start(1, { actors: [a.id], muted: [] })
   chat = store.variables.update(chat, { characterId: null, name: 'season', value: 'winter' })
@@ -19,11 +19,13 @@ test('A model-only replacement can trigger lore without executing a write from i
   assert.match(text, /Weather: winter/)
   assert.match(text, /lighthouse/)
   assert.doesNotMatch(text, /passcode|hidden/)
+  assert.doesNotMatch(text, /setvar/)
+  assert.equal(store.variables.read(chat).entries[0]?.value, 'winter')
   mock.setResponses([say('The light fades.')])
   await session.ask(model, 'passcode')
   const next = session.currentChat!
   const [player] = store.timeline.page(next)
   assert.equal(player?.content, 'passcode')
   assert.equal(player?.displayContent, 'hidden')
-  assert.deepEqual(store.variables.read(next).entries, [{ characterId: null, name: 'season', value: 'winter' }])
+  assert.deepEqual(store.variables.read(next).entries, [{ characterId: null, name: 'season', value: 'summer' }])
 })

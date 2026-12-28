@@ -203,3 +203,89 @@ test('Unrecognized macro arguments and omitted preset blocks cannot write variab
   await session.ask(model, 'go')
   assert.deepEqual(store.variables.read(session.currentChat!).entries, [shared('sun')])
 })
+
+test('Worldbook assignments are staged once per reply and stay on the selected branch', async (t) => {
+  const { store, mock } = setup(t)
+  const actor = store.characters.create({
+    name: 'K',
+    characterBook: {
+      entries: [
+        { keys: ['go'], content: 'State={{getvar::weather}}', insertion_order: 100 },
+        { keys: ['go'], content: '{{setvar::weather::{{roll::d1}}}}', insertion_order: 100 },
+        { keys: ['never'], content: '{{setvar::unmatched::no}}' },
+        { keys: ['go'], enabled: false, content: '{{setvar::disabled::no}}' },
+      ],
+    },
+  })
+  const chat = store.start(1, { actors: [actor.id], muted: [] })
+  const session = new ChatSession(store, chat)
+  const before = () => store.variables.read(session.currentChat!).entries
+  const preview = session.preview(model, { type: 'ask', text: 'go' })
+  assert.match(JSON.stringify(preview.messages), /State=1/)
+  assert.deepEqual(before(), [])
+  const deny = store.hooks.use('commit', () => false)
+  mock.setResponses([say('denied'), say('done'), say('new')])
+  await assert.rejects(session.ask(model, 'go'), { code: 'HOOK_BLOCKED' })
+  assert.deepEqual(before(), [])
+  deny()
+  await session.ask(model, 'go')
+  const original = session.currentChat!.leaf!
+  assert.deepEqual(before(), [shared('1')])
+  const block = store.hooks.use('lore', () => [])
+  await session.retry(model, original)
+  assert.deepEqual(before(), [])
+  block()
+  session.switchTo(original)
+  assert.deepEqual(before(), [shared('1')])
+  assert.deepEqual(store.variables.read(store.start(1, { actors: [actor.id], muted: [] })).entries, [])
+})
+
+test('World defaults can be shadowed without updating the shared document or affecting other sessions', async (t) => {
+  const { store, mock, world, a } = setup(t)
+  const start = () => store.start(world.id, { actors: [a.id], muted: [] })
+  const chat = start()
+  const other = start()
+  const docs = store.variables.documents
+  docs.update(chat, 'world', docs.read(chat, 'world').token, { name: 'weather', value: 'rain' })
+  store.lore.add(world.id, [
+    {
+      keys: ['go'],
+      content:
+        'Before={{getvar::weather}} {{setvar::weather::snow}} After={{getvar::weather}} World={{getworldvar::weather}}',
+    },
+  ])
+  const session = new ChatSession(store, chat)
+  assert.match(
+    JSON.stringify(session.preview(model, { type: 'ask', text: 'go' }).messages),
+    /Before=rain\s+After=snow World=rain/,
+  )
+  mock.setResponses([say('done')])
+  await session.ask(model, 'go')
+  assert.deepEqual(store.variables.read(session.currentChat!).entries, [shared('snow')])
+  assert.deepEqual(store.variables.read(other).entries, [])
+  assert.equal(docs.read(other, 'world').values.weather, 'rain')
+})
+
+test('Assignments in rejected and omitted lore do not commit and template grants remain independent', async (t) => {
+  const { store, a, mock } = setup(t)
+  const { preset } = store.prompts.get('tavern')
+  preset.order.find((p) => p.identifier === 'worldInfoAfter')!.enabled = false
+  const promptPreset = store.prompts.create({ ...preset, loreBudget: 80 }).id
+  const chat = store.start(1, { actors: [a.id], muted: [] }, { promptPreset })
+  store.lore.add(
+    1,
+    [
+      { constant: true, position: 'after', content: '{{setvar::inactive::no}}' },
+      { constant: true, content: '{{setvar::omitted::no}}Remove' },
+      { constant: true, content: `{{setvar::budget::no}}${'big '.repeat(500)}`, priority: 1 },
+    ],
+    chat,
+  )
+  store.hooks.use('blocks', ({ blocks }) =>
+    blocks.filter((b) => b.id === 'lore').map(({ index }) => ({ index, omit: true })),
+  )
+  mock.setResponses([say('done')])
+  const session = new ChatSession(store, chat)
+  await session.ask(model, 'go')
+  assert.deepEqual(store.variables.read(session.currentChat!).entries, [])
+})

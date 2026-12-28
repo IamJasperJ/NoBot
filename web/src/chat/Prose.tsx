@@ -1,16 +1,20 @@
-import { Children, memo, type ReactNode, useMemo, useSyncExternalStore } from 'react'
+import { Children, lazy, memo, type ReactNode, useMemo, useSyncExternalStore } from 'react'
 import Markdown, { type Components } from 'react-markdown'
+import { messageDocuments } from '../../../shared/message-markup.ts'
+import { AsyncSection } from '../AsyncSection.tsx'
 import type { Chat } from '../api.ts'
 import { useT } from '../i18n.ts'
 import { type Tag, useDisplay } from '../plugins/filters.ts'
 import { segments } from '../plugins/markup.ts'
+import { safeMode } from '../themes/sheet.ts'
 import { MarkdownImage } from './Images.tsx'
+import { MessageFrame } from './MessageFrame.tsx'
 import { type LiveText, liveText } from './stream.ts'
 
-// Highlight quotes in Markdown text only. Raw HTML and remote images stay disabled.
+const RichText = lazy(() => import('./RichText.tsx'))
 const markdown: Components = {
-  p: ({ children }) => (
-    <p>
+  p: ({ children, style }) => (
+    <p style={style}>
       {Children.map(children, (child) =>
         typeof child === 'string'
           ? child.split(/(「[^「」\n]+」|“[^“”\n]+”|"[^"\n]+")/g).map((part, i) =>
@@ -36,11 +40,20 @@ const markdown: Components = {
       children
     ),
 }
-export const Prose = memo(({ text }: { text: string }) => (
-  <Markdown components={markdown} skipHtml>
-    {text}
-  </Markdown>
-))
+export const Prose = memo(({ text }: { text: string }) => {
+  const t = useT()
+  if (!/<[a-z][^<>]*>/i.test(text))
+    return (
+      <Markdown components={markdown} skipHtml>
+        {text}
+      </Markdown>
+    )
+  return (
+    <AsyncSection loading={t('正在加载富文本…')} message={t('无法显示富文本。')}>
+      <RichText text={text} components={markdown} />
+    </AsyncSection>
+  )
+})
 
 // Share one subscription per timeline. Depth-limited rules only cover the end of the current branch.
 export function useMessageTags(chat: Chat) {
@@ -69,14 +82,22 @@ export function TaggedText({
   insert,
   busy,
 }: {
-  tags: Tag[]
+  tags?: Tag[]
   line: Chat['messages'][number]
   insert: (text: string) => void
   busy: boolean
 }) {
   const { content, displayContent } = line
-  const parts = useMemo(() => segments(displayContent ?? content, content, tags), [displayContent, content, tags])
-  return parts.map(({ text: body, tag }, i) => {
+  const parts = useMemo(() => {
+    const text = displayContent ?? content
+    const fragments = tags?.length ? segments(text, content, tags) : [{ text, tag: undefined }]
+    return fragments.flatMap(({ text, tag }) => {
+      const docs = safeMode || tag ? [{ text, interactive: false }] : messageDocuments(text)
+      return docs.map((doc) => ({ ...doc, tag }))
+    })
+  }, [displayContent, content, tags])
+  return parts.map(({ text: body, tag, interactive }, i) => {
+    if (interactive) return <MessageFrame key={`${i}/${body}`} html={body} insert={insert} busy={busy} />
     if (!tag) return <Prose key={i} text={body} />
     const options = tag.kind === 'choices' ? choices(body) : null
     if (options)

@@ -259,7 +259,7 @@ export function Message({
       model={model}
       content={shown}
       body={
-        rendered && tags?.length && line.role === 'assistant' ? (
+        rendered && line.role === 'assistant' ? (
           <TaggedText tags={tags} line={line} insert={insert} busy={busy || !!selection} />
         ) : undefined
       }

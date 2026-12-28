@@ -34,6 +34,8 @@ export const variableEn = {
   '允许 AI 通过工具写入变量': 'Allow AI to write variables using a tool',
   '授权适用于本会话的所有分支。仅成功的回复会提交变更。':
     'These permissions apply to all branches of this chat. Only successful turns save changes.',
+  '世界书中的 setvar 自动写入当前剧情分支。会话值优先，非默认世界可继承同名世界变量。':
+    'Worldbook setvar writes to the current branch. Chat values override world defaults outside the default world.',
   模板宏和变量指令: 'Template macros and commands',
   '模板用 getvar 和 getprivate 读取共享值和私有值，开启写入后可用 setvar 和 setprivate。':
     'Use getvar or getprivate to read shared or private values. Enable writes to use setvar and setprivate.',

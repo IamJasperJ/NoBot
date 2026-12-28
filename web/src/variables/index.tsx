@@ -243,6 +243,7 @@ function Editor({ chat, props }: { chat: Chat; props: PanelProps }) {
               />
               <Toggle label={t('允许 AI 通过工具写入变量')} value={tools} change={(tools) => set({ macros, tools })} />
               <small>{t('授权适用于本会话的所有分支。仅成功的回复会提交变更。')}</small>
+              <small>{t('世界书中的 setvar 自动写入当前剧情分支。会话值优先，非默认世界可继承同名世界变量。')}</small>
               <Drawer title={t('模板宏和变量指令')}>
                 <small>
                   {t('模板用 getvar 和 getprivate 读取共享值和私有值，开启写入后可用 setvar 和 setprivate。')}

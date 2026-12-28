@@ -1,8 +1,8 @@
 export const completionEn = {
   可用: 'Available',
   默认勾选: 'Preset defaults',
-  仅保留静态文字: 'Text only',
-  交互脚本未启用: 'Interactive templates blocked',
+  富文本模板: 'Rich text templates',
+  不支持的交互脚本: 'Interactive templates blocked',
   '在会话菜单的正则规则中确认启用，导入不会改变现有开关。':
     'Enable rules explicitly in Chat menu → Regex. Importing does not grant access.',
   '两份清单的开关不同，采用标准预设': 'Conflicting flags, using the native preset list',

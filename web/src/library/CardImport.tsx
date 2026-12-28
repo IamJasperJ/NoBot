@@ -1,6 +1,6 @@
 import { useMutation } from '@tanstack/react-query'
 import { useState } from 'react'
-import type { CardChoices, CardVariant } from '../../../shared/imports.ts'
+import { type CardChoices, type CardReceipt, type CardVariant, maxCardBytes } from '../../../shared/imports.ts'
 import type { Character } from '../../../src/characters/character.ts'
 import { type PanelProps, request } from '../api.ts'
 import { ConfirmDialog } from '../Confirm.tsx'
@@ -16,16 +16,16 @@ type Submission = { source: Source; target?: Target; variant?: number }
 function send({ source, target, variant }: Submission) {
   const base = target ? `/characters/${target.id}` : '/characters'
   const endpoint = source instanceof File ? 'import' : 'remote'
-  const params = new URLSearchParams()
+  const params = new URLSearchParams({ summary: 'true' })
   if (target) params.set('updatedAt', String(target.updatedAt))
   if (variant !== undefined) params.set('variant', String(variant))
-  return request<Character | CardChoices>(`${base}/${endpoint}${params.size ? `?${params}` : ''}`, 'POST', source)
+  return request<CardReceipt | CardChoices>(`${base}/${endpoint}?${params}`, 'POST', source)
 }
 
 // A selection belongs to the exact file and target revision that produced it. Remote files stay on the server.
 export function useCardImport(
-  { refresh, onError }: Pick<PanelProps, 'refresh' | 'onError'>,
-  saved: (card: Character) => void | Promise<void>,
+  { refresh, onError, notify }: Pick<PanelProps, 'refresh' | 'onError' | 'notify'>,
+  saved: (card: CardReceipt) => void | Promise<void>,
 ) {
   const t = useT()
   const [choice, setChoice] = useState<{
@@ -36,6 +36,8 @@ export function useCardImport(
   const { mutate, isPending: pending } = useMutation({
     gcTime: 0,
     mutationFn: async (input: Submission) => {
+      if (input.source instanceof File && input.source.size > maxCardBytes)
+        throw new Error(t('角色卡不能超过 32 MiB。'))
       const result = await send(input)
       if ('variants' in result) {
         const source = input.source instanceof File ? input.source : result.ticket ? { ticket: result.ticket } : null
@@ -46,6 +48,14 @@ export function useCardImport(
       setChoice(undefined)
       try {
         await saved(result)
+        const { book, rules } = result
+        const details = [t(input.target ? '角色卡已更新' : '已导入角色卡')]
+        if (book) {
+          details.push(`${t('世界书条目')} ${book.total - book.skipped} / ${book.total}`)
+          if (book.skipped) details.push(`${t('已跳过条目')} ${book.skipped}`)
+        }
+        if (rules) details.push(`${t('内置正则')} × ${rules}`, t('在「会话菜单 → 正则规则」中启用。'))
+        notify(details.join(' · '), book?.skipped ? 'warning' : 'success')
       } finally {
         await refresh(people)
       }

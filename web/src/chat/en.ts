@@ -1,4 +1,9 @@
 export const chatEn = {
+  交互消息: 'Interactive message',
+  加入草稿: 'Add to draft',
+  '交互消息运行失败，可编辑消息查看源码。': 'The interactive message failed. Edit the message to inspect its source.',
+  '正在加载富文本…': 'Loading rich text…',
+  '无法显示富文本。': 'Could not display rich text.',
   '回复已保存，暂时无法同步。': 'Reply saved. Could not sync the chat.',
   '暂时无法同步会话。': 'Could not sync the chat.',
   重新同步: 'Sync again',

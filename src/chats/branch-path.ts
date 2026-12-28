@@ -1,3 +1,6 @@
+import type { DatabaseSync } from 'node:sqlite'
+import type { ChatCursor } from './store.ts'
+
 // Walk parent_id from the leaf to the root. Parents have smaller IDs, so sorting by ID restores chat order.
 // Callers use CROSS JOIN to keep path in the outer loop so SQLite computes it only once.
 export const ancestors = (limit = -1) => `
@@ -26,3 +29,10 @@ export const segmentPaths = (roots: string, limit = -1) => `
 
 export const selectedSegments = (limit = -1) => segmentPaths('m.chat_id=$chat AND m.id=$leaf', limit)
 export const segments = selectedSegments()
+
+export function branchRanges(db: DatabaseSync, chat: ChatCursor) {
+  return db
+    .prepare(`${segments} SELECT first_id,last_id FROM selected ORDER BY last_id`)
+    .all({ chat: chat.id, world: chat.worldId, leaf: chat.leaf })
+    .map((row) => ({ first: Number(row.first_id), last: Number(row.last_id) }))
+}

@@ -1,7 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
-import { bookData, externalFilter, filterItem, filterKey, type Mappings, mappings } from '../../shared/lorebook.ts'
+import {
+  bookData,
+  externalFilter,
+  filterItem,
+  filterKey,
+  type Mappings,
+  mappings,
+  maxEffectDuration,
+  maxEntryLength,
+} from '../../shared/lorebook.ts'
 import type { ChatCursor } from '../chats/store.ts'
 import type { HookBus } from '../hooks/bus.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
@@ -26,12 +35,12 @@ const positions = [
   'outlet',
 ] as const
 const logics = ['any', 'notAll', 'none', 'all'] as const
-const duration = z.number().int().min(0).max(10000).default(0)
+const duration = z.number().int().min(0).max(maxEffectDuration).default(0)
 export const entrySchema = z.strictObject({
   title: z.string().trim().max(120).default(''),
   keys: words.default([]),
   secondary: words.default([]),
-  content: z.string().trim().min(1).max(12000),
+  content: z.string().trim().min(1).max(maxEntryLength),
   constant: z.boolean().default(false),
   enabled: z.boolean().default(true),
   personaId: z.string().min(1).max(128).optional(),

@@ -45,6 +45,14 @@ export class CardBooks {
     })
   }
 
+  importCounts(card: Card) {
+    if (!card.characterBook) return
+    const row = this.db
+      .prepare('SELECT skipped FROM card_lorebooks WHERE world_id=? AND character_id=?')
+      .get(DEFAULT_WORLD_ID, card.id)
+    if (row) return { total: card.characterBook.entries.length, skipped: Number(row.skipped) }
+  }
+
   replace(card: Card) {
     this.attach(DEFAULT_WORLD_ID, card)
     for (const row of this.db.prepare('SELECT world_id FROM world_characters WHERE character_id=?').all(card.id))

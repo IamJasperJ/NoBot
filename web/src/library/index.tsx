@@ -279,7 +279,7 @@ function People(props: PeopleProps) {
     filterBy(world.cast.length < limit ? '' : person.name)
     if (world.cast.length >= limit) showSearch(true)
   }
-  async function created(person: Character) {
+  async function created(person: Face) {
     try {
       await add(person)
     } catch (error) {
@@ -308,12 +308,6 @@ function People(props: PeopleProps) {
   const importer = useCardImport(props, async (person) => {
     showRemote(false)
     await created(person)
-    const scripts = person.extensions.regex_scripts
-    props.notify(
-      Array.isArray(scripts) && scripts.length
-        ? `${t('已导入角色卡')} · ${t('内置正则')} × ${scripts.length} · ${t('在「会话菜单 → 正则规则」中启用。')}`
-        : t('已导入角色卡'),
-    )
   })
   const preview = useMutation({
     mutationFn: (id: string) => request<GreetingPreview>(`${root}/cast/${id}/greetings`),

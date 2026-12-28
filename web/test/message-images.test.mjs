@@ -105,7 +105,7 @@ test('An image-only draft is resized, previewed and shown immediately, then repl
   await reply.getByText(/Seen/).waitFor()
   assert.equal(await reply.locator('.chat-images img').getAttribute('src'), url)
   assert.equal(await reply.locator('img[src^=http]').count(), 0)
-  assert.match(await reply.innerText(), /remote/)
+  await reply.locator('iframe[title="remote"]').waitFor()
   const saved = await read()
   assert.deepEqual(saved.messages[0].images, [url])
   assert.doesNotMatch(JSON.stringify(saved), /data:image/)

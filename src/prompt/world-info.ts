@@ -28,6 +28,16 @@ export function macroHistory(messages: Message[], now: number, text?: string) {
   return history
 }
 
+const injectionBlock: Record<LoreEntry['position'], string> = {
+  before: 'worldInfoBefore',
+  after: 'worldInfoAfter',
+  depth: 'chatHistory',
+  noteBefore: 'authorsNote',
+  noteAfter: 'authorsNote',
+  exampleBefore: 'dialogueExamples',
+  exampleAfter: 'dialogueExamples',
+  outlet: '',
+}
 interface Context {
   state?: MacroState
   now: number
@@ -39,7 +49,7 @@ interface Context {
   text?: string
   maxContext: number
   trigger: string
-  scanNote: boolean
+  enabled: ReadonlyMap<string, Definition>
   meter?: TokenMeter
   hooks?: Customization
   variables?: SpeakerVariables
@@ -56,7 +66,7 @@ export function prepareWorldInfo(
     text,
     maxContext,
     trigger,
-    scanNote,
+    enabled,
     meter,
     hooks,
     variables,
@@ -103,6 +113,8 @@ export function prepareWorldInfo(
   const note = round.authorNote
   const useNote =
     !!note?.interval && (note.interval === 1 || (round.clock.turn > 0 && round.clock.turn % note.interval === 0))
+  const silent = new Set<string>()
+  const silentTimers: string[] = []
   const positions = new Map<string, Activated[]>()
   const activated: { key: string; title: string; reason: Activated['reason']; position: LoreEntry['position'] }[] = []
   const books = hooks?.flow.has('lore') ? selectLore(hooks, person.books) : person.books
@@ -115,6 +127,13 @@ export function prepareWorldInfo(
       settings: preset,
       maxContext,
       expand: (value) => expand(value),
+      evaluate: variables
+        ? ({ key, entry }, body) => {
+            if (entry.position !== 'outlet' && !enabled.has(injectionBlock[entry.position]))
+              return { text: expand(body) }
+            return variables.evaluateLore(key, (resolve) => templates.loreText(body, resolve))
+          }
+        : undefined,
       turn: round.clock.length + index,
       previous: round.clock.previous,
       fields: {
@@ -124,7 +143,7 @@ export function prepareWorldInfo(
         characterDepthPrompt: depth.success ? expand(depth.data.prompt) : '',
         scenario: expand(round.scene || char?.scenario || ''),
         creatorNotes: char?.creatorNotes,
-        injected: useNote && note?.scan && scanNote ? expand(note.text) : '',
+        injected: useNote && note?.scan && enabled.has('authorsNote') ? expand(note.text) : '',
       },
     })
     for (const { key, entry, reason } of accepted)
@@ -146,8 +165,17 @@ export function prepareWorldInfo(
     p: Pick<Definition, 'role' | 'order'>,
     add: (text: string, options: Partial<Block>) => void,
   ) {
-    const items = positions.get(position)
-    if (!items) return
+    const group = positions.get(position)
+    if (!group) return
+    // An assignment without visible text participates only when its injection position is enabled.
+    const items = group.filter((item) => {
+      if (!item.text) {
+        silent.add(item.key)
+        if (item.timed) silentTimers.push(item.key)
+      }
+      return !!item.text
+    })
+    if (!items.length) return
     const emit = (lines: Activated[], value: string, options: Partial<Block> = {}) =>
       add(value, {
         id: 'lore',
@@ -188,6 +216,8 @@ export function prepareWorldInfo(
 
   return {
     ...templates,
+    silent,
+    silentTimers,
     outletLookup,
     macroOptions,
     loreKeys: activated.map((item) => item.key),

@@ -1,6 +1,7 @@
 import { faChevronDown, faChevronUp } from '@fortawesome/free-solid-svg-icons'
 import { useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
+import { messageDocuments } from '../../../shared/message-markup.ts'
 import { type CardRuleSet, type PresetRuleSet, type RegexRule, type RuleSet, ruleLimit } from '../../../shared/regex.ts'
 import { chatPath, type PanelProps, request, useAction, useData } from '../api.ts'
 import { useConfirm } from '../Confirm.tsx'
@@ -126,7 +127,8 @@ function CardRules({
                     {rule.problem ? t(problems[rule.problem]) : `${t(cardScopes[rule.scope])} · ${t(roles[rule.role])}`}
                     {rule.partial && ` · ${t('仅在支持的位置生效')}`}
                     {!rule.defaultEnabled && !rule.problem && ` · ${t(preset ? '预设已停用' : '原卡已停用')}`}
-                    {rule.staticText && ` · ${t('HTML 仅显示文本')}`}
+                    {rule.richText &&
+                      ` · ${t(messageDocuments(rule.replacement).some((p) => p.interactive) ? '交互消息' : '静态富文本')}`}
                     {conflicts.has(rule.index) && ` · ${t('开关冲突')}`}
                   </small>
                 </span>

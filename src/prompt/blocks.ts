@@ -23,23 +23,12 @@ export interface Block {
   lore?: Activated[]
   outlets?: Activated[]
 }
-export function buildBlocks(
-  round: Round,
-  index: number,
-  history: Message[],
+export function planPrompts(
+  preset: Round['selected']['preset'],
   operation: Trigger,
-  info: WorldInfo,
-  structured = false,
   retryMode: 'swipe' | 'regenerate' = 'swipe',
 ) {
-  const { preset } = round.selected
-  const person = round.participants[index]!
-  const { speakers } = person
-  const { user, assistant } = speakers
-  const char = assistant?.data
-  const grouped = round.actors.length > 1
   const available = new Map(preset.prompts.map((p) => [p.identifier, p]))
-  const blocks: Block[] = []
   const excluded: { id: string; reason: string }[] = []
   const enabled = new Map<string, Definition>()
   for (const slot of preset.order) {
@@ -55,6 +44,26 @@ export function buildBlocks(
     else enabled.set(p.identifier, p)
   }
 
+  return { enabled, excluded }
+}
+
+export function buildBlocks(
+  round: Round,
+  index: number,
+  history: Message[],
+  operation: Trigger,
+  info: WorldInfo,
+  structured: boolean,
+  plan: ReturnType<typeof planPrompts>,
+) {
+  const { preset } = round.selected
+  const person = round.participants[index]!
+  const { speakers } = person
+  const { user, assistant } = speakers
+  const char = assistant?.data
+  const grouped = round.actors.length > 1
+  const blocks: Block[] = []
+  const { enabled, excluded } = plan
   const { persona, expand, presetText, format, example, unsupported, references, depth, note } = info
   excluded.push(...info.excluded)
   const join = preset.groupMode === 'join'

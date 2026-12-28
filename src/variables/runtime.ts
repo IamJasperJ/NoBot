@@ -87,86 +87,127 @@ export class VariableTurn {
           },
         }
       : undefined
-    // Lore scans may repeat. Stage writes only from approved preset blocks, once across all tool rounds.
+    // Preset permissions and temporary variables are independent of branch-local worldbook assignments.
+    const lore = new Map<string, VariableChange[]>()
+    const overlay = new Map<string, VariableChange>()
     const pending = new Map<string, Map<string, VariableChange>>()
     const confirmed = new Map<string, VariableChange>()
     let temporarySize = 0
+    const resolve = (
+      name: string,
+      args: readonly string[],
+      block: string | undefined,
+      writable: boolean,
+      local?: Map<string, VariableChange>,
+    ) => {
+      if (scopeMacros.has(name)) return this.scoped?.(name, args)
+      const write = mutations.has(name)
+      const privateScope = name === 'getprivate' || name === 'setprivate' || name === 'getprivatepath'
+      const canAssign = local ? name === 'setvar' : this.state.macros || (temporary && !privateScope)
+      if (write ? !writable || (!block && !local) || !canAssign : !isSharedRead(name) && !privateScope) return
+      const parsed = variableName.safeParse(args[0])
+      const indexed = name === 'getvarkey' || name === 'getvarindex' || name === 'setvarkey' || name === 'setvarindex'
+      const path = name === 'getpath' || name === 'getprivatepath'
+      const arity = path
+        ? Math.max(2, args.length)
+        : indexed
+          ? write
+            ? 3
+            : 2
+          : ['setvar', 'setprivate', 'addvar'].includes(name)
+            ? 2
+            : 1
+      if (!parsed.success || args.length !== arity) {
+        if (write) throw new DomainError('INVALID_VARIABLE')
+        return
+      }
+      if (privateScope && !write && !characterId) return ''
+      const id = key(privateScope ? characterId : null, parsed.data)
+      // A staged deletion hides the old value in this block. Messages and cards read only committed branch values.
+      const staged = block ? (pending.get(block)?.get(id) ?? confirmed.get(id)) : undefined
+      const previous =
+        (local?.get(id) ?? staged ?? (local || block ? overlay.get(id) : undefined) ?? this.entries.get(id))?.value ??
+        (privateScope || staged ? undefined : this.scoped?.('getvar', [parsed.data]))
+      if (!write) {
+        if (indexed || path) return readKey(previous, args[1]!, args.slice(2))
+        if (name === 'hasvar' || name === 'varexists') return String(previous !== undefined)
+        return previous ?? ''
+      }
+      let value: string | null
+      switch (name) {
+        case 'deletevar':
+        case 'flushvar':
+          value = null
+          break
+        case 'incvar':
+          value = addValue(previous, '1')
+          break
+        case 'decvar':
+          value = addValue(previous, '-1')
+          break
+        case 'addvar':
+          value = addValue(previous, args[1]!)
+          break
+        case 'setvarkey':
+        case 'setvarindex':
+          value = setKey(previous, args[1]!, args[2]!)
+          break
+        default:
+          value = args[1]!
+      }
+      const entry = change(privateScope, parsed.data, value)
+      if (local) {
+        local.set(id, entry)
+        if (local.size > maxVariables) throw new DomainError('VARIABLE_LIMIT')
+        return ''
+      }
+      // Temporary assignments live only in the speaker's ordered template evaluation. No value
+      // enters the tool state, the next speaker's view or the persistent write queue.
+      const bucket = temporary ? confirmed : (pending.get(block!) ?? new Map<string, VariableChange>())
+      if (temporary) {
+        temporarySize += (entry.value?.length ?? 0) - (bucket.get(id)?.value?.length ?? 0)
+        if (temporarySize > maxCharacters) throw new DomainError('VARIABLE_LIMIT')
+      }
+      bucket.set(id, entry)
+      if (bucket.size > maxVariables) throw new DomainError('VARIABLE_LIMIT')
+      if (!temporary) pending.set(block!, bucket)
+      return name === 'incvar' || name === 'decvar' ? value! : ''
+    }
     return {
       tool,
       writes,
-      resolve: (name: string, args: readonly string[], block: string | undefined, writable: boolean) => {
-        if (scopeMacros.has(name)) return this.scoped?.(name, args)
-        const write = mutations.has(name)
-        const privateScope = name === 'getprivate' || name === 'setprivate' || name === 'getprivatepath'
-        const canAssign = this.state.macros || (temporary && !privateScope)
-        if (write ? !writable || !block || !canAssign : !isSharedRead(name) && !privateScope) return
-        const parsed = variableName.safeParse(args[0])
-        const indexed = name === 'getvarkey' || name === 'getvarindex' || name === 'setvarkey' || name === 'setvarindex'
-        const path = name === 'getpath' || name === 'getprivatepath'
-        const arity = path
-          ? Math.max(2, args.length)
-          : indexed
-            ? write
-              ? 3
-              : 2
-            : ['setvar', 'setprivate', 'addvar'].includes(name)
-              ? 2
-              : 1
-        if (!parsed.success || args.length !== arity) {
-          if (write) throw new DomainError('INVALID_VARIABLE')
-          return
+      resolve,
+      // Only a matched entry body receives this resolver. Keys, user messages and card fields stay read-only.
+      evaluateLore(source: string, render: (resolver: typeof resolve) => string) {
+        const local = new Map<string, VariableChange>()
+        const text = render((name, args, block, writable) => resolve(name, args, block, writable, local))
+        if (!local.size) return { text }
+        return {
+          text: text.trim() ? text : '',
+          accept() {
+            for (const [id, entry] of local) overlay.set(id, entry)
+            if (overlay.size > maxVariables) throw new DomainError('VARIABLE_LIMIT')
+            lore.set(source, [...local.values()])
+          },
         }
-        if (privateScope && !write && !characterId) return ''
-        const id = key(privateScope ? characterId : null, parsed.data)
-        // A staged deletion hides the old value in this block. Messages and cards read only committed branch values.
-        const staged = block ? (pending.get(block)?.get(id) ?? confirmed.get(id)) : undefined
-        const previous = (staged ?? this.entries.get(id))?.value ?? undefined
-        if (!write) {
-          if (indexed || path) return readKey(previous, args[1]!, args.slice(2))
-          if (name === 'hasvar' || name === 'varexists') return String(previous !== undefined)
-          return previous ?? ''
-        }
-        let value: string | null
-        switch (name) {
-          case 'deletevar':
-          case 'flushvar':
-            value = null
-            break
-          case 'incvar':
-            value = addValue(previous, '1')
-            break
-          case 'decvar':
-            value = addValue(previous, '-1')
-            break
-          case 'addvar':
-            value = addValue(previous, args[1]!)
-            break
-          case 'setvarkey':
-          case 'setvarindex':
-            value = setKey(previous, args[1]!, args[2]!)
-            break
-          default:
-            value = args[1]!
-        }
-        const entry = change(privateScope, parsed.data, value)
-        // Temporary assignments live only in the speaker's ordered template evaluation. No value
-        // enters the tool state, the next speaker's view or the persistent write queue.
-        const bucket = temporary ? confirmed : (pending.get(block!) ?? new Map<string, VariableChange>())
-        if (temporary) {
-          temporarySize += (entry.value?.length ?? 0) - (bucket.get(id)?.value?.length ?? 0)
-          if (temporarySize > maxCharacters) throw new DomainError('VARIABLE_LIMIT')
-        }
-        bucket.set(id, entry)
-        if (bucket.size > maxVariables) throw new DomainError('VARIABLE_LIMIT')
-        if (!temporary) pending.set(block!, bucket)
-        return name === 'incvar' || name === 'decvar' ? value! : ''
       },
       // Only required blocks and assignments without output may affect later templates before budget allocation.
       finishBlock(block: string) {
         const writes = pending.get(block)
         if (writes) for (const [id, entry] of writes) confirmed.set(id, entry)
       },
-      accept(placements: readonly { id: string }[], excluded: readonly { id: string }[]) {
+      accept(
+        placements: readonly { id: string; source?: string }[],
+        excluded: readonly { id: string }[],
+        silent?: ReadonlySet<string>,
+      ) {
+        if (lore.size) {
+          const placed = new Set(placements.filter((p) => p.id === 'lore').map((p) => p.source))
+          for (const [source, entries] of lore)
+            if (placed.has(source) || silent?.has(source)) for (const entry of entries) save(entry)
+        }
+        lore.clear()
+        overlay.clear()
         for (const [block, entries] of pending) {
           // Assignment-only blocks emit no text. Skip writes from blocks dropped by the budget or by hooks.
           if (!placements.some((p) => p.id === block) && excluded.some((p) => p.id === block)) continue

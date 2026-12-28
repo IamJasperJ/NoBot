@@ -5,10 +5,12 @@
 [data-excluded="true"] .prose {
   opacity: 0.65;
 }
-.prose > * {
+.prose > *,
+.rich-message > * {
   margin: 0;
 }
-.prose > * + * {
+.prose > * + *,
+.rich-message > * + * {
   margin-top: var(--reading-gap);
 }
 .prose :is(ul, ol) {
@@ -111,4 +113,31 @@
   font-size: 0.94em;
   line-height: 1.68;
   --quote: var(--ink);
+}
+
+.rich-message {
+  contain: layout paint;
+  overflow-wrap: anywhere;
+  overflow: auto;
+}
+.rich-message table {
+  border-collapse: collapse;
+}
+.rich-message :is(td, th) {
+  padding: 0.25em 0.6em;
+  border: 1px solid var(--line);
+}
+.message-frame iframe {
+  display: block;
+  width: 100%;
+  max-height: 80dvh;
+  border: 0;
+}
+.prose .message-frame button {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  padding: 0.4em 0.65em;
+  border: 1px solid var(--line);
+  border-radius: 6px;
 }

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { messageDocuments } from '../../shared/message-markup.ts'
 import {
   type CardRuleView,
   importedPatternLimit,
@@ -35,18 +36,6 @@ const script = z.object({
   minDepth: depth,
   maxDepth: depth,
 })
-
-// Reduce presentation-only markup to text before substitution. Captures are inserted later,
-// so user dialogue is never parsed as part of a template or evaluated as HTML.
-function displayText(value: string) {
-  return value
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>|<head\b[^>]*>[\s\S]*?<\/head\s*>|<!--[\s\S]*?-->/gi, '')
-    .replace(/(?<!\$)<\/?(?:br|p|h[1-6]|li|div|section|summary|tr|details)\b[^>]*>/gi, '\n')
-    .replace(/(?<!\$)<\/?[a-z][^>]*>/gi, '')
-    .replace(/^[ \t]*```(?:html)?[ \t]*$/gim, '')
-    .replace(/\n\s*\n/g, '\n\n')
-    .trim()
-}
 
 function parse(raw: unknown, index: number, names: Names, preset: boolean): ParsedRule {
   const view: CardRuleView = {
@@ -88,10 +77,8 @@ function parse(raw: unknown, index: number, names: Names, preset: boolean): Pars
     view.runOnEdit = result.data.runOnEdit
   }
   view.name = scriptName?.slice(0, 120).trim() || view.name
-  const maxPattern = preset ? importedPatternLimit : 512
-  const maxReplacement = preset ? importedReplacementLimit : 4000
-  view.pattern = findRegex.slice(0, maxPattern + 7)
-  view.replacement = replaceString.slice(0, maxReplacement)
+  view.pattern = findRegex.slice(0, importedPatternLimit + 7)
+  view.replacement = replaceString.slice(0, importedReplacementLimit)
   view.minDepth = minDepth
   view.maxDepth = maxDepth
   // When neither flag is set, project onto both display and context while preserving the original message.
@@ -102,23 +89,18 @@ function parse(raw: unknown, index: number, names: Names, preset: boolean): Pars
   view.role = user && assistant ? 'both' : user ? 'user' : 'assistant'
   if (placement.some((p) => p !== 1 && p !== 2)) view.partial = true
   if (minDepth !== null && maxDepth !== null && minDepth > maxDepth) return skip('invalid')
-  if (findRegex.length > maxPattern + 7 || replaceString.length > maxReplacement) return skip('limit')
-  let replacement = replaceString
-  if (preset && /<(?:script|iframe|object|embed|form)\b|<[a-z][^>]*\son[a-z]+\s*=|javascript\s*:/i.test(replaceString))
-    return skip('interactive')
-  if (
-    preset &&
-    view.scope === 'display' &&
-    /<(?:html|style|div|span|summary|details|section|p|br|h[1-6])\b/i.test(replaceString)
-  ) {
-    replacement = displayText(replaceString)
-    view.staticText = true
-    if (!replacement) return skip('interactive')
+  if (findRegex.length > importedPatternLimit + 7 || replaceString.length > importedReplacementLimit)
+    return skip('limit')
+  // Only display rules may return an isolated HTML document. Reject inline scripts in prose.
+  if (/<(?:script|iframe|object|embed|form)\b|<[a-z][^>]*\son[a-z]+\s*=|javascript\s*:/i.test(replaceString)) {
+    if (view.scope !== 'display' || !messageDocuments(replaceString).some((part) => part.interactive))
+      return skip('interactive')
   }
+  if (view.scope !== 'context' && /<[a-z][^<>]*>/i.test(replaceString)) view.richText = true
   const end = findRegex.startsWith('/') ? findRegex.lastIndexOf('/') : -1
   const flags = end > 0 ? findRegex.slice(end + 1) : ''
   const source = end > 0 ? findRegex.slice(1, end) : findRegex
-  if (source.length > maxPattern) return skip('limit')
+  if (source.length > importedPatternLimit) return skip('limit')
   if (!source) return skip('invalid')
   if (substituteRegex !== 0 && substituteRegex !== 1 && substituteRegex !== 2) return skip('macro')
   view.substituteRegex = substituteRegex
@@ -129,7 +111,7 @@ function parse(raw: unknown, index: number, names: Names, preset: boolean): Pars
     maxDepth,
     pattern: source,
     flags,
-    replacement,
+    replacement: replaceString,
     origin: preset ? 'preset' : 'card',
     substituteRegex,
     trimStrings,

@@ -97,8 +97,8 @@ export function installAccess(
     })
     return c.json({ session: login.session, setup: false } satisfies AccessState)
   }
-  limitBody(app, '/api/access/*', 'account')
-  limitBody(app, '/api/admin/*', 'account')
+  app.use('/api/access/*', limitBody('account'))
+  app.use('/api/admin/*', limitBody('account'))
   app.get('/api/access', (c) =>
     c.json({
       setup: !accounts.initialized(),

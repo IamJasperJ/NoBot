@@ -59,7 +59,7 @@ export function presetExtensions(value: unknown) {
       available: views.filter((v) => !v.problem).length,
       defaults: views.filter((v) => v.defaultEnabled && !v.problem).length,
       interactive: views.filter((v) => v.problem === 'interactive').length,
-      staticText: views.filter((v) => v.staticText).length,
+      richText: views.filter((v) => v.richText).length,
     },
   }
 }

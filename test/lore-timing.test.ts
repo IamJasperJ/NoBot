@@ -104,3 +104,34 @@ test('Continuing a reply preserves the original expiration of its lore effects',
   await session.follow(model)
   assert.deepEqual(seen, [false, true, true, false])
 })
+
+test('Long cooldowns skip inactive history and count only visible messages across branch segments', (t) => {
+  const db = new DatabaseSync(':memory:')
+  const store = new ChatStore(db)
+  t.after(() => store.close())
+  const { id } = store.start(1, { actors: [], muted: [] })
+  db.exec(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<20000)
+    INSERT INTO messages(id,chat_id,role,parent_id,created_at,content)
+    SELECT x,${id},'assistant',nullif(x-1,0),x,'text' FROM n;
+    UPDATE messages SET excluded=1 WHERE id=41;
+    INSERT INTO messages(id,chat_id,role,parent_id,created_at,content) VALUES(20001,${id},'assistant',50,20001,'alt');
+    UPDATE chats SET active_leaf_id=20001 WHERE id=${id}`)
+  let visited = 0
+  db.function('parent', (value) => {
+    visited++
+    return value
+  })
+  db.exec('CREATE TEMP VIEW messages AS SELECT id,chat_id,parent(parent_id) AS parent_id,excluded FROM main.messages')
+  const chat = store.cursor(id)
+  store.prompts.record(10, { turn: 0, entries: ['first'] })
+  store.prompts.record(36, { turn: 0, entries: ['first'] })
+  store.prompts.record(19998, { turn: 0, entries: ['sibling'] })
+  store.prompts.record(20001, { turn: 0, entries: ['last'] })
+  const clock = store.prompts.timing(chat, 999999, 0)
+  assert.deepEqual(clock.latest, ['last'])
+  assert.equal(clock.starts.get('first')?.age, 15)
+  assert.equal(clock.starts.has('sibling'), false)
+  assert.equal(store.prompts.timing(chat, 0, 999999).length, 50)
+  assert.equal(store.prompts.timing({ ...chat, leaf: 20000 }, 999999, 0).starts.get('first')?.age, 19964)
+  assert.ok(visited < 24)
+})

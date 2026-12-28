@@ -12,3 +12,13 @@ export const imageUrl = z.string().regex(localImage)
 export const messageImages = z.array(imageUrl).min(1).max(maxImages)
 export const playerContent = { text: z.string().max(40000), images: messageImages.optional() }
 export const hasContent = ({ text, images }: { text: string; images?: string[] }) => !!text.trim() || !!images?.length
+
+// Use the same canonical HTTPS origin for rendering and the isolated frame policy.
+export function externalImage(value?: string) {
+  if (!value || value.length > 4096 || !/^https:\/\//i.test(value) || !URL.canParse(value)) return
+  const url = new URL(value)
+  if (url.username || url.password || url.port || !/^[a-z0-9.-]+$/i.test(url.hostname)) return
+  const host = url.hostname.replace(/\.$/, '')
+  if (!host.includes('.') || /^[0-9.]+$/.test(host) || /\.(localhost|local|internal|lan)$/.test(host)) return
+  return url
+}

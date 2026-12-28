@@ -43,7 +43,7 @@ export type CardRuleView = {
   enabled: boolean
   defaultEnabled: boolean
   problem?: 'invalid' | 'placement' | 'macro' | 'limit' | 'interactive'
-  staticText?: boolean
+  richText?: boolean
   partial?: boolean
 }
 export type CardRuleSet = {

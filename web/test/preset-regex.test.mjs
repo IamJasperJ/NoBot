@@ -84,7 +84,7 @@ test('Preset defaults require explicit approval and a chat pause preserves selec
   await panel.getByText('角色卡正则', { exact: true }).waitFor()
   await panel.getByText('会话规则', { exact: true }).waitFor()
   await panel.getByText(/采用标准预设的开关/).waitFor()
-  await panel.getByText(/HTML 仅显示文本/).waitFor()
+  await panel.getByText(/静态富文本/).waitFor()
   assert.equal(await rule('屏幕颜色').count(), 1)
   assert.equal(await rule('屏幕颜色').isChecked(), false)
   await panel.getByRole('button', { name: /屏幕颜色/ }).click()

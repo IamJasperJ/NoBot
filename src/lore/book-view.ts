@@ -59,11 +59,11 @@ const entryKeys = (onlyActive = false) => `, sources AS (
   WHERE w.kind IS NOT 'hide' AND c.kind IS NOT 'hide' AND (f.entry_id IS NULL OR f.visibility IS NOT NULL)
 )`
 
-const definitions = (page = false) => `, inherited AS (
+const definitions = (source = 'visible') => `, inherited AS (
   SELECT v.*,e.definition AS source,e.original,
     CASE w.kind WHEN 'edit' THEN json_patch(e.definition,w.patch) WHEN 'add' THEN w.patch ELSE e.definition END AS parent,
     max(ifnull(e.updated_at,0),ifnull(w.updated_at,0)) AS parent_time
-  FROM ${page ? '(SELECT * FROM visible ORDER BY depth,seq LIMIT $limit OFFSET $offset)' : 'visible'} v
+  FROM ${source} v
   LEFT JOIN book_entries e ON v.depth=0 AND e.rowid=v.seq
   LEFT JOIN lorebook_overrides w ON w.rowid=v.wrow
 ), edited AS (
@@ -78,11 +78,18 @@ const definitions = (page = false) => `, inherited AS (
 
 const single = layers('single') + entryKeys()
 export const bookEntries = single + definitions()
-export const pageEntries = single + definitions(true)
+export const pageEntries =
+  single + definitions('(SELECT * FROM visible ORDER BY depth,seq LIMIT $limit OFFSET $offset)')
+// Rank only the small entry references. Sorting the merged bodies spills large books to SQLite temp files.
 export const promptEntries =
   promptLayers +
   entryKeys() +
-  definitions() +
+  `, ordered AS (
+    SELECT *, row_number() OVER (
+      ORDER BY actors IS NOT NULL,world_book IS NULL,position,book_id,depth,seq
+    ) AS ordinal FROM visible
+  )` +
+  definitions('ordered') +
   `
   , budgets AS MATERIALIZED (
     SELECT l.book_id,CASE
@@ -93,8 +100,8 @@ export const promptEntries =
     LEFT JOIN lorebook_overrides w ON w.book_id=l.world_book AND w.entry_id='' AND w.chat_id IS NULL
     LEFT JOIN lorebook_overrides c ON c.book_id=l.book_id AND c.entry_id='' AND c.chat_id=l.chat_id
   )
-  SELECT id,definition,updated_at,chat_id,actors,book_id,card_budget FROM resolved LEFT JOIN budgets USING(book_id)
-  ORDER BY actors IS NOT NULL,world_book IS NULL,position,book_id,depth,seq`
+  SELECT ordinal,id,definition,updated_at,chat_id,actors,book_id,card_budget
+    FROM resolved LEFT JOIN budgets USING(book_id)`
 
 const header = `SELECT b.id,b.name,b.description,b.revision,b.updated_at AS updatedAt,
   l.world_book,l.chat_id,w.patch AS world_patch,c.patch AS chat_patch,

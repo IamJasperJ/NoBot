@@ -25,6 +25,7 @@ export const joinMembers = `
 export class ParticipantStore {
   private db: DatabaseSync
   private cast: WorldCharacterStore
+  private profiles = new Map<string, { version: number; definition: string }>()
 
   constructor(db: DatabaseSync, cast: WorldCharacterStore) {
     this.db = db
@@ -53,14 +54,33 @@ export class ParticipantStore {
   }
 
   list(chat: ChatCursor, activeOnly = false, id?: string): ChatParticipant[] {
+    // Cache only base profiles by card revision. World and chat overrides are always read afresh.
+    // SQLite skips decoding the embedded book on hits, without an extra query per participant.
+    const versions = Object.fromEntries(Array.from(this.profiles, ([key, item]) => [key, item.version]))
     const rows = this.db
       .prepare(`
-      SELECT p.*,a.name,a.avatar,json_remove(a.definition,'$.characterBook') AS definition,w.overrides AS world_overrides
+      SELECT p.*,a.name,a.avatar,a.updated_at,w.overrides AS world_overrides,
+        CASE WHEN (a.id,a.updated_at) NOT IN (SELECT key,value FROM json_each($versions))
+          THEN json_remove(a.definition,'$.characterBook') END AS definition
       ${joinMembers} AND ($active=0 OR p.controller IS NOT NULL) AND ($id IS NULL OR p.id=$id)
       ORDER BY p.position,p.rowid`)
-      .all({ chat: chat.id, world: chat.worldId, active: Number(activeOnly), id: id ?? null })
-    return rows.map((row) => {
-      const original = readCharacterData({ name: row.name, avatar: row.avatar, definition: row.definition })
+      .all({
+        chat: chat.id,
+        world: chat.worldId,
+        active: Number(activeOnly),
+        id: id ?? null,
+        versions: JSON.stringify(versions),
+      })
+    const profiles: typeof this.profiles = new Map()
+    let remaining = 512 * 1024
+    const members = rows.map((row): ChatParticipant => {
+      const key = String(row.character_id)
+      const definition = row.definition === null ? this.profiles.get(key)!.definition : String(row.definition)
+      const original = readCharacterData({ name: row.name, avatar: row.avatar, definition })
+      if (definition.length <= remaining) {
+        profiles.set(key, { version: Number(row.updated_at), definition })
+        remaining -= definition.length
+      }
       if (chat.worldId !== DEFAULT_WORLD_ID && row.world_overrides === null)
         throw new DomainError('WORLD_CHARACTER_REQUIRED')
       const base =
@@ -74,6 +94,8 @@ export class ParticipantStore {
         ...applyOverrides(base, JSON.parse(String(row.overrides))),
       }
     })
+    if (!this.db.isTransaction) this.profiles = profiles
+    return members
   }
 
   setRoster(chat: ChatCursor, roster: Roster) {

@@ -3,8 +3,12 @@ import type { ChatParticipant, Speakers } from '../chats/participant.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
 import { Conflict } from '../i18n/index.ts'
 import { speakerLore } from '../lore/candidates.ts'
+import type { ResolvedModel } from '../providers/models.ts'
+import { promptPolicy } from '../providers/prompt.ts'
 import { worldRules } from '../worlds/world.ts'
+import { completionCounter } from './encoding.ts'
 import type { Preset } from './preset.ts'
+import { finish, type Result } from './work.ts'
 
 // Pass only public fields across speakers so macros and lorebooks never see another character's private data.
 function publicView(member: ChatParticipant): ChatParticipant {
@@ -13,10 +17,11 @@ function publicView(member: ChatParticipant): ChatParticipant {
 }
 
 // Take one snapshot of shared context per turn. Later speakers also see earlier replies from this turn.
-function readRound(
+function* readRound(
   store: ChatStore,
   worldId: number,
   chat: ChatCursor | undefined,
+  model: ResolvedModel,
   people: Speakers[],
   newInput: boolean,
   members: ChatParticipant[],
@@ -27,6 +32,11 @@ function readRound(
     ? { preset: draftPreset, id: 'preview', revision: 0, builtin: false }
     : store.prompts.get(options?.promptPreset ?? store.prompts.worldPreset(worldId))
   const shared = !worldRules(worldId).isDefault
+  const policy = promptPolicy(model, shared, selected.preset)
+  const counter = store.hooks.counters.resolve(model)
+  // Start WASM in parallel with the first book read. Custom counters stay with their calling workspace.
+  const bias = model.provider === 'compatible' && selected.preset.completion?.biasTerms?.length
+  yield (policy.structured && !counter) || bias ? completionCounter(model.id).encoding : undefined
   const world = shared ? store.worlds.get(worldId) : undefined
   const actors = members.filter((p) => p.controller === 'ai').map((p) => (shared ? publicView(p) : p))
   const group = actors.length > 1 ? options?.groupGeneration : undefined
@@ -42,7 +52,7 @@ function readRound(
   const place = chat && shared ? store.atlas.get(worldId, chat.id) : undefined
   const location = place ? { name: place.name, description: place.description, revision: place.revision } : undefined
   const common = chat
-    ? store.lore.forPrompt(
+    ? yield* store.lore.promptSteps(
         worldId,
         chat,
         people.flatMap(({ assistant }) => (assistant ? [assistant.characterId] : [])),
@@ -96,6 +106,8 @@ function readRound(
   }
   return {
     shared,
+    counter,
+    policy,
     group,
     historyDepth,
     vectors: store.lore.vectors?.hits.bind(store.lore.vectors),
@@ -113,27 +125,31 @@ function readRound(
   }
 }
 
-export type Round = ReturnType<typeof readRound>
-export function prepareRound(
+export type Round = Result<ReturnType<typeof readRound>>
+export function* prepareRound(
   store: ChatStore,
   worldId: number,
   chat: ChatCursor | undefined,
+  model: ResolvedModel,
   people: Speakers[],
   newInput: boolean,
   members: ChatParticipant[],
   draftPreset?: Preset,
 ) {
   const read = (participants: ChatParticipant[]) =>
-    readRound(store, worldId, chat, people, newInput, participants, draftPreset)
-  const stamp = store.prompts.changeStamp()
-  const round = read(members)
+    readRound(store, worldId, chat, model, people, newInput, participants, draftPreset)
+  let stamp = store.prompts.changeStamp()
+  const round = yield* read(members)
   function check() {
-    if (stamp === store.prompts.changeStamp()) return
+    const current = store.prompts.changeStamp()
+    if (stamp === current) return
     if (chat && store.cursor(chat.id, worldId).revision !== chat.revision) throw new Conflict('CHAT_REOPEN_REQUIRED')
     // Reject a stale result only when its inputs changed. Unrelated writes in other chats are harmless.
     const encode = (data: Round) => JSON.stringify(data, (_, v) => (v instanceof Map ? [...v] : v))
-    if (encode(read(chat ? store.participants.list(chat) : [])) !== encode(round))
+    if (encode(finish(read(chat ? store.participants.list(chat) : []))) !== encode(round))
       throw new Conflict('PROMPT_CONTEXT_CONFLICT')
+    stamp = current
   }
+  check()
   return { round, check }
 }

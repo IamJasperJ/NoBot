@@ -171,3 +171,27 @@ test('Participant updates enforce chat revisions, generation locks, and speaker 
   await pending
   assert.equal(session.history()[1]?.speakerId, session.participants[0]?.id)
 })
+
+test('Profile reuse never publishes uncommitted card data or retains another session’s overrides', (t) => {
+  const { store, alice } = setup(t)
+  const a = store.start(1, { actors: [alice.id], muted: [] })
+  const b = store.start(1, { actors: [alice.id], muted: [] })
+  const read = (chat: typeof a) => store.participants.list(chat)[0]!
+  const member = read(a)
+  store.changeParticipant(a, 1, { type: 'edit', participantId: member.id, patch: { description: 'chat A' } })
+  assert.equal(read(a).data.description, 'chat A')
+  assert.equal(read(b).data.description, alice.description)
+  assert.throws(
+    () =>
+      store.transaction(() => {
+        store.characters.update(alice.id, { description: 'transient' })
+        assert.equal(read(b).data.description, 'transient')
+        throw Error('rollback')
+      }),
+    /rollback/,
+  )
+  assert.equal(read(b).data.description, alice.description)
+  store.characters.update(alice.id, { description: 'committed' })
+  assert.equal(read(a).data.description, 'chat A')
+  assert.equal(read(b).data.description, 'committed')
+})

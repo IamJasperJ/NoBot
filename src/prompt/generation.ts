@@ -6,6 +6,7 @@ import type { Preferences } from '../storage/preferences.ts'
 import { limits } from './budget.ts'
 import { completionCounter } from './encoding.ts'
 import { type TokenCounter, TokenMeter } from './token-counter.ts'
+import { finish } from './work.ts'
 
 const probability = z.number().min(0).max(1)
 const penalty = z.number().min(-2).max(2)
@@ -106,7 +107,11 @@ export function generationCapabilities(model: Model<Api>) {
 }
 
 // Resolve the preset once so the preview, context budget and every tool round use the same settings.
-export function planGeneration(
+export function planGeneration(...args: Parameters<typeof generationSteps>) {
+  return finish(generationSteps(...args))
+}
+
+export function* generationSteps(
   model: Model<Api>,
   preferences: Pick<Preferences, 'temperature' | 'maxTokens' | 'thinking'>,
   settings: GenerationSettings = {},
@@ -144,7 +149,8 @@ export function planGeneration(
     const encoder = completionCounter(model.id)
     const bias: Record<string, number> = {}
     for (const term of completion.biasTerms) {
-      for (const id of encoder.ids(term.text)) bias[String(id)] = term.value
+      const ids = yield* encoder.ids(term.text)
+      for (const id of ids) bias[String(id)] = term.value
     }
     completion = { ...completion, logitBias: { ...bias, ...completion.logitBias } }
   }

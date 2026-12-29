@@ -404,3 +404,34 @@ test('V3 lorebooks respect explicit literal keys and reject mixed invalid regex 
   assert.deepEqual(ids(scan([regex])), ['1'])
   assert.deepEqual(ids(scan([{ ...regex, keys: ['rain', '['] }])), [])
 })
+
+test('Long scan buffers preserve exact matches, even across trigram collisions, casing and recursion', () => {
+  const misses = Array.from({ length: 70 }, (_, i) => ({
+    key: [`miss-${i}`],
+    content: 'ignored',
+    caseSensitive: i % 2 === 0,
+  }))
+  const hit = (key: string, fields: object = {}) => ({ key: [key], content: 'hit', ...fields })
+  const result = scan(
+    [
+      ...misses,
+      hit('RIVER'),
+      hit('RIVER', { caseSensitive: true }),
+      hit('abc', { caseSensitive: true }),
+      hit('acD', { caseSensitive: true }),
+      hit('😀雪'),
+      hit('叶'),
+      hit('north wind'),
+      hit('river', { keysecondary: ['rain'] }),
+      hit('/RiVer/i'),
+      hit('rain', { content: 'second-pass' }),
+      hit('second-pass'),
+      hit('mountain', { scanDepth: 1 }),
+      hit('fille', { matchWholeWords: true }),
+      hit('fille', { matchWholeWords: false }),
+      hit('fille', { matchWholeWords: true }),
+    ],
+    ['mountain', `${'filler '.repeat(420)}River riverbed abc 😀雪 叶 north wind rain`],
+  )
+  assert.deepEqual(ids(result), ['71', '73', '75', '76', '77', '78', '79', '80', '84', '81'])
+})

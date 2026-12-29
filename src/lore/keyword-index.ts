@@ -56,3 +56,59 @@ export class LoreIndex {
     return [...found].sort((a, b) => a - b).map((i) => this.candidates[i]!)
   }
 }
+
+// A missing trigram rules out a literal. Collisions only cost an extra exact match.
+// Use the same UTF-16 units as String.indexOf, after the caller's case conversion.
+function trigram(text: string, at: number) {
+  return ((text.charCodeAt(at) * 31 + text.charCodeAt(at + 1)) * 31 + text.charCodeAt(at + 2)) & 0xffff
+}
+
+export class LiteralIndex {
+  private readonly text: string
+  private lookups = 0
+  private bits?: Uint32Array
+  private readonly words = new Map<string, boolean>()
+  private readonly substrings = new Map<string, boolean>()
+
+  constructor(text: string) {
+    this.text = text
+  }
+
+  private possible(term: string) {
+    // Amortize the 8 KiB filter only when many keys share a long scan buffer.
+    if (term.length < 3 || this.text.length < 1024 || ++this.lookups < 32) return true
+    if (!this.bits) {
+      const bits = new Uint32Array(2048)
+      for (let i = 0; i < this.text.length - 2; i++) {
+        const hash = trigram(this.text, i)
+        bits[hash >>> 5]! |= 1 << (hash & 31)
+      }
+      this.bits = bits
+    }
+    for (let i = 0; i < term.length - 2; i++) {
+      const hash = trigram(term, i)
+      if (!(this.bits[hash >>> 5]! & (1 << (hash & 31)))) return false
+    }
+    return true
+  }
+
+  matches(term: string, whole: boolean) {
+    if (!this.possible(term)) return false
+    const word = whole && !/\s/.test(term)
+    const results = word ? this.words : this.substrings
+    const cached = results.get(term)
+    if (cached !== undefined) return cached
+    const hit = word ? this.hasWord(term) : this.text.includes(term)
+    if (this.text.length >= 1024 && results.size < 1024 && term.length <= 128) results.set(term, hit)
+    return hit
+  }
+
+  private hasWord(term: string) {
+    let at = this.text.indexOf(term)
+    while (at !== -1) {
+      if (!/\w/.test(this.text[at - 1] ?? '') && !/\w/.test(this.text[at + term.length] ?? '')) return true
+      at = this.text.indexOf(term, at + 1)
+    }
+    return false
+  }
+}

@@ -1,5 +1,6 @@
-import { estimateBytes, textCost } from '../prompt/budget.ts'
+import { countText, estimateBytes } from '../prompt/budget.ts'
 import type { TokenMeter } from '../prompt/token-counter.ts'
+import { finish } from '../prompt/work.ts'
 import { chooseGroups, groupNames } from './groups.ts'
 import { LoreIndex } from './keyword-index.ts'
 import { LoreMatcher, type ScanFields } from './match.ts'
@@ -76,6 +77,10 @@ type Pass = 'initial' | 'recursive' | 'minimum'
 // Only scan entries visible to the current speaker.
 // Track activation, probability, and budget by entry so identical text can trigger independently.
 export function activateLore(input: Candidate[], scan: Scan) {
+  return finish(activationSteps(input, scan))
+}
+
+export function* activationSteps(input: Candidate[], scan: Scan) {
   const settings = scan.settings
   const random = scan.random ?? Math.random
   const budget = loreBudget(settings, scan.maxContext)
@@ -139,6 +144,7 @@ export function activateLore(input: Candidate[], scan: Scan) {
     settings.minActivationDepth ? settings.minActivationDepth + 1 : Infinity,
   )
   for (let pass = 0; !settings.recursion || pass < settings.recursion; pass++) {
+    yield
     const matches: Candidate[] = []
     matcher.begin(depth, state === 'minimum' ? '' : additions)
     let pool = candidates
@@ -146,7 +152,9 @@ export function activateLore(input: Candidate[], scan: Scan) {
       index ??= new LoreIndex(candidates, done)
       pool = index.affected(delta)
     }
+    let checked = 0
     for (const candidate of pool) {
+      if (++checked % 32 === 0) yield
       if (done.has(candidate)) continue
       const { entry, key } = candidate
       if (!sticky.has(candidate)) {
@@ -196,7 +204,7 @@ export function activateLore(input: Candidate[], scan: Scan) {
       const limit = candidate.bookBudget
       if (limit && !entry.ignoreBudget) {
         const left = remaining.get(limit.id) ?? limit.tokens
-        const size = textCost(text, scan.meter)
+        const size = yield* countText(text, scan.meter)
         if (size > left) {
           excluded.push({ key, reason: 'cardBudget' })
           continue
@@ -204,7 +212,7 @@ export function activateLore(input: Candidate[], scan: Scan) {
         remaining.set(limit.id, left - size)
       }
       // Count each line once. Round only the unmeasured bytes at the batch boundary.
-      const measured = text ? scan.meter?.measure(`${text}\n`) : 0
+      const measured = !text ? 0 : scan.meter ? yield* scan.meter.count(`${text}\n`) : undefined
       const bytes = measured === undefined ? Buffer.byteLength(text) + 1 : 0
       currentBytes += bytes
       currentTokens += measured ?? 0

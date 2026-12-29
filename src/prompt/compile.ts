@@ -12,11 +12,12 @@ import { type Customization, customize, requirePrepared } from './customize.ts'
 import { draftPrompt } from './drafts.ts'
 import type { GenerationPlan } from './generation.ts'
 import { contextMessages, playerMessage, replaceLastReply, visibleHistory } from './history.ts'
-import { prepareLayout } from './layout.ts'
+import { layoutSteps } from './layout.ts'
 import { generationType, type Trigger } from './preset.ts'
 import type { LoreEffects } from './store.ts'
 import { budgetFields } from './templates.ts'
 import type { TokenMeter } from './token-counter.ts'
+import type { Result } from './work.ts'
 import { prepareWorldInfo } from './world-info.ts'
 
 export interface PromptInput {
@@ -45,7 +46,7 @@ export interface PromptInput {
   unresolved?: Set<string>
 }
 
-export function compilePrompt(round: Round, index: number, input: PromptInput) {
+export function* compilePrompt(round: Round, index: number, input: PromptInput) {
   const { system, operation, model, hooks } = input
   const { speakers, cooling } = round.participants[index]!
   const rules = round.regex.filter((rule) => !('speakerId' in rule) || rule.speakerId === speakers.assistant?.id)
@@ -98,7 +99,7 @@ export function compilePrompt(round: Round, index: number, input: PromptInput) {
   const { budget, unsupported } = generation
   const trigger = generationType(operation, input.retryMode)
   const plan = planPrompts(preset, operation, input.retryMode)
-  const info = prepareWorldInfo(round, index, {
+  const info = yield* prepareWorldInfo(round, index, {
     variables: input.variables,
     state: input.state,
     now: input.now ?? Date.now(),
@@ -156,11 +157,11 @@ export function compilePrompt(round: Round, index: number, input: PromptInput) {
     hooks && !draft && (hooks.flow.has('prompt') || hooks.flow.has('asyncPrompt') || hooks.flow.has('blocks'))
       ? customize(hooks, history, result)
       : undefined
-  let pack: ReturnType<typeof prepareLayout> | undefined
-  function render(pending: Message[]) {
+  let pack: Result<ReturnType<typeof layoutSteps>> | undefined
+  function* render(pending: Message[]) {
     requirePrepared(pendingHooks)
-    pack ??= prepareLayout(draft?.system ?? system, history, result.blocks, budget, meter, policy)
-    const packed = pack(pending)
+    pack ??= yield* layoutSteps(draft?.system ?? system, history, result.blocks, budget, meter, policy)
+    const packed = yield* pack(pending)
     if (!model.input.includes('image') && packed.messages.some((m) => imageRefs(m)?.length))
       throw new DomainError('VISION_UNSUPPORTED')
     input.variables?.accept(packed.placements, [...result.excluded, ...packed.excluded], info.silent)
@@ -228,8 +229,8 @@ export function compilePrompt(round: Round, index: number, input: PromptInput) {
           pendingHooks = undefined
         }
       : undefined,
-    preview() {
-      const { messages, report } = render([])
+    *preview() {
+      const { messages, report } = yield* render([])
       return {
         ...report,
         requestParams: requestParams(model, generation, draft?.system ?? system),
@@ -248,7 +249,8 @@ export function compilePrompt(round: Round, index: number, input: PromptInput) {
   }
 }
 
-export type PromptReport = ReturnType<ReturnType<typeof compilePrompt>['render']>['report'] & {
+type CompiledPrompt = Result<ReturnType<typeof compilePrompt>>
+export type PromptReport = Result<ReturnType<CompiledPrompt['render']>>['report'] & {
   speakerId?: string
   usage?: { inputTokens: number; outputTokens: number; cacheRead: number; cacheWrite: number }
 }

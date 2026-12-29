@@ -1,6 +1,6 @@
 import { contentText, type Message } from '@earendil-works/pi-ai'
 import { z } from 'zod'
-import { type Activated, activateLore, insertionOrder } from '../lore/activation.ts'
+import { type Activated, activationSteps, insertionOrder } from '../lore/activation.ts'
 import type { LoreEntry } from '../lore/store.ts'
 import type { MacroState } from '../macros/engine.ts'
 import type { SpeakerVariables } from '../variables/runtime.ts'
@@ -13,6 +13,7 @@ import type { Definition } from './preset.ts'
 import { promptRole } from './preset.ts'
 import { macros } from './templates.ts'
 import type { TokenMeter } from './token-counter.ts'
+import type { Result } from './work.ts'
 
 const depthPrompt = z.object({
   prompt: z.string().max(12000),
@@ -56,7 +57,7 @@ interface Context {
 }
 
 // Resolve outlets separately for each speaker. Their contents belong only in the current prompt.
-export function prepareWorldInfo(
+export function* prepareWorldInfo(
   round: Round,
   index: number,
   {
@@ -119,7 +120,7 @@ export function prepareWorldInfo(
   const activated: { key: string; title: string; reason: Activated['reason']; position: LoreEntry['position'] }[] = []
   const books = hooks?.flow.has('lore') ? selectLore(hooks, person.books) : person.books
   if (books.length) {
-    const { accepted, excluded: unused } = activateLore(books, {
+    const { accepted, excluded: unused } = yield* activationSteps(books, {
       meter,
       recent: scanHistory(scanMessages ?? previous, text, speakers, preset.includeNames),
       trigger,
@@ -230,4 +231,4 @@ export function prepareWorldInfo(
   }
 }
 
-export type WorldInfo = ReturnType<typeof prepareWorldInfo>
+export type WorldInfo = Result<ReturnType<typeof prepareWorldInfo>>

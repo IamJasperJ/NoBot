@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { setImmediate as yieldToServer } from 'node:timers/promises'
 import type { AgentEvent } from '@earendil-works/pi-agent-core'
 import { type AssistantMessage, contentText, type Message, type UserMessage } from '@earendil-works/pi-ai'
 import type { GenerationContext, Operation } from '../../shared/generation.ts'
@@ -7,7 +6,7 @@ import type { PlayerMessage } from '../chats/images.ts'
 import { localReply, type Reply } from '../chats/message.ts'
 import { type ParticipantChange, withSpeaker } from '../chats/participant.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
-import { finish, historyPageSize, type Transcript } from '../chats/transcript.ts'
+import { historyPageSize, type Transcript } from '../chats/transcript.ts'
 import type { GenerationOutcome, SpeakerContext } from '../hooks/bus.ts'
 import type { HookFlow } from '../hooks/flow.ts'
 import { speakerTools } from '../hooks/tools.ts'
@@ -16,11 +15,11 @@ import { isDraft, planTurn } from '../play/plan.ts'
 import { compilePrompt, type PromptReport } from '../prompt/compile.ts'
 import { prepareRound } from '../prompt/context.ts'
 import { selectHistory } from '../prompt/customize.ts'
-import { planGeneration } from '../prompt/generation.ts'
+import { generationSteps } from '../prompt/generation.ts'
 import { isDialogue, retainHistory } from '../prompt/history.ts'
 import { generationType, type Preset } from '../prompt/preset.ts'
+import { finish, type Result, runSteps } from '../prompt/work.ts'
 import { macroHistory } from '../prompt/world-info.ts'
-import { promptPolicy } from '../providers/prompt.ts'
 import { worldRules } from '../worlds/world.ts'
 import { configureAgent, configureGeneration, createChatAgent, readReply } from './agent.ts'
 
@@ -41,23 +40,6 @@ function advancesGeneration(event: AgentEvent) {
   if ('delta' in part) return part.delta.length > 0
   if ('content' in part) return part.content.length > 0
   return part.type === 'toolcall_end'
-}
-
-// Release the event loop only between complete SQLite pages, never while an iterator holds a read lock.
-async function loadPages<T>(pages: Generator<void, T>, signal: AbortSignal, check: () => void) {
-  signal.throwIfAborted()
-  check()
-  let start = performance.now()
-  let page = pages.next()
-  while (!page.done) {
-    if (performance.now() - start >= 4) {
-      await yieldToServer(undefined, { signal })
-      check()
-      start = performance.now()
-    }
-    page = pages.next()
-  }
-  return page.value
 }
 
 interface Generation {
@@ -364,7 +346,7 @@ export class ChatSession {
     return this.generate(model, { type: 'auto', count: 1 })
   }
 
-  private prepare(
+  private *prepare(
     request: Operation,
     model: string,
     preview = false,
@@ -395,18 +377,18 @@ export class ChatSession {
     const selected = this.store.catalog.resolveModel(model)
     const system = this.agent.state.messages[0]
     if (system?.role !== 'system') throw new DomainError('SYSTEM_PROMPT_MISSING')
-    const { round, check } = prepareRound(
+    const { round, check } = yield* prepareRound(
       this.store,
       this.worldId,
       chat,
+      selected,
       plan.speakers,
       input.type === 'ask',
       members,
       draftPreset,
     )
     const variableTurn = chat && !isDraft(input) ? this.store.variables.begin(chat) : undefined
-    const counter = this.store.hooks.counters.resolve(selected)
-    const policy = promptPolicy(selected, round.shared, round.selected.preset)
+    const { counter, policy } = round
     const { store, historyLimit, historyMode, browser } = this
     const initial = [system]
     let loaded: Transcript | undefined
@@ -424,7 +406,7 @@ export class ChatSession {
     }
     const compile = function* (index: number, previous: Message[], context = speakerContext(index)) {
       const settings = flow.settings(context, preview, model, round.selected.preset.generation)
-      const generation = planGeneration(
+      const generation = yield* generationSteps(
         selected,
         preferences,
         settings,
@@ -494,7 +476,7 @@ export class ChatSession {
       }
       if (index === 0 && browser?.dialogue?.previous && visible.at(-1) !== previous.at(-1))
         throw new DomainError('PLUGIN_DATA_INVALID')
-      const prompt = compilePrompt(round, index, {
+      const prompt = yield* compilePrompt(round, index, {
         state: renderer.state,
         dialogue: index === 0 && input.type === 'ask' ? browser?.dialogue : undefined,
         policy,
@@ -537,36 +519,32 @@ export class ChatSession {
 
   // Preview only the next request because later speakers depend on replies that do not exist yet.
   // This path neither reads credentials nor calls the model.
-  private previewPlan(model: string, op: Operation, draftPreset?: Preset) {
+  private *previewPlan(model: string, op: Operation, draftPreset?: Preset) {
     if (this.busy) throw new DomainError('SESSION_BUSY')
-    const { plan, initial, compile, check, modelLabel } = this.prepare(op, model, true, undefined, draftPreset)
+    const { plan, initial, compile, check, modelLabel } = yield* this.prepare(op, model, true, undefined, draftPreset)
     return {
       pages: compile(0, initial),
       check,
-      read: (prompt: ReturnType<typeof compilePrompt>) => ({
-        model,
-        modelLabel,
-        speakers: plan.speakers.map((s) => s.assistant?.id ?? null),
-        ...prompt.preview(),
-      }),
+      metadata: { model, modelLabel, speakers: plan.speakers.map((s) => s.assistant?.id ?? null) },
     }
   }
 
   preview(model: string, op: Operation) {
-    const { pages, read } = this.previewPlan(model, op)
-    return read(finish(pages).prompt)
+    const { pages, metadata } = finish(this.previewPlan(model, op))
+    const { prompt } = finish(pages)
+    return { ...metadata, ...finish(prompt.preview()) }
   }
 
   async previewAsync(model: string, op: Operation, signal = AbortSignal.timeout(60000), draftPreset?: Preset) {
     signal.throwIfAborted()
-    const { pages, check, read } = this.previewPlan(model, op, draftPreset)
-    const { prompt } = await loadPages(pages, signal, check)
+    const { pages, check, metadata } = await runSteps(this.previewPlan(model, op, draftPreset), signal)
+    const { prompt } = await runSteps(pages, signal, check)
     if (prompt.prepare) {
       await prompt.prepare(signal)
       signal.throwIfAborted()
       check()
     }
-    return read(prompt)
+    return { ...metadata, ...(await runSteps(prompt.preview(), signal, check)) }
   }
 
   private checkOutcome(run: Generation) {
@@ -578,7 +556,7 @@ export class ChatSession {
   // Install the speaker's Pi callbacks only for this invocation, including its tool continuations.
   private async runSpeaker(
     run: Generation,
-    turn: ReturnType<ChatSession['prepare']>,
+    turn: Result<ReturnType<ChatSession['prepare']>>,
     index: number,
     auth: Awaited<ReturnType<typeof configureAgent>>,
     signal: AbortSignal,
@@ -619,7 +597,7 @@ export class ChatSession {
       const fresh = index === 0 && input.type === 'ask'
       const filter = draft ? undefined : flow.reply(run.speaker)
       const gated = !draft && flow.matching('commit', target).length > 0
-      const { prompt, generation, extensions, variables, renderer, text, originalQuestion, previous } = await loadPages(
+      const { prompt, generation, extensions, variables, renderer, text, originalQuestion, previous } = await runSteps(
         compile(index, this.agent.state.messages, run.speaker),
         signal,
         check,
@@ -676,7 +654,11 @@ export class ChatSession {
       this.agent.transformContext = async (messages) => {
         this.trace.request(run.requests + 1)
         try {
-          const { messages: wire, effects, report } = prompt.render(messages.slice(offset))
+          const {
+            messages: wire,
+            effects,
+            report,
+          } = await runSteps(prompt.render(messages.slice(offset)), signal, check)
           const request = { ...target, request: run.requests + 1, model, tokens: report.tokens }
           if (flow.has('request')) {
             await flow.allow('request', request, signal)
@@ -821,7 +803,7 @@ export class ChatSession {
     try {
       hooks.emit('generation.started', scope)
       this.checkOutcome(run)
-      const turn = this.prepare(request, model, false, flow)
+      const turn = await runSteps(this.prepare(request, model, false, flow), signal)
       const { input, plan, chat, initial, check } = turn
       const auth = await configureAgent(this.agent, model, this.store.catalog)
       if (draft) this.agent.state.tools = []

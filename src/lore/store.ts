@@ -15,6 +15,7 @@ import type { ChatCursor } from '../chats/store.ts'
 import type { HookBus } from '../hooks/bus.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { promptRole } from '../prompt/preset.ts'
+import { finish } from '../prompt/work.ts'
 import { transaction } from '../storage/database.ts'
 import { DEFAULT_WORLD_ID } from '../worlds/world.ts'
 import { promptEntries } from './book-view.ts'
@@ -218,37 +219,54 @@ export class LoreStore {
 
   list(worldId: number, chat?: ChatCursor): StoredEntry[] {
     if (chat && chat.worldId !== worldId) throw new DomainError('CHAT_WORLD_MISMATCH')
-    return this.read(worldId, chat).sort((a, b) => b.updatedAt - a.updatedAt)
+    return finish(this.read(worldId, chat)).sort((a, b) => b.updatedAt - a.updatedAt)
   }
 
-  private read(worldId: number, chat?: ChatCursor, actors?: string): StoredEntry[] {
+  private *read(worldId: number, chat?: ChatCursor, actors?: string): Generator<undefined, StoredEntry[]> {
     const rows = this.db
       .prepare(`SELECT * FROM lore WHERE world_id=? AND (chat_id IS NULL OR chat_id=?)
       ORDER BY rowid`)
       .all(worldId, chat?.id ?? null)
     if (actors !== undefined && chat) {
       const linked = this.db.prepare(promptEntries).iterate({ world: worldId, chat: chat.id, actors })
-      for (const row of linked) rows.push(row)
+      const offset = rows.length
+      for (const row of linked) rows[offset + Number(row.ordinal) - 1] = row
     }
-    return rows.map((row) => ({
-      id: String(row.id),
-      worldId,
-      chatId: row.chat_id === null ? null : Number(row.chat_id),
-      updatedAt: Number(row.updated_at),
-      ...(typeof row.card_budget === 'number' && {
-        bookBudget: Object.freeze({ id: String(row.book_id), tokens: row.card_budget }),
-      }),
-      ...(row.actors && { bookActors: JSON.parse(String(row.actors)) as string[] }),
-      ...entrySchema.parse(JSON.parse(String(row.definition))),
-    }))
+    // Finish both queries before yielding. No cursor or transaction may span a scheduling boundary.
+    const entries: StoredEntry[] = []
+    if (rows.length) yield
+    for (const row of rows) {
+      const entry: StoredEntry = {
+        id: String(row.id),
+        worldId,
+        chatId: row.chat_id === null ? null : Number(row.chat_id),
+        updatedAt: Number(row.updated_at),
+        ...(typeof row.card_budget === 'number' && {
+          bookBudget: Object.freeze({ id: String(row.book_id), tokens: row.card_budget }),
+        }),
+        ...(row.actors && { bookActors: JSON.parse(String(row.actors)) as string[] }),
+        ...entrySchema.parse(JSON.parse(String(row.definition))),
+      }
+      if (actors !== undefined) {
+        for (const value of Object.values(entry)) if (Array.isArray(value)) Object.freeze(value)
+        Object.freeze(entry)
+      }
+      entries.push(entry)
+      if (entries.length % 16 === 0) yield
+    }
+    return entries
   }
 
   // Cache the last chat's validated entries. SQLite changes data_version when another connection commits.
   // Uncommitted rows must never enter the cache.
   forPrompt(worldId: number, chat?: ChatCursor, speakers: string[] = []) {
+    return finish(this.promptSteps(worldId, chat, speakers))
+  }
+
+  *promptSteps(worldId: number, chat?: ChatCursor, speakers: string[] = []) {
     const actors = JSON.stringify(speakers)
     if (chat && chat.worldId !== worldId) throw new DomainError('CHAT_WORLD_MISMATCH')
-    if (this.db.isTransaction) return this.read(worldId, chat, actors)
+    if (this.db.isTransaction) return finish(this.read(worldId, chat, actors))
     const version = Number(this.db.prepare('PRAGMA data_version').get()?.data_version)
     const cache = lastRead.get(this.db)
     if (
@@ -259,13 +277,12 @@ export class LoreStore {
       cache.actors === actors
     )
       return cache.entries
-    const entries = this.read(worldId, chat, actors)
-    for (const entry of entries) {
-      for (const value of Object.values(entry)) if (Array.isArray(value)) Object.freeze(value)
-      Object.freeze(entry)
-    }
+    const changes = this.db.prepare('SELECT total_changes() AS n')
+    const start = changes.get()?.n
+    const entries = yield* this.read(worldId, chat, actors)
     Object.freeze(entries)
-    lastRead.set(this.db, { worldId, chatId: chat?.id, actors, version, entries })
+    // A local write can invalidate the cache while this snapshot is being decoded.
+    if (changes.get()?.n === start) lastRead.set(this.db, { worldId, chatId: chat?.id, actors, version, entries })
     return entries
   }
 

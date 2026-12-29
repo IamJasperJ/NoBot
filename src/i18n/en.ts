@@ -111,6 +111,8 @@ export const errors = {
     '请先提交或回滚当前事务再创建快照。',
     'Commit or roll back the current transaction before creating a snapshot.',
   ],
+  TOKENIZATION_BUSY: ['本地分词队列已满，请稍后重试。', 'The local tokenizer queue is full. Try again later.'],
+  TOKENIZATION_FAILED: ['本地分词失败，请重试。', 'Local tokenization failed. Please try again.'],
   INVALID_TOKEN_COUNTER: [
     '请输入唯一的模型名或供应商匹配式。',
     'Register a unique provider/model or provider/* token counter.',

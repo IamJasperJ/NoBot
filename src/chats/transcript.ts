@@ -1,7 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { Message } from '@earendil-works/pi-ai'
-import { messageCost } from '../prompt/budget.ts'
+import { countMessage } from '../prompt/budget.ts'
 import type { TokenMeter } from '../prompt/token-counter.ts'
+import type { Steps } from '../prompt/work.ts'
 import { ancestors } from './branch-path.ts'
 import { attachments, imageColumn } from './images.ts'
 import { localReply, readSteps } from './message.ts'
@@ -29,7 +30,7 @@ export function* transcriptPages(
   limit: number | null,
   mode: 'full' | 'visible',
   window?: HistoryWindow,
-): Generator<void, Transcript> {
+): Steps<Transcript> {
   const full = mode === 'full'
   if (chat.leaf === null || limit === 0) return { messages: [], truncated: false }
   const query = db.prepare(`${ancestors(historyPageSize)}
@@ -37,7 +38,7 @@ export function* transcriptPages(
       m.created_at,m.speaker_id,m.speaker_name,${imageColumn} ${full ? ',s.transcript' : ''}
     FROM path CROSS JOIN messages m ON m.id=path.id
     ${full ? 'LEFT JOIN reply_steps s ON s.message_id=m.id AND m.excluded=0' : ''}
-    WHERE m.chat_id=$chat`)
+    WHERE m.chat_id=$chat LIMIT $size`)
   const messages: Message[] = []
   let visibleCount = 0
   const recent: Message[] = []
@@ -47,10 +48,12 @@ export function* transcriptPages(
   const scanDepth = window?.scanDepth ?? 0
   let truncated = false
   while (cursor !== null) {
-    const deadline = window ? performance.now() + 4 : Infinity
     const leaf: number = cursor
     cursor = null
-    for (const row of query.iterate({ chat: chat.id, world: chat.worldId, leaf })) {
+    // Materialize only the unfinished part of the two windows before a counter can suspend.
+    const needed = Math.max(truncated ? 0 : count - visibleCount, scanDepth - recent.length)
+    const size = Math.min(historyPageSize, needed)
+    for (const row of query.all({ chat: chat.id, world: chat.worldId, leaf, size })) {
       cursor = row.parent_id === null ? null : Number(row.parent_id)
       if (row.excluded) continue
       const name = typeof row.speaker_name === 'string' ? row.speaker_name : undefined
@@ -73,12 +76,13 @@ export function* transcriptPages(
         } else messages.push(visible)
         visibleCount++
         // Only visible text goes to the meter, never tool arguments, reasoning or image bytes.
-        if (window && count === Infinity) remaining -= messageCost(visible, window.meter)
+        if (window && count === Infinity) remaining -= yield* countMessage(visible, window.meter)
         // Keep the final user/reply boundary for a single large answer even in a tiny window.
         if (visibleCount >= count || (remaining <= 0 && (visibleCount > 1 || visible.role === 'user')))
           truncated = cursor !== null
       }
-      if ((truncated && recent.length >= scanDepth) || (window && performance.now() >= deadline)) break
+      if (truncated && recent.length >= scanDepth) break
+      if (window) yield
     }
     if (truncated && recent.length >= scanDepth) break
     if (cursor !== null) yield
@@ -90,8 +94,4 @@ export function* transcriptPages(
   }
 }
 
-export function finish<T>(pages: Generator<void, T>): T {
-  let page = pages.next()
-  while (!page.done) page = pages.next()
-  return page.value
-}
+export { finish } from '../prompt/work.ts'

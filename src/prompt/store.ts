@@ -34,10 +34,12 @@ export class PromptStore {
   private db: DatabaseSync
   private readonly hooks?: HookBus
   private readonly binding: StatementSync
+  private readonly version: StatementSync
 
   constructor(db: DatabaseSync, hooks?: HookBus) {
     this.db = db
     this.hooks = hooks
+    this.version = db.prepare('SELECT total_changes() AS local, data_version AS remote FROM pragma_data_version')
     this.binding = db.prepare(`SELECT p.id,p.revision,${scriptCount}
       FROM chats c JOIN worlds w ON w.id=c.world_id JOIN prompt_presets p ON p.id=coalesce(c.prompt_preset,w.prompt_preset)
       WHERE c.id=? AND c.world_id=?`)
@@ -46,8 +48,7 @@ export class PromptStore {
   // SQLite data_version tracks other connections and total_changes tracks this one.
   // Reuse character and scene data while both counters remain unchanged.
   changeStamp() {
-    const local = this.db.prepare('SELECT total_changes() AS n').get()?.n
-    const remote = this.db.prepare('PRAGMA data_version').get()?.data_version
+    const { local, remote } = this.version.get()!
     return `${String(local)}/${String(remote)}`
   }
 

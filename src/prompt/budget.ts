@@ -2,6 +2,7 @@ import type { Api, Message, Model } from '@earendil-works/pi-ai'
 import { imageRefs } from '../chats/images.ts'
 import { isDialogue } from './history.ts'
 import type { TokenMeter } from './token-counter.ts'
+import { finish, type Steps } from './work.ts'
 
 // Estimate tokens from UTF-8 bytes to account for multilingual text, JSON, and tool arguments.
 export function estimateBytes(bytes: number) {
@@ -13,20 +14,28 @@ export function estimate(text: string) {
 }
 
 export function textCost(text: string, meter?: TokenMeter) {
-  return meter?.measure(text) ?? estimate(text)
+  return finish(countText(text, meter))
+}
+
+export function* countText(text: string, meter?: TokenMeter): Steps<number> {
+  return (meter ? yield* meter.count(text) : undefined) ?? estimate(text)
 }
 
 // Keep protocol overhead, tool data and non-text blocks on the built-in estimator.
 export function messageCost(message: Message, meter?: TokenMeter) {
+  return finish(countMessage(message, meter))
+}
+
+export function* countMessage(message: Message, meter?: TokenMeter): Steps<number> {
   if (meter && message.role !== 'system' && !isDialogue(message)) meter = undefined
   const content = message.content
   let count = (meter?.chatCompletion ? 5 : 8) + 1600 * (imageRefs(message)?.length ?? 0)
-  if ('name' in message && typeof message.name === 'string') count += 1 + textCost(message.name, meter)
-  if (typeof content === 'string') count += textCost(content, meter)
+  if ('name' in message && typeof message.name === 'string') count += 1 + (yield* countText(message.name, meter))
+  if (typeof content === 'string') count += yield* countText(content, meter)
   else
     for (const block of content) {
       if (block.type === 'image') count += 1600
-      else if (block.type === 'text') count += textCost(block.text, meter) + 2
+      else if (block.type === 'text') count += (yield* countText(block.text, meter)) + 2
       else count += estimate(JSON.stringify(block))
     }
   if (message.role === 'system' && message.toolsAdded) count += estimate(JSON.stringify(message.toolsAdded))

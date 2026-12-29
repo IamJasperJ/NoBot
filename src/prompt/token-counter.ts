@@ -1,6 +1,7 @@
 import type { Api, Model } from '@earendil-works/pi-ai'
 import { DomainError } from '../i18n/index.ts'
 import type { CompletionCounter } from './encoding.ts'
+import { finish, type Steps } from './work.ts'
 
 /** Count one plain-text fragment locally. Registration never passes a model object or credentials. */
 export type TokenCounter = (text: string) => number
@@ -40,7 +41,7 @@ export class TokenCounters {
 // A meter lives for one speaker only. Reuse text counts during trimming, placement and tool rounds.
 // Avoid retaining an entire large prompt just to save a small number of repeated calls.
 export class TokenMeter {
-  readonly #count: TokenCounter
+  readonly #count: TokenCounter | CompletionCounter
   readonly #cache = new Map<string, number>()
   #characters = 0
   #failed = false
@@ -51,14 +52,8 @@ export class TokenMeter {
   readonly encoding?: string
   constructor(counter: TokenCounter | CompletionCounter, chatCompletion = false) {
     this.chatCompletion = chatCompletion
-    if (typeof counter === 'function') this.#count = counter
-    else {
-      this.encoding = counter.encoding
-      this.#count = (text) =>
-        counter.measure(text, () => {
-          this.#segmented = true
-        })
-    }
+    this.#count = counter
+    if (typeof counter !== 'function') this.encoding = counter.encoding
   }
 
   get source(): 'local' | 'mixed' | 'estimate' {
@@ -67,21 +62,25 @@ export class TokenMeter {
   }
 
   // Undefined tells the caller to use the UTF-8 estimator. Stop calling a failing counter for this speaker.
-  measure(text: string): number | undefined {
+  measure(text: string) {
+    return finish(this.count(text))
+  }
+
+  *count(text: string): Steps<number | undefined> {
     if (!text) return 0
     const cached = this.#cache.get(text)
     if (cached !== undefined) return cached
     if (this.#failed) return
+    if (typeof this.#count !== 'function') {
+      const result = yield* this.#count.measure(text)
+      this.#segmented ||= result.segmented
+      return this.remember(text, result.tokens)
+    }
     try {
       const count = this.#count
       const value: unknown = count(text)
       if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) {
-        this.#measured = true
-        if (this.#cache.size < 2048 && this.#characters + text.length <= 262144) {
-          this.#cache.set(text, value)
-          this.#characters += text.length
-        }
-        return value
+        return this.remember(text, value)
       }
       if (value && typeof value === 'object' && 'then' in value) void Promise.resolve(value).catch(() => {})
     } catch {
@@ -89,5 +88,14 @@ export class TokenMeter {
     }
     this.#failed = true
     return undefined
+  }
+
+  private remember(text: string, value: number) {
+    this.#measured = true
+    if (this.#cache.size < 2048 && this.#characters + text.length <= 262144) {
+      this.#cache.set(text, value)
+      this.#characters += text.length
+    }
+    return value
   }
 }

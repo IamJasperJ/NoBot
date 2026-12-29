@@ -1,4 +1,5 @@
 import { type Context, createContext, Script } from 'node:vm'
+import { LiteralIndex } from './keyword-index.ts'
 import type { LoreSettings } from './settings.ts'
 import type { LoreEntry } from './store.ts'
 
@@ -12,7 +13,7 @@ export interface ScanFields {
   injected?: string
 }
 
-type BufferText = { raw: string; lower?: string }
+type BufferText = { raw: string; exact?: LiteralIndex; lower?: LiteralIndex }
 
 // Pass patterns as data to a fixed script. Bound complex regexes per match and per scan.
 const testPattern = new Script('pattern.lastIndex = 0; pattern.test(input)')
@@ -155,16 +156,12 @@ export class LoreMatcher {
         if (result === null) timedOut = true
         if (result !== undefined) return !!result
       }
-      if (!sensitive) buffer.lower ??= buffer.raw.toLowerCase()
-      const text = sensitive ? buffer.raw : buffer.lower!
-      const term = sensitive ? raw : raw.toLowerCase()
-      if (!whole || /\s/.test(term)) return text.includes(term)
-      let at = text.indexOf(term)
-      while (at !== -1) {
-        if (!/\w/.test(text[at - 1] ?? '') && !/\w/.test(text[at + term.length] ?? '')) return true
-        at = text.indexOf(term, at + 1)
+      if (sensitive) {
+        buffer.exact ??= new LiteralIndex(buffer.raw)
+        return buffer.exact.matches(raw, whole)
       }
-      return false
+      buffer.lower ??= new LiteralIndex(buffer.raw.toLowerCase())
+      return buffer.lower.matches(raw.toLowerCase(), whole)
     }
     let primary = 0
     for (const key of entry.keys)

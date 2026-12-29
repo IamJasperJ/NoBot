@@ -10,9 +10,10 @@ import {
   toolHeader,
 } from '../providers/prompt.ts'
 import type { Block } from './blocks.ts'
-import { type Limits, messageCost, textCost } from './budget.ts'
+import { countMessage, countText, type Limits, messageCost } from './budget.ts'
 import type { PromptRole } from './preset.ts'
 import type { TokenMeter } from './token-counter.ts'
+import { finish } from './work.ts'
 
 interface Placement {
   id: string
@@ -27,7 +28,7 @@ interface Placement {
 type PreparedBlock = Block & { lines: OutgoingMessage[]; cost: number }
 
 // Always reserve pending tool exchanges as a unit; only visible dialogue can be trimmed.
-function allocate(
+function* allocate(
   system: SystemMessage,
   history: Message[],
   pendingCost: number,
@@ -53,7 +54,7 @@ function allocate(
     system.toolsRemoved?.length ||
     system.sections
   )
-    reserve('system', messageCost(system, meter))
+    reserve('system', yield* countMessage(system, meter))
   reserve('tools', pendingCost)
   for (const b of blocks)
     if (b.required) {
@@ -81,7 +82,7 @@ function allocate(
     let images = 0
     do {
       const m = history[--from]!
-      amount += messageCost(m, meter)
+      amount += yield* countMessage(m, meter)
       images += imageRefs(m)?.length ?? 0
       if (structured || m.role === 'user') break
     } while (from > 0)
@@ -153,7 +154,12 @@ function emitDepth(group: PreparedBlock[], policy: PromptPolicy, emit: (b: Prepa
 }
 
 // Parse examples and measure static blocks once. Only the available history budget changes on tool rounds.
-export function prepareLayout(
+export function prepareLayout(...args: Parameters<typeof layoutSteps>) {
+  const pack = finish(layoutSteps(...args))
+  return (pending: Message[]) => finish(pack(pending))
+}
+
+export function* layoutSteps(
   system: SystemMessage,
   history: Message[],
   blocks: Block[],
@@ -161,16 +167,18 @@ export function prepareLayout(
   meter?: TokenMeter,
   policy: PromptPolicy = { structured: false, midSystem: budget.midSystem, squash: false },
 ) {
-  const prepared = blocks.map((block) => {
+  const prepared: PreparedBlock[] = []
+  for (const block of blocks) {
     const lines = blockMessages(block, policy)
-    const cost = policy.structured
-      ? lines.reduce((n, m) => n + messageCost(m, meter), 0)
-      : textCost(block.text, meter) + 24
-    return { ...block, lines, cost }
-  })
-  return (pending: Message[]) => {
+    let cost = 0
+    if (policy.structured) {
+      for (const line of lines) cost += yield* countMessage(line, meter)
+    } else cost = (yield* countText(block.text, meter)) + 24
+    prepared.push({ ...block, lines, cost })
+  }
+  return function* pack(pending: Message[]) {
     const pendingCost = pending.reduce((n, m) => n + messageCost(m), 0)
-    const { chosen, start, historyCost } = allocate(
+    const { chosen, start, historyCost } = yield* allocate(
       system,
       history,
       pendingCost,
@@ -210,11 +218,24 @@ export function prepareLayout(
         message,
       }
       if (!b.lore)
-        placements.push({ ...placed, id: b.id, source: b.source, reason: b.reason, tokens: textCost(b.text, meter) })
+        placements.push({
+          ...placed,
+          id: b.id,
+          source: b.source,
+          reason: b.reason,
+          tokens: yield* countText(b.text, meter),
+        })
       for (const a of [...(b.lore ?? []), ...(b.outlets ?? [])])
-        placements.push({ ...placed, id: 'lore', source: a.key, reason: a.reason, tokens: textCost(a.text, meter) })
+        placements.push({
+          ...placed,
+          id: 'lore',
+          source: a.key,
+          reason: a.reason,
+          tokens: yield* countText(a.text, meter),
+        })
     }
-    const tokens = messages.reduce((sum, m) => sum + messageCost(m, meter), pendingCost)
+    let tokens = pendingCost
+    for (const m of messages) tokens += yield* countMessage(m, meter)
     messages.push(...pending)
     if (tokens > budget.available)
       throw new DomainError('CONTEXT_BUDGET_EXCEEDED', {

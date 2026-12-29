@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
-import { ChatStore } from '../src/chats/store.ts'
+import { contentText } from '@earendil-works/pi-ai'
+import { type ChatCursor, ChatStore } from '../src/chats/store.ts'
 import { createWorkspace } from '../src/server/workspace.ts'
 
 test('New chat previews resolve bindings, preserve macro indices and use the player chosen before creation', async (t) => {
@@ -132,4 +133,164 @@ test('Opening and switching expand only the required templates in a large card',
   assert.equal(store.history(last)[0]?.content, '99')
   store.start(1, roster, {}, 81)
   assert.deepEqual(calls, ['first', '99', '81'])
+})
+
+function selectOpening(store: ChatStore, chat: ChatCursor, anchor: number, index: number) {
+  const item = store.greetingOptions(chat, anchor)?.items.find((choice) => choice.index === index)
+  assert.ok(item)
+  return store.chooseGreeting(chat, index, undefined, { anchor, source: item.source })
+}
+
+test('Greeting navigation keeps sparse template indices and reuses each saved story by source', async (t) => {
+  const store = new ChatStore(new DatabaseSync(':memory:'))
+  t.after(() => store.close())
+  let current = 'Original'
+  store.hooks.api.registerMacro('demo.opening', () => current)
+  const actor = store.characters.create({
+    name: 'Guide',
+    greeting: '{{noop}}',
+    alternateGreetings: ['{{demo.opening}}', '{{noop}}', 'Same', 'Same'],
+  })
+  const first = store.start(1, { actors: [actor.id], muted: [] })
+  const anchor = first.leaf!
+  const options = store.greetingOptions(first, anchor)!
+  assert.equal(options.current, 1)
+  assert.deepEqual(
+    options.items.map((row) => row.index),
+    [1, 3, 4],
+  )
+  assert.notEqual(options.items[1]!.source, options.items[2]!.source)
+  assert.equal(store.alternatives(first, anchor).length, 1)
+
+  const story = store.play.append(first, { kind: 'player', text: 'Previous story' }).cursor
+  current = 'Changed'
+  const next = selectOpening(store, story, anchor, 3)
+  assert.equal(store.greetingOptions(next, anchor), null)
+  const last = selectOpening(store, next, next.leaf!, 4)
+  assert.notEqual(last.leaf, next.leaf)
+  assert.equal(store.history(last)[0]!.content, 'Same')
+  assert.equal(store.greetingOptions(last, last.leaf!)!.current, 4)
+  const newer = store.play.append(last, { kind: 'player', text: 'New story' }).cursor
+  current = ''
+  const original = selectOpening(store, newer, last.leaf!, 1)
+  current = 'Changed'
+  assert.equal(original.leaf, anchor)
+  assert.equal(store.history(original)[0]!.content, 'Original')
+  assert.equal(store.alternatives(original, anchor).length, 3)
+  const old = store.switchTo(original, story.leaf!, false).cursor
+  assert.deepEqual(
+    store.history(old).map((row) => row.content),
+    ['Original', 'Previous story'],
+  )
+  const restored = store.switchTo(old, newer.leaf!, false).cursor
+  assert.deepEqual(
+    store.history(restored).map((row) => row.content),
+    ['Same', 'New story'],
+  )
+
+  const copy = await store.files.fork(restored)
+  const copiedAnchor = store.timeline.page(copy)[0]!.id
+  assert.notEqual(copiedAnchor, last.leaf)
+  assert.equal(store.greetingOptions(copy, copiedAnchor)!.current, 4)
+  const copiedFirst = selectOpening(store, copy, copiedAnchor, 1)
+  assert.notEqual(copiedFirst.leaf, anchor)
+  assert.equal(store.history(copiedFirst)[0]!.content, 'Changed')
+  assert.equal(store.cursor(restored.id, 1).leaf, newer.leaf)
+})
+
+test('Card reordering preserves identity, rejects stale choices and does not infer origins from imported text', (t) => {
+  const store = new ChatStore(new DatabaseSync(':memory:'))
+  t.after(() => store.close())
+  const actor = store.characters.create({ name: 'Guide', greeting: 'First', alternateGreetings: ['Second'] })
+  const roster = { actors: [actor.id], muted: [] }
+  const chat = store.start(1, roster)
+  const anchor = chat.leaf!
+  const source = store.greetingOptions(chat, anchor)!.items[1]!.source
+  store.characters.update(actor.id, { greeting: 'Second', alternateGreetings: ['First'] })
+  assert.equal(store.greetingOptions(chat, anchor)!.current, 1)
+  assert.throws(() => store.chooseGreeting(chat, 1, undefined, { anchor, source }), { code: 'INVALID_GREETING' })
+  assert.deepEqual(store.cursor(chat.id, 1), chat)
+  const oldSelection = store.greetingOptions(chat, anchor)!.items[1]!
+  const second = selectOpening(store, chat, anchor, 0)
+  assert.equal(store.history(second)[0]!.content, 'Second')
+  store.characters.update(actor.id, { greeting: 'Replacement', alternateGreetings: ['First'] })
+  assert.equal(store.greetingOptions(second, second.leaf!), null)
+  assert.throws(
+    () => store.chooseGreeting(second, 1, undefined, { anchor: second.leaf!, source: oldSelection.source }),
+    { code: 'INVALID_GREETING' },
+  )
+  assert.equal(store.history(second)[0]!.content, 'Second')
+
+  const imported = store.start(1, roster, {}, undefined, [
+    { name: 'Guide', role: 'assistant', text: 'Replacement', timestamp: 1 },
+  ])
+  assert.equal(store.greetingOptions(imported, imported.leaf!), null)
+  const fresh = store.chooseGreeting(imported, 0)
+  assert.notEqual(fresh.leaf, imported.leaf)
+  assert.equal(store.history(imported)[0]!.content, 'Replacement')
+})
+
+test('An ensemble changes one speaker in place and freezes the whole opening after a player turn', (t) => {
+  const store = new ChatStore(new DatabaseSync(':memory:'))
+  t.after(() => store.close())
+  const a = store.characters.create({ name: 'A', greeting: 'Welcome' })
+  const b = store.characters.create({ name: 'B', greeting: 'Solo', v3: { group_only_greetings: ['Team'] } })
+  const chat = store.start(1, { actors: [a.id, b.id], muted: [] })
+  const before = store.timeline.page(chat)
+  const anchor = before[1]!.id
+  const options = store.greetingOptions(chat, anchor)!
+  assert.deepEqual(
+    options.items.map((row) => row.index),
+    [0, 1],
+  )
+  const other = options.items.find((row) => row.index !== options.current)!
+  const next = selectOpening(store, chat, anchor, other.index)
+  const expected = other.index === 1 ? 'Team' : 'Solo'
+  assert.equal(next.leaf, chat.leaf)
+  assert.equal(next.revision, chat.revision + 1)
+  const after = store.timeline.page(next)
+  assert.deepEqual(after[0], before[0])
+  assert.deepEqual(after[1], { ...before[1], content: expected })
+  assert.deepEqual(
+    store.transcript(next).map((m) => contentText(m.content)),
+    ['Welcome', expected],
+  )
+  assert.equal(store.greetingOptions(next, anchor)!.current, other.index)
+  const story = store.play.append(next, { kind: 'player', text: 'Begin' }).cursor
+  assert.equal(store.greetingOptions(story, anchor), null)
+  assert.throws(() => store.chooseGreeting(story, other.index, undefined, { anchor, source: other.source }), {
+    code: 'INVALID_GREETING',
+  })
+  assert.deepEqual(
+    store.history(story).map((m) => m.content),
+    ['Welcome', expected, 'Begin'],
+  )
+})
+
+test('Linear worlds allow an initial choice without creating a branch and protect edits and later dialogue', (t) => {
+  const store = new ChatStore(new DatabaseSync(':memory:'))
+  t.after(() => store.close())
+  const world = store.worlds.create('Story')
+  const actor = store.characters.create({ name: 'Guide', greeting: 'First', alternateGreetings: ['Second'] })
+  store.cast.add(world.id, actor.id)
+  const roster = { actors: [actor.id], muted: [] }
+  for (const edited of [false, true]) {
+    const first = store.start(world.id, roster)
+    const anchor = first.leaf!
+    const source = store.greetingOptions(first, anchor)!.items[0]!.source
+    const next = selectOpening(store, first, anchor, 1)
+    assert.equal(next.leaf, anchor)
+    assert.deepEqual(
+      store.transcript(next).map((m) => contentText(m.content)),
+      ['Second'],
+    )
+    assert.throws(() => store.chooseGreeting(next, 0), { code: 'BRANCHING_DISABLED' })
+    assert.throws(() => store.switchTo(next, anchor), { code: 'BRANCHING_DISABLED' })
+    const locked = edited
+      ? store.edit(next, anchor, 'Manual', false).cursor
+      : store.play.append(next, { kind: 'player', text: 'Start' }).cursor
+    assert.equal(store.greetingOptions(locked, anchor), null)
+    assert.throws(() => store.chooseGreeting(locked, 0, undefined, { anchor, source }), { code: 'INVALID_GREETING' })
+    assert.equal(store.history(locked)[0]!.content, edited ? 'Manual' : 'Second')
+  }
 })

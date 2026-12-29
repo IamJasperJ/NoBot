@@ -9,6 +9,23 @@ export function playRoutes(app: Hono, services: Services) {
   const { store } = services
   const { play } = store
   const root = '/api/worlds/:world/chats/:chat'
+  const opening = `${root}/messages/:id/opening`
+  app.get(opening, (c) => {
+    c.header('Cache-Control', 'no-store')
+    return c.json(store.greetingOptions(cursor(c, services), id.parse(Number(c.req.param('id')))))
+  })
+  app.post(opening, async (c) => {
+    const { revision, index, source } = await input(
+      c,
+      z.strictObject({ revision: rev, index: rev, source: z.string().regex(/^[a-f0-9]{64}$/) }),
+    )
+    return c.json(
+      store.chooseGreeting(cursor(c, services, revision), index, undefined, {
+        anchor: id.parse(Number(c.req.param('id'))),
+        source,
+      }),
+    )
+  })
   app.get(`${root}/greetings`, (c) =>
     c.json(store.greetings(cursor(c, services), key.optional().parse(c.req.query('target')))),
   )

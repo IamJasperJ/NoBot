@@ -423,7 +423,7 @@ export function expandTemplate(
       const scoped = (body: string) => (tag.preserve ? body : trimScope(body))
       let value: string | undefined
       if (name === '//' || name === 'comment') value = ''
-      else if (name === '.' && !tag.malformed) value = shorthand(args[0]!, writable)
+      else if ((name === '.' || name === '$') && !tag.malformed) value = shorthand(args[0]!, writable)
       else if ((name === 'and' || name === 'or') && args.length && !close) {
         const want = name === 'or'
         for (const [index, arg] of args.entries()) {
@@ -442,7 +442,7 @@ export function expandTemplate(
           const field = key.toLowerCase()
           const flag = /^(true|false|on|off|yes|no|[+-]?\d+)$/.test(field)
             ? field
-            : key.startsWith('.')
+            : key.startsWith('.') || key.startsWith('$')
               ? shorthand(key, false)
               : key.includes('{{')
                 ? child(key, 0, false, false)

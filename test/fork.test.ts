@@ -112,6 +112,67 @@ test('An independent branch copies a prefix of the active path, never its siblin
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
 })
 
+test('Reading and forking one alternate leaves the selected reply and its continuation intact', async (t) => {
+  const db = new DatabaseSync(':memory:')
+  const store = new ChatStore(db)
+  const service = createWorkspace(store)
+  t.after(() => service.close())
+  const roster = { actors: [], muted: [] }
+  const other = store.start(1, roster, {}, undefined, [{ role: 'assistant', text: 'Unrelated', timestamp: 1 }])
+  const content = `${'A'.repeat(120)}\nBeyond the preview`
+  const first = { text: 'Selected', timestamp: 2 }
+  const chat = store.start(1, roster, {}, undefined, [
+    { role: 'user', text: 'Q', timestamp: 1 },
+    {
+      role: 'assistant',
+      name: 'Ada',
+      ...first,
+      swipes: { selected: 0, items: [first, { text: content, timestamp: 3 }] },
+    },
+    { role: 'user', text: 'Next', timestamp: 4 },
+    { role: 'assistant', name: 'Ada', text: 'Later', timestamp: 5 },
+  ])
+  const source = store.timeline.page(chat)
+  const anchor = source[1]!.id
+  const wrongSpeaker = Number(
+    db
+      .prepare(`INSERT INTO messages(chat_id,parent_id,role,speaker_name,content,created_at)
+      VALUES(?,?,'assistant','Bea','Another speaker',6)`)
+      .run(chat.id, source[0]!.id).lastInsertRowid,
+  )
+  const choices = store.alternatives(chat, anchor)
+  assert.deepEqual(
+    choices.map((v) => v.preview),
+    ['Selected', content.slice(0, 120)],
+  )
+  assert.equal(choices[0]!.hasContinuation, true)
+  const choice = choices[1]!.id
+  const path = `http://localhost/api/worlds/1/chats/${chat.id}/messages/`
+  const read = (id: number, target: number, revision = chat.revision) =>
+    service.app.request(`${path}${id}/alternatives/${target}?revision=${revision}`)
+  const result = await read(anchor, choice)
+  assert.equal(result.status, 200)
+  assert.match(result.headers.get('cache-control')!, /no-store/)
+  assert.deepEqual(await result.json(), { content, excluded: false })
+  assert.equal((await read(anchor, choice, chat.revision + 1)).status, 409)
+  assert.equal((await read(choice, anchor)).status, 400)
+  assert.throws(() => store.alternatives(chat, choice), { code: 'INVALID_CHAT_REPLY' })
+  await assert.rejects(store.files.fork(chat, choice), { code: 'MESSAGE_OFF_PATH' })
+  await assert.rejects(store.files.fork(chat, choice, 'Invalid', anchor), { code: 'INVALID_CHAT_REPLY' })
+  for (const invalid of [other.leaf!, chat.leaf!, source[0]!.id, wrongSpeaker]) {
+    assert.equal((await read(anchor, invalid)).status, 400)
+    await assert.rejects(store.files.fork(chat, anchor, 'Invalid', invalid), { code: 'INVALID_CHAT_REPLY' })
+  }
+  const branch = await store.files.fork(chat, anchor, 'Alternate', choice)
+  assert.deepEqual(
+    store.timeline.page(branch).map((line) => line.content),
+    ['Q', content],
+  )
+  assert.deepEqual(store.cursor(chat.id), chat)
+  assert.deepEqual(store.timeline.page(chat), source)
+  assert.deepEqual(store.alternatives(chat, anchor), choices)
+})
+
 test('A failed branch copy rolls back the chat, selection, temporary ID map and events', async (t) => {
   const db = new DatabaseSync(':memory:')
   const store = new ChatStore(db)
@@ -152,6 +213,8 @@ test('The fork endpoint checks revisions and keeps custom worlds linear', async 
     })
   assert.equal((await post(a, 0)).status, 409)
   assert.equal((await post(b)).status, 400)
+  assert.throws(() => store.alternative(b, b.leaf!, b.leaf!), { code: 'BRANCHING_DISABLED' })
+  await assert.rejects(store.files.fork(b, b.leaf, 'Invalid', b.leaf!), { code: 'BRANCHING_DISABLED' })
   const result = await post(a)
   assert.equal(result.status, 201)
   const copied = (await result.json()) as ChatCursor

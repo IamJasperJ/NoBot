@@ -19,7 +19,7 @@ import type { Tag } from '../plugins/filters.ts'
 import { Face } from '../workspace/face.tsx'
 import { MessageImages } from './Images.tsx'
 import { Prose, StreamingText, TaggedText } from './Prose.tsx'
-import type { useSwipes } from './replies.ts'
+import { type SwipeTarget, useSwipes } from './replies.ts'
 import type { LiveText } from './stream.ts'
 
 const time = {
@@ -192,7 +192,8 @@ interface Props {
   removeIllustration?: (url: string) => void
   background: (url: string) => void
   swipes?: Swipes
-  choose: (id: number) => void
+  earlierGreeting: boolean
+  choose: (target: SwipeTarget) => void
   versions: () => void
   retry?: () => void
 }
@@ -216,6 +217,7 @@ export function Message({
   removeIllustration,
   background,
   swipes,
+  earlierGreeting,
   choose,
   versions,
   retry,
@@ -245,11 +247,7 @@ export function Message({
         stream={stream}
       />
     )
-  const { data, index = -1 } = swipes ?? {}
-  const list = data && index >= 0 && !editing && !selection ? data : null
   const gallery = !line.excluded && !editing && !selection ? line.illustrations : undefined
-  const prev = list?.[index - 1]
-  const next = list?.[index + 1]
   return (
     <MessageRow
       line={line}
@@ -348,37 +346,72 @@ export function Message({
           {line.displayRule?.name && ` ${t(ruleSources[line.displayRule.origin])} · ${line.displayRule.name}`}
         </small>
       )}
-      {swipes?.error && <small role="alert">{t('无法加载备选')}</small>}
-      {list && (list.length > 1 || retry) && (
+      {!editing &&
+        !selection &&
+        (swipes ? (
+          <SwipeControls swipes={swipes} choose={choose} versions={versions} retry={retry} busy={busy} />
+        ) : (
+          earlierGreeting && <EarlierGreeting chat={chat} line={line} choose={choose} busy={busy} />
+        ))}
+    </MessageRow>
+  )
+}
+
+function EarlierGreeting({ chat, line, choose, busy }: Pick<Props, 'chat' | 'line' | 'choose' | 'busy'>) {
+  const swipes = useSwipes(chat, false, line)
+  return <SwipeControls swipes={swipes} choose={choose} busy={busy} />
+}
+
+function SwipeControls({
+  swipes,
+  choose,
+  busy,
+  versions,
+  retry,
+}: Pick<Props, 'choose' | 'busy' | 'retry'> & { swipes: Swipes; versions?: () => void }) {
+  const t = useT()
+  const { items: list, index, error, greeting } = swipes
+  const prev = list[index - 1]
+  const next = list[index + 1]
+  return (
+    <>
+      {error && <small role="alert">{t('无法加载备选')}</small>}
+      {index >= 0 && (list.length > 1 || retry) && (
         <footer className="swipes">
           {list.length > 1 && (
             <div className="variant-pages">
               <IconButton
                 icon={faChevronLeft}
                 size={13}
-                label={t('上一版')}
+                label={t(greeting ? '上一条开场白' : '上一版')}
                 disabled={busy || !prev}
-                onClick={() => prev && choose(prev.id)}
+                onClick={() => prev && choose(prev)}
               />
-              <button
-                type="button"
-                className="swipe-counter"
-                aria-label={t('查看备选')}
-                disabled={busy}
-                onClick={versions}
-              >
-                {index + 1} / {list.length}
-              </button>
+              {greeting ? (
+                <span className="swipe-counter" aria-live="polite">
+                  {index + 1} / {list.length}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className="swipe-counter"
+                  aria-label={t('查看备选')}
+                  disabled={busy}
+                  onClick={versions}
+                >
+                  {index + 1} / {list.length}
+                </button>
+              )}
               <IconButton
                 icon={faChevronRight}
                 size={13}
-                label={t('下一版')}
+                label={t(greeting ? '下一条开场白' : '下一版')}
                 disabled={busy || !next}
-                onClick={() => next && choose(next.id)}
+                onClick={() => next && choose(next)}
               />
             </div>
           )}
-          {!next && retry && !swipes?.error && (
+          {!next && retry && !error && (
             <button
               type="button"
               className="generate-variant"
@@ -392,6 +425,6 @@ export function Message({
           )}
         </footer>
       )}
-    </MessageRow>
+    </>
   )
 }

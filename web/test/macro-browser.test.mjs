@@ -40,6 +40,36 @@ test('The macro browser searches and copies examples and previews the current pl
   assert.deepEqual(await get(), before)
 })
 
+test('Account macro examples preview typed and encoded values without changing account or chat state', async (t) => {
+  const { page, base, post } = await fixture(t)
+  const chat = await post('/worlds/1/chats', { roster: { actors: [], muted: [] }, options: {} })
+  const path = `/worlds/1/chats/${chat.id}/variables/global`
+  const read = async () => (await apiFetch(`${base}/api${path}`)).json()
+  for (const [name, value] of Object.entries({ hero: { hp: 17 }, items: '["torch"]', score: 0 })) {
+    const { revision, token } = await read()
+    await post(path, { revision, token, patch: { name, value } }, 'PUT')
+  }
+  const before = await read()
+  await page.goto(base)
+  await page.locator('nav').getByRole('button', { name: '生成设置', exact: true }).click()
+  const panel = page.locator('aside.panel')
+  await panel.getByText('宏浏览器', { exact: true }).click()
+  await panel.getByLabel('搜索宏').fill('账号变量')
+  const list = panel.getByLabel('宏列表')
+  await list.selectOption('{{getglobalvarkey::hero::hp}}')
+  const template = panel.getByLabel('宏模板')
+  assert.equal(await template.inputValue(), '{{getglobalvarkey::hero::hp}}')
+  await panel.getByText('账号变量在本账号的会话间共享。模板只能读取，不能写入。').waitFor()
+  await template.fill(
+    '{{getglobalvarkey::hero::hp}}/{{getglobalvarindex::items::0}}/{{hasglobalvar::score}}/{{globalvarexists::absent}}/{{$score ?? 2}}/{{$score || 5}}/{{$score++}}',
+  )
+  await panel.getByRole('button', { name: '预览宏' }).click()
+  const result = panel.getByLabel('宏结果')
+  await result.waitFor()
+  assert.equal(await result.inputValue(), '17/torch/true/false/0/5/{{$score++}}')
+  assert.deepEqual(await read(), before)
+})
+
 test('The browser reports the actual compact layout and loaded history window after paging', async (t) => {
   const { page, base, post } = await fixture(t)
   const actor = await post('/characters', { name: 'Guide' })

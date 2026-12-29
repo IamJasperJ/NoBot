@@ -29,6 +29,20 @@
   display: grid;
   gap: 3px;
 }
+.variant-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+}
+.variant-row .variant-body {
+  grid-column: 1 / -1;
+}
+.variant-text {
+  white-space: pre-wrap;
+  max-height: 40dvh;
+  overflow: auto;
+}
 .request-body pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

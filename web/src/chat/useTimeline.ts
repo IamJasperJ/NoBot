@@ -4,10 +4,11 @@ import { type Chat, chatPath, type PanelProps, request } from '../api.ts'
 import { useT } from '../i18n.ts'
 import type { Draft, DraftBuffer } from './drafts.ts'
 import { type MessageRemoval, useRemoval } from './removal.ts'
+import type { SwipeTarget } from './replies.ts'
 
 export type TimelineWrite = () => Promise<undefined | false>
 type Edit = { text: string } | { excluded: boolean } | { starred: boolean }
-type Destination = number | { target: string; index: number }
+type Destination = SwipeTarget | { target: string; index: number }
 
 export function useTimeline(
   chat: Chat,
@@ -19,7 +20,8 @@ export function useTimeline(
   const { revision, leaf } = chat.cursor
   const path = chatPath(chat)
   const [editing, edit] = useState<number>()
-  const [back, remember] = useState<number | null>(null)
+  const [previous, remember] = useState<{ from: number; to: number } | null>(null)
+  const back = previous?.to === leaf ? previous.from : null
   const remove = useRemoval()
   const [selection, selectMessages] = useState<{ revision: number; ids: Set<number> }>()
   const picked = selection?.revision === revision ? selection.ids : undefined
@@ -66,13 +68,17 @@ export function useTimeline(
   function navigate(endpoint: string, data: object, returnTo: number | null) {
     void save(async () => {
       const next = await request<Chat['cursor']>(`${path}/${endpoint}`, 'POST', { revision, ...data })
-      if (next.leaf !== leaf) remember(next.leaf === returnTo ? null : returnTo)
+      if (next.leaf !== leaf)
+        remember(returnTo && next.leaf && next.leaf !== returnTo ? { from: returnTo, to: next.leaf } : null)
       invalidateHistory()
     })
   }
   function choose(target: Destination) {
     if (typeof target === 'number') {
       if (target !== leaf) navigate('branches', { id: target }, back ?? leaf)
+    } else if ('anchor' in target) {
+      const { anchor, ...choice } = target
+      navigate(`messages/${anchor}/opening`, choice, back ?? leaf)
     } else navigate('greetings', target, back ?? leaf)
   }
   function writeLine(draft: Draft) {

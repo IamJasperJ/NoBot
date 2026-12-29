@@ -130,6 +130,19 @@ const catalog = [
     ],
   ],
   [
+    '账号变量（只读）',
+    [
+      'getglobalvar::hero',
+      'hasglobalvar::hero',
+      'globalvarexists::hero',
+      'getglobalvarkey::hero::hp',
+      'getglobalvarindex::items::0',
+      '$hero',
+      '$score ?? 0',
+      '$score || 5',
+    ],
+  ],
+  [
     '仅限已授权的预设',
     [
       'setvar::score::1',
@@ -149,6 +162,7 @@ const catalog = [
 ] as const
 
 const tips = [
+  [/\{\{\s*(?:\$|(?:get|has)globalvar|globalvarexists)/i, '账号变量在本账号的会话间共享。模板只能读取，不能写入。'],
   [
     /\{\{\s*(?:isMobile|firstDisplayedMessageId)\b/i,
     '使用当前浏览器的窄屏布局状态及已加载的首条可见消息序号。没有浏览器信息时保留原文。',

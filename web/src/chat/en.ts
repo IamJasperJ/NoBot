@@ -124,6 +124,11 @@ export const chatEn = {
   关闭: 'Close',
   无法加载备选: 'Cannot load alternatives',
   已有后续: 'Has a continuation',
+  展开全文: 'Show full text',
+  收起全文: 'Collapse text',
+  从此备选另开会话: 'Start a chat from this alternative',
+  '新会话以此备选结尾，原会话保持当前剧情。':
+    'The new chat will end at this alternative. The original chat will keep its current path.',
   展开前文: 'Earlier messages',
   返回搜索结果: 'Back to results',
   搜索当前会话: 'Search this chat',

@@ -14,6 +14,9 @@ export const macroEn = {
   日期与时间: 'Date and time',
   文本与随机: 'Text and random choices',
   条件判断: 'Conditions',
+  '账号变量（只读）': 'Account variables (read-only)',
+  '账号变量在本账号的会话间共享。模板只能读取，不能写入。':
+    'These variables are shared across chats in your account. Templates have read-only access.',
   仅限已授权的预设: 'Authorized presets only',
   已复制宏: 'Macro copied',
   复制宏: 'Copy macro',

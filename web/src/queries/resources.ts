@@ -9,7 +9,8 @@ const resources = {
   world: (p: string) => /^\/worlds(?:\/\d+)?$/.test(p),
   history: (p: string) => /\/chats$|\/search$/.test(p),
   messages: (p: string) => /\/messages\//.test(p),
-  roster: (p: string) => p.startsWith('/characters') || /\/(cast|members|groups)(\/|$)/.test(p),
+  roster: (p: string) =>
+    p.startsWith('/characters') || p.endsWith('/opening') || /\/(cast|members|groups)(\/|$)/.test(p),
   connections: (p: string) => p.startsWith('/providers') || p === '/admin/models',
   presets: (p: string) => p === '/prompt-presets',
   books: (p: string) => /\/(books|lore)(\/|$)/.test(p),

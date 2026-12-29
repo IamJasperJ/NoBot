@@ -9,6 +9,8 @@ import type { MessageKind } from '../play/schema.ts'
 import type { Projected } from '../regex/execute.ts'
 import { createProjection } from '../regex/project.ts'
 import { projections } from '../regex/store.ts'
+import { worldRules } from '../worlds/world.ts'
+import { sameSpeaker } from './alternatives.ts'
 import { ancestors, branchRanges, segments } from './branch-path.ts'
 import { hydrateIllustrations, removeIllustration, setIllustrations } from './illustrations.ts'
 import { attachments, imageColumn } from './images.ts'
@@ -53,6 +55,7 @@ export interface ChatSummary {
 }
 
 export interface VisibleMessage {
+  greeting?: 'branch' | 'initial'
   illustrations?: { urls: string[]; index: number }
   images?: string[]
   id: number
@@ -89,9 +92,6 @@ function stringOrNull(value: unknown) {
 }
 
 // One JSONL floor has one visibility flag for all swipes. A public row must never include hidden siblings.
-const sameSpeaker = `s.chat_id=m.chat_id AND s.parent_id IS m.parent_id AND s.speaker_id IS m.speaker_id
-  AND (m.speaker_id IS NOT NULL OR s.speaker_name IS m.speaker_name)
-  AND s.role='assistant' AND s.kind IN ('dialogue','character')`
 const sibling = `${sameSpeaker} AND s.excluded=0`
 const sameVisibility = `${sameSpeaker} AND s.excluded=m.excluded`
 const swipeColumn = `CASE WHEN m.role='assistant' AND m.kind IN ('dialogue','character')
@@ -227,7 +227,9 @@ export class Timeline {
     }
     const rows = this.db
       .prepare(`${ancestors(limit)}
-      SELECT m.*,s.info,o.original,${imageColumn} FROM path CROSS JOIN messages m ON m.id=path.id
+      SELECT m.*,s.info,o.original,${imageColumn},
+        (SELECT g.ensemble FROM message_greetings g WHERE g.message_id=m.id) AS ensemble
+      FROM path CROSS JOIN messages m ON m.id=path.id
         LEFT JOIN reply_steps s ON s.message_id=m.id
         LEFT JOIN message_sources o ON o.message_id=m.id
       WHERE m.chat_id=$chat ORDER BY m.id
@@ -237,6 +239,9 @@ export class Timeline {
       (row): VisibleMessage => ({
         id: Number(row.id),
         parentId: row.parent_id === null ? null : Number(row.parent_id),
+        ...(row.ensemble !== null && {
+          greeting: row.ensemble || !worldRules(chat.worldId).allowBranches ? 'initial' : 'branch',
+        }),
         kind: row.kind as MessageKind,
         excluded: Boolean(row.excluded),
         role: row.role === 'user' ? 'user' : 'assistant',

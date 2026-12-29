@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { GeneratedRound } from '../../shared/generated-images.ts'
+import { requireAlternative } from '../chats/alternatives.ts'
 import { segments } from '../chats/branch-path.ts'
 import { selectChat, selectWorld } from '../chats/selection.ts'
 import type { ChatCursor } from '../chats/store.ts'
@@ -13,6 +14,7 @@ import { worldRules } from '../worlds/world.ts'
 export interface ForkRequest {
   chat: ChatCursor
   messageId: number
+  anchor?: number
   title: string
 }
 
@@ -94,6 +96,10 @@ function copyStory(db: DatabaseSync, chat: ChatCursor, to: number, target: numbe
     SELECT ?+f.ordinal,s.original FROM temp.fork_path f CROSS JOIN message_sources s ON s.message_id=f.source`).run(
     base,
   )
+  db.prepare(`INSERT INTO message_greetings(message_id,source,ensemble)
+    SELECT ?+f.ordinal,g.source,g.ensemble FROM temp.fork_path f CROSS JOIN message_greetings g ON g.message_id=f.source`).run(
+    base,
+  )
   db.prepare(`INSERT INTO message_images(message_id,position,image_id)
     SELECT ?+f.ordinal,i.position,i.image_id FROM temp.fork_path f
     CROSS JOIN message_images i ON i.message_id=f.source`).run(base)
@@ -154,7 +160,7 @@ function copyStory(db: DatabaseSync, chat: ChatCursor, to: number, target: numbe
   return base + count
 }
 
-export function forkChat(db: DatabaseSync, { chat, messageId, title }: ForkRequest): ChatCursor {
+export function forkChat(db: DatabaseSync, { chat, messageId, anchor, title }: ForkRequest): ChatCursor {
   if (!worldRules(chat.worldId).allowBranches) throw new DomainError('BRANCHING_DISABLED')
   return transaction(db, () => {
     const current = db
@@ -162,10 +168,13 @@ export function forkChat(db: DatabaseSync, { chat, messageId, title }: ForkReque
       .get(chat.id, chat.worldId)
     if (!current) throw new DomainError('CHAT_NOT_FOUND')
     if (current.revision !== chat.revision || current.active_leaf_id !== chat.leaf) throw new Conflict('STALE_CHAT')
-    const onPath = db.prepare(`${segments} SELECT 1 FROM messages WHERE chat_id=$chat AND id=$target
-      AND EXISTS(SELECT 1 FROM selected WHERE $target BETWEEN first_id AND last_id)`)
-    if (!onPath.get({ world: chat.worldId, chat: chat.id, leaf: chat.leaf, target: messageId }))
-      throw new DomainError('MESSAGE_OFF_PATH')
+    if (anchor !== undefined) requireAlternative(db, chat, anchor, messageId)
+    else {
+      const onPath = db.prepare(`${segments} SELECT 1 FROM messages WHERE chat_id=$chat AND id=$target
+        AND EXISTS(SELECT 1 FROM selected WHERE $target BETWEEN first_id AND last_id)`)
+      if (!onPath.get({ world: chat.worldId, chat: chat.id, leaf: chat.leaf, target: messageId }))
+        throw new DomainError('MESSAGE_OFF_PATH')
+    }
     const row = db
       .prepare(`INSERT INTO chats
       (world_id,title,custom_title,scene,sync_world_time,mode,self_replies,model,prompt_preset,author_note,quick_replies,revision,updated_at)

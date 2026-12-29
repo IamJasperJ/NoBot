@@ -7,33 +7,62 @@ import {
 } from '../../shared/variables.ts'
 import { DomainError } from '../i18n/index.ts'
 
-export const scopeMacros = new Map<string, (typeof publicScopes)[number]>(
-  publicScopes.map((scope) => [`get${scope}var`, scope]),
-)
-export function readScope(inheritWorld: boolean, load: (scope: PublicScope) => VariableDocument['values']) {
-  const resolve = (name: string, args: readonly string[]) => {
-    const inherit = name === 'getvar' && inheritWorld
-    const scope = inherit ? 'world' : scopeMacros.get(name)
-    if (!scope || !variableName.safeParse(args[0]).success) return
-    const data = load(scope)
-    if (inherit && !Object.hasOwn(data, args[0]!)) return
-    return readPath(data, args)
-  }
-  return Object.assign(resolve, {
-    snapshot: () => ({ inheritWorld, scopes: new Map(publicScopes.map((scope) => [scope, load(scope)])) }),
-  })
-}
-const sharedReads = new Set([
-  'getvar',
-  'hasvar',
-  'varexists',
-  'getvarkey',
-  'getvarindex',
-  'getpath',
-  ...scopeMacros.keys(),
+// 聊天、预设和正则校验共享读操作的参数规则。作用域只决定去哪里读取，不会授予写权限。
+type ReadKind = 'value' | 'has' | 'key' | 'path' | 'document'
+const reads = new Map<string, { kind: ReadKind; scope?: PublicScope }>([
+  ['getvar', { kind: 'value' }],
+  ['hasvar', { kind: 'has' }],
+  ['varexists', { kind: 'has' }],
+  ['getvarkey', { kind: 'key' }],
+  ['getvarindex', { kind: 'key' }],
+  ['getpath', { kind: 'path' }],
+  ['hasglobalvar', { kind: 'has', scope: 'global' }],
+  ['globalvarexists', { kind: 'has', scope: 'global' }],
+  ['getglobalvarkey', { kind: 'key', scope: 'global' }],
+  ['getglobalvarindex', { kind: 'key', scope: 'global' }],
 ])
+for (const scope of publicScopes) reads.set(`get${scope}var`, { kind: 'document', scope })
+
 export function isSharedRead(name: string) {
-  return sharedReads.has(name)
+  return reads.has(name)
+}
+export function readOperation(name: string, count: number) {
+  const macro = reads.get(name)
+  if (!macro) return
+  switch (macro.kind) {
+    case 'document':
+      return count >= 1 ? macro : undefined
+    case 'path':
+      return count >= 2 ? macro : undefined
+    case 'key':
+      return count === 2 ? macro : undefined
+    default:
+      return count === 1 ? macro : undefined
+  }
+}
+
+export function validRead(name: string, args: readonly string[]) {
+  return !!readOperation(name, args.length) && variableName.safeParse(args[0]).success
+}
+
+export function readScope(inheritWorld: boolean, load: (scope: PublicScope) => VariableDocument['values']) {
+  return {
+    inherited(name: string) {
+      if (!inheritWorld) return
+      const values = load('world')
+      return Object.hasOwn(values, name) ? readPath(values, [name]) : undefined
+    },
+    document(scope: PublicScope, kind: ReadKind, name: string, path: readonly string[]) {
+      const data = load(scope)
+      const exists = Object.hasOwn(data, name)
+      if (kind === 'has') return String(exists)
+      if (!exists) return ''
+      const value = data[name]
+      if (kind === 'key' && typeof value === 'string') return readKey(value, path[0]!)
+      return readPath(value, path)
+    },
+    snapshot: () => ({ inheritWorld, scopes: new Map(publicScopes.map((scope) => [scope, load(scope)])) }),
+  }
 }
 
 type Resolve = (
@@ -45,7 +74,7 @@ type Resolve = (
 
 // Parse operators from source only. Evaluate the right operand lazily and treat its value as literal text.
 const shorthand =
-  /^\.\s*([\p{L}\p{N}_][\p{L}\p{N}_.-]{0,63}?)(?:\s*(\+\+|--|[+-]=|\|\|=?|\?\?=?|[=!]=|[<>]=?|=)(?!=)\s*([\s\S]*))?$/u
+  /^([.$])\s*([\p{L}\p{N}_][\p{L}\p{N}_.-]{0,63}?)(?:\s*(\+\+|--|[+-]=|\|\|=?|\?\?=?|[=!]=|[<>]=?|=)(?!=)\s*([\s\S]*))?$/u
 
 export function resolveShorthand(
   source: string,
@@ -56,20 +85,21 @@ export function resolveShorthand(
 ): string | undefined {
   const parts = shorthand.exec(source)
   if (!parts) return
-  const [, name, op, raw = ''] = parts
-  const read = (macro = 'getvar') => resolve(macro, [name!], block, false)
+  const [, scope, name, op, raw = ''] = parts
+  const global = scope === '$'
+  const read = (macro = global ? 'getglobalvar' : 'getvar') => resolve(macro, [name!], block, false)
   const write = (macro: string, value?: string) =>
     resolve(macro, value === undefined ? [name!] : [name!, value], block, true)
 
   if (!op) return read()
   const comparison = ['==', '!=', '>', '>=', '<', '<='].includes(op)
   const assign = !comparison && op !== '||' && op !== '??'
-  if (assign && (!writable || !block)) return
+  if (assign && (global || !writable || !block)) return
   if (op === '++' || op === '--') return raw ? undefined : write(op === '++' ? 'incvar' : 'decvar')
   const current = assign && op !== '||=' && op !== '??=' ? '' : read()
   if (current === undefined) return
   if (op.startsWith('||') && current && !/^(0|off|false)$/i.test(current.trim())) return current
-  if (op.startsWith('??') && read('hasvar') === 'true') return current
+  if (op.startsWith('??') && read(global ? 'hasglobalvar' : 'hasvar') === 'true') return current
   const rhs = render(raw)?.trim()
   if (rhs === undefined) return
   switch (op) {

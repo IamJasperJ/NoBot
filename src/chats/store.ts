@@ -34,14 +34,16 @@ import { AtlasStore } from '../worlds/atlas.ts'
 import { WorldCharacterStore } from '../worlds/cast.ts'
 import { WorldStore } from '../worlds/store.ts'
 import { worldRules } from '../worlds/world.ts'
+import { listAlternatives, requireAlternative } from './alternatives.ts'
 import { ancestors } from './branch-path.ts'
 import { GeneratedImages } from './generated-images.ts'
 import { type GreetingChoice, type GreetingMember, greetingsFor } from './greetings.ts'
 import type { ChatOptions, Roster } from './group.ts'
 import { GroupProfiles } from './group-profiles.ts'
 import { attachments, imageColumn, imageRefs, type PlayerMessage } from './images.ts'
-import { localReply, type Reply, readSteps } from './message.ts'
+import { type Reply, readSteps } from './message.ts'
 import { MessageWriter } from './message-writer.ts'
+import { openingAt, replaceOpening, savedOpenings, saveOpening } from './openings.ts'
 import type { ChatParticipant, ParticipantChange } from './participant.ts'
 import { ParticipantStore } from './participant-store.ts'
 import { applyRemoval, publishRemoval, type RemovalTarget, removalPreview } from './removal.ts'
@@ -291,8 +293,8 @@ export class ChatStore {
     if (history) {
       leaf = importMessages(this.writer, chat, members, history)
     } else {
-      for (const { speaker, text } of opening(greeting))
-        leaf = this.writer.save(chat, leaf, { role: 'assistant', speaker, steps: [localReply(text)] })
+      const lines = opening(greeting)
+      for (const line of lines) leaf = saveOpening(this.db, this.writer, chat, leaf, line, lines.length > 1)
     }
     if (!options.title?.trim() && !actors.length)
       this.db.prepare('UPDATE chats SET custom_title=0 WHERE id=?').run(chat.id)
@@ -305,7 +307,6 @@ export class ChatStore {
 
   // Reuse each speaker's greeting root so switching greetings preserves the story under each one.
   private opening(chat: ChatCursor, target?: string) {
-    this.requireBranches(chat)
     const members = this.participants.list(chat, true)
     const { actors, forSpeaker } = this.greetingContext(chat.worldId, members, this.options(chat).scene)
     const assistant = target ? actors.find((p) => p.id === target) : actors[0]
@@ -314,21 +315,36 @@ export class ChatStore {
   }
 
   greetings(chat: ChatCursor, target?: string) {
+    this.requireBranches(chat)
     const { assistant, preview } = this.opening(chat, target)
     return { speakerId: assistant.id, lines: preview() }
   }
 
-  chooseGreeting(chat: ChatCursor, index: number, target?: string) {
+  greetingOptions(chat: ChatCursor, anchor: number) {
+    const current = openingAt(this.db, chat, anchor)
+    if (!current) return null
+    const { navigation } = this.opening(chat, current.speaker)
+    const saved = current.replace ? undefined : savedOpenings(this.db, chat, current.speaker)
+    return navigation(current.source, saved) ?? null
+  }
+
+  chooseGreeting(chat: ChatCursor, index: number, target?: string, from?: { anchor: number; source: string }) {
     return this.transaction(() => {
-      const { assistant, select } = this.opening(chat, target)
-      const text = select(index)
-      const existing = this.db
-        .prepare(`SELECT id FROM messages WHERE chat_id=? AND parent_id IS NULL
-        AND role='assistant' AND speaker_id=? AND content=? AND kind='dialogue' AND excluded=0 LIMIT 1`)
-        .get(chat.id, assistant.id, text)
-      const leaf = existing
-        ? Number(existing.id)
-        : this.writer.save(chat, null, { role: 'assistant', speaker: assistant, steps: [localReply(text)] })
+      if (!from) this.requireBranches(chat)
+      const current = from && openingAt(this.db, chat, from.anchor)
+      if (from && !current) throw new DomainError('INVALID_GREETING')
+      const { assistant, select, sourceAt, includes } = this.opening(chat, current?.speaker ?? target)
+      const source = sourceAt(index)
+      if (!source || (from && source !== from.source) || (current && !includes(current.source)))
+        throw new DomainError('INVALID_GREETING')
+      if (current?.source === source) return chat
+      if (current?.replace && from) {
+        replaceOpening(this.db, from.anchor, source, select(index).text)
+        return this.advance(chat, chat.leaf, 'greeting', from.anchor)
+      }
+      const leaf =
+        savedOpenings(this.db, chat, assistant.id).get(source) ??
+        saveOpening(this.db, this.writer, chat, null, { speaker: assistant, ...select(index) })
       return this.advance(chat, leaf, 'greeting')
     })
   }
@@ -488,23 +504,13 @@ export class ChatStore {
   // Alternatives share a parent and speaker. Let switchTo check the revision when selecting one.
   alternatives(chat: ChatCursor, id: number) {
     this.requireBranches(chat)
-    const row = this.db
-      .prepare(`SELECT m.parent_id,m.speaker_id FROM chats c JOIN messages m ON m.chat_id=c.id
-      WHERE c.world_id=? AND c.id=? AND m.id=? AND m.role='assistant' AND m.kind IN ('dialogue','character')`)
-      .get(chat.worldId, chat.id, id)
-    if (!row) throw new DomainError('INVALID_CHAT_REPLY')
-    return this.db
-      .prepare(`SELECT m.id,substr(m.content,1,120) AS preview,m.created_at AS createdAt,
-      EXISTS(SELECT 1 FROM messages child WHERE child.chat_id=m.chat_id AND child.parent_id=m.id) AS more
-      FROM messages m WHERE m.chat_id=? AND m.parent_id IS ? AND m.role='assistant' AND m.kind IN ('dialogue','character') AND m.speaker_id IS ?
-      ORDER BY m.id`)
-      .all(chat.id, row.parent_id ?? null, row.speaker_id ?? null)
-      .map((r) => ({
-        id: Number(r.id),
-        preview: String(r.preview),
-        createdAt: Number(r.createdAt),
-        hasContinuation: Boolean(r.more),
-      }))
+    return listAlternatives(this.db, chat, id)
+  }
+
+  alternative(chat: ChatCursor, anchor: number, choice: number) {
+    this.requireBranches(chat)
+    const row = requireAlternative(this.db, chat, anchor, choice, true)
+    return { content: String(row.content), excluded: Boolean(row.excluded) }
   }
 
   // Restore only the selected path. The agent supplies current instructions and tools.

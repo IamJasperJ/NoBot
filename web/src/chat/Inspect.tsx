@@ -13,25 +13,102 @@ import { MessageImages } from './Images.tsx'
 import { Diagnostics } from './Reports.tsx'
 import { alternatives, canRetry, useReplyOptions, type Variant } from './replies.ts'
 
-export function Versions({ chat, id, choose }: { chat: Chat; id?: number; choose: (target: number) => void }) {
+export function Versions({
+  chat,
+  id,
+  choose,
+  fork,
+}: {
+  chat: Chat
+  id?: number
+  choose: (target: number) => void
+  fork: (anchor: number, choice: number) => void
+}) {
   const t = useT()
+  const [expanded, expand] = useState<number>()
   const { data, error } = useData<Variant[]>(id ? alternatives(chat, id) : `${chatPath(chat)}/branches`)
   if (!data) return <p>{error ? error.message : t('加载中…')}</p>
-  return data.map((v, i) => (
-    <button
-      key={v.id}
-      type="button"
-      className="list-item"
-      aria-pressed={v.id === (id ?? chat.cursor.leaf)}
-      onClick={() => choose(v.id)}
-    >
-      <strong>{i + 1}</strong> {v.preview}
-      {v.hasContinuation && <small>{t('已有后续')}</small>}
-    </button>
-  ))
+  return data.map((v, i) => {
+    const preview = (
+      <button
+        key={v.id}
+        type="button"
+        className="list-item"
+        aria-pressed={v.id === (id ?? chat.cursor.leaf)}
+        onClick={() => choose(v.id)}
+      >
+        <strong>{i + 1}</strong> {v.preview}
+        {v.hasContinuation && <small>{t('已有后续')}</small>}
+      </button>
+    )
+    if (id === undefined) return preview
+    const open = v.id === expanded
+    const action = t(open ? '收起全文' : '展开全文')
+    return (
+      <div key={v.id} className="variant-row">
+        {preview}
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-label={`${action} ${i + 1}`}
+          onClick={() => expand(open ? undefined : v.id)}
+        >
+          {action}
+        </button>
+        {open && <AlternativeText chat={chat} anchor={id} choice={v.id} fork={() => fork(id, v.id)} />}
+      </div>
+    )
+  })
 }
 
-// Keep search content and unsent drafts only until the dialog closes.
+function AlternativeText({
+  chat,
+  anchor,
+  choice,
+  fork,
+}: {
+  chat: Chat
+  anchor: number
+  choice: number
+  fork: () => void
+}) {
+  const t = useT()
+  const [notice, setNotice] = useState('')
+  const { data, error } = useReading((signal) =>
+    request<ReturnType<ChatStore['alternative']>>(
+      `${alternatives(chat, anchor)}/${choice}?revision=${chat.cursor.revision}`,
+      'GET',
+      undefined,
+      signal,
+    ),
+  )
+  if (!data) return <p role={error ? 'alert' : 'status'}>{error ? error.message : t('加载中…')}</p>
+  async function copy(text: string) {
+    try {
+      await navigator.clipboard.writeText(text)
+      setNotice(t('已复制'))
+    } catch {
+      setNotice(t('此浏览器无法访问剪贴板。'))
+    }
+  }
+  return (
+    <div className="stack variant-body">
+      {data.excluded && <small>{t('已排除')}</small>}
+      <div className="variant-text">{data.content}</div>
+      <div className="row">
+        <button type="button" onClick={() => void copy(data.content)} disabled={!data.content}>
+          {t('复制正文')}
+        </button>
+        <button type="button" onClick={fork}>
+          {t('从此备选另开会话')}
+        </button>
+      </div>
+      {notice && <small role="status">{notice}</small>}
+    </div>
+  )
+}
+
+// Release the content as soon as its reader closes.
 function useReading<T>(queryFn: (signal: AbortSignal) => Promise<T>, seq = 1) {
   const id = useId()
   return useQuery({

@@ -57,8 +57,18 @@ export const readIndexes = `
   );
 `
 
+// 旧快照没有开场模板关联。仅补充空表，不按正文推断来源。
+export const greetingSchema = `
+  CREATE TABLE IF NOT EXISTS message_greetings (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    source TEXT NOT NULL,
+    ensemble INTEGER NOT NULL CHECK(ensemble IN (0,1))
+  ) STRICT;
+`
+
 const additionalSchema = `
   ${readIndexes}
+  ${greetingSchema}
   ${modelLibrarySchema}
   ${illustrationSchema}
   ${generatedImageSchema}

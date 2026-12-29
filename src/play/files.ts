@@ -87,9 +87,10 @@ export class ChatFiles {
     return this.run({ kind: 'import', worldId, request: data }, file)
   }
 
-  async fork(chat: ChatCursor, messageId = chat.leaf, title?: string) {
+  async fork(chat: ChatCursor, anchor = chat.leaf, title?: string, alternativeId?: number) {
     if (!worldRules(chat.worldId).allowBranches) throw new DomainError('BRANCHING_DISABLED')
-    if (!messageId) throw new DomainError('CHAT_EMPTY')
+    if (!anchor) throw new DomainError('CHAT_EMPTY')
+    const messageId = alternativeId ?? anchor
     const t = translator(() => this.store.preferences.read().language)
     const name =
       title === undefined ? `${this.store.options(chat).title.slice(0, 88)} · ${t('分支')} ${messageId}` : title.trim()
@@ -98,7 +99,8 @@ export class ChatFiles {
     const large =
       file &&
       this.db.prepare('SELECT 1 FROM messages WHERE chat_id=? AND id<=? LIMIT 1 OFFSET 1000').get(chat.id, messageId)
-    return this.run({ kind: 'fork', request: { chat, messageId, title: name } }, large ? file : null)
+    const request = { chat, messageId, title: name, anchor: alternativeId === undefined ? undefined : anchor }
+    return this.run({ kind: 'fork', request }, large ? file : null)
   }
 
   removing(chat: ChatCursor) {

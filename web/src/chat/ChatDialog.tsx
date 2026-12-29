@@ -13,7 +13,7 @@ export type ChatDialogState =
   | { kind: 'report'; source: ReportSource }
   | { kind: 'checkpoints' | 'versions'; id?: number }
   | { kind: 'passage'; id: number }
-  | { kind: 'fork'; id: number; revision: number }
+  | { kind: 'fork'; id: number; revision: number; alternativeId?: number }
   | { kind: 'summary'; draft?: SummaryDraft }
   | { kind: 'commands'; source?: Draft }
   | { kind: 'suggestion'; text: string }
@@ -31,6 +31,7 @@ type Props = Pick<PanelProps, 'onError' | 'notify' | 'busy'> & {
   refresh: () => Promise<void>
   invalidateHistory: () => void
   choose: (next: number | { target: string; index: number }) => void
+  forkAlternative: (anchor: number, choice: number) => void
   restore: (id: string) => void
   jump: (id: number) => boolean
 }
@@ -128,14 +129,22 @@ export default function ChatDialog(props: Props) {
             e.preventDefault()
             const title = String(new FormData(e.currentTarget).get('title')).trim() || undefined
             task.submit(async () => {
-              await request(`${chatPath(chat)}/fork`, 'POST', { revision: view.revision, messageId: view.id, title })
+              await request(`${chatPath(chat)}/fork`, 'POST', {
+                revision: view.revision,
+                messageId: view.id,
+                alternativeId: view.alternativeId,
+                title,
+              })
               await refresh()
               close()
             })
           }}
         >
           <small>
-            {t('复制到所选消息为止的当前剧情，原会话保留。')} #{view.id}
+            {view.alternativeId
+              ? t('新会话以此备选结尾，原会话保持当前剧情。')
+              : t('复制到所选消息为止的当前剧情，原会话保留。')}{' '}
+            #{view.alternativeId ?? view.id}
           </small>
           <label className="field">
             {t('新会话标题')}
@@ -187,7 +196,13 @@ export default function ChatDialog(props: Props) {
     case 'versions':
       return sheet(
         t(view.id ? '回复备选' : '剧情分支'),
-        <Versions chat={chat} id={view.id} choose={(target) => (target === view.id ? close() : choose(target))} />,
+        <Versions
+          key={chat.cursor.revision}
+          chat={chat}
+          id={view.id}
+          choose={(target) => (target === view.id ? close() : choose(target))}
+          fork={props.forkAlternative}
+        />,
       )
   }
 }

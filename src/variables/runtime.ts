@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { HookTool } from '../hooks/tools.ts'
 import { DomainError } from '../i18n/index.ts'
-import { addValue, isSharedRead, readKey, type readScope, scopeMacros, setKey } from './macros.ts'
+import { addValue, readKey, readOperation, type readScope, setKey } from './macros.ts'
 import {
   type Variable,
   type VariableChange,
@@ -16,16 +16,16 @@ const key = (owner: string | null, name: string) => `${owner ?? ''}/${name}`
 const maxVariables = 256
 const maxCharacters = 64000
 
-const mutations = new Set([
-  'setvar',
-  'setprivate',
-  'addvar',
-  'incvar',
-  'decvar',
-  'deletevar',
-  'flushvar',
-  'setvarkey',
-  'setvarindex',
+const mutations = new Map<string, number>([
+  ['setvar', 2],
+  ['setprivate', 2],
+  ['addvar', 2],
+  ['incvar', 1],
+  ['decvar', 1],
+  ['deletevar', 1],
+  ['flushvar', 1],
+  ['setvarkey', 3],
+  ['setvarindex', 3],
 ])
 
 export class VariableTurn {
@@ -105,37 +105,33 @@ export class VariableTurn {
       writable: boolean,
       local?: Map<string, VariableChange>,
     ) => {
-      if (scopeMacros.has(name)) return this.scoped?.(name, args)
-      const write = mutations.has(name)
+      const arity = mutations.get(name)
       const privateScope = name === 'getprivate' || name === 'setprivate' || name === 'getprivatepath'
-      const canAssign = local ? name === 'setvar' : this.state.macros || (temporary && !privateScope)
-      if (write ? !writable || (!block && !local) || !canAssign : !isSharedRead(name) && !privateScope) return
+      const read = readOperation(
+        name === 'getprivate' ? 'getvar' : name === 'getprivatepath' ? 'getpath' : name,
+        args.length,
+      )
+      if (!read) {
+        const canAssign = local ? name === 'setvar' : this.state.macros || (temporary && !privateScope)
+        if (!arity || !writable || (!block && !local) || !canAssign) return
+        if (args.length !== arity) throw new DomainError('INVALID_VARIABLE')
+      }
       const parsed = variableName.safeParse(args[0])
-      const indexed = name === 'getvarkey' || name === 'getvarindex' || name === 'setvarkey' || name === 'setvarindex'
-      const path = name === 'getpath' || name === 'getprivatepath'
-      const arity = path
-        ? Math.max(2, args.length)
-        : indexed
-          ? write
-            ? 3
-            : 2
-          : ['setvar', 'setprivate', 'addvar'].includes(name)
-            ? 2
-            : 1
-      if (!parsed.success || args.length !== arity) {
-        if (write) throw new DomainError('INVALID_VARIABLE')
+      if (!parsed.success) {
+        if (arity) throw new DomainError('INVALID_VARIABLE')
         return
       }
-      if (privateScope && !write && !characterId) return ''
+      if (read?.scope) return this.scoped?.document(read.scope, read.kind, parsed.data, args.slice(1))
+      if (privateScope && read && !characterId) return ''
       const id = key(privateScope ? characterId : null, parsed.data)
       // A staged deletion hides the old value in this block. Messages and cards read only committed branch values.
       const staged = block ? (pending.get(block)?.get(id) ?? confirmed.get(id)) : undefined
       const previous =
         (local?.get(id) ?? staged ?? (local || block ? overlay.get(id) : undefined) ?? this.entries.get(id))?.value ??
-        (privateScope || staged ? undefined : this.scoped?.('getvar', [parsed.data]))
-      if (!write) {
-        if (indexed || path) return readKey(previous, args[1]!, args.slice(2))
-        if (name === 'hasvar' || name === 'varexists') return String(previous !== undefined)
+        (privateScope || staged ? undefined : this.scoped?.inherited(parsed.data))
+      if (read) {
+        if (read.kind === 'key' || read.kind === 'path') return readKey(previous, args[1]!, args.slice(2))
+        if (read.kind === 'has') return String(previous !== undefined)
         return previous ?? ''
       }
       let value: string | null

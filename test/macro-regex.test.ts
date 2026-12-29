@@ -5,6 +5,7 @@ import { type RegexRule, regexRule } from '../shared/regex.ts'
 import { ChatStore } from '../src/chats/store.ts'
 import { chatMacros } from '../src/macros/chat.ts'
 import { applyRules, compileRule, usesRegexMacros } from '../src/regex/apply.ts'
+import { restoreRenderer } from '../src/regex/bindings.ts'
 import { parseCardRules } from '../src/regex/card.ts'
 
 const base: RegexRule = {
@@ -55,6 +56,37 @@ test('Session replacement variables and capture values never become executable s
     '{{setvar::secret::99}}',
   )
   assert.equal(run('abc', { replacement: '{{random::first::first}}-{{roll::1d1}}-{{isodate}}' }), 'first-1-2025-09-02')
+})
+
+test('Global shorthand and JSON reads stay separate from regex captures on the main thread and in worker snapshots', (t) => {
+  const { store, chat, regex, ai } = fixture(t)
+  const docs = store.variables.documents
+  const before = docs.replace(chat, 'global', docs.read(chat, 'global').token, {
+    mood: '$1{{char}}',
+    hero: { badge: '$<label>' },
+    items: '["$&"]',
+    prefix: 'a+b',
+  })
+  const rule = {
+    ...base,
+    pattern: '^{{$prefix}}:(?<label>.+)$',
+    substituteRegex: 2 as const,
+    replacement: '{{$mood}}|{{getglobalvarkey::hero::badge}}|{{getglobalvarindex::items::0}}|$1|$<label>|$$',
+  }
+  const { rules } = parseCardRules(
+    [{ placement: [2], findRegex: rule.pattern, substituteRegex: 2, replaceString: rule.replacement }],
+    { char: 'Guide', user: 'Player' },
+  )
+  assert.equal(rules[0]?.view.problem, undefined)
+  assert.ok(rules[0]?.rule)
+  const snapshot = structuredClone(regex.snapshot!(new Set([ai])))
+  for (const renderer of [regex, restoreRenderer(snapshot)]) {
+    const replace = (text: string) => applyRules([rule], (transform) => transform('assistant', text, 0, ai), renderer)
+    assert.equal(replace('a+b:abc'), '$1{{char}}|$<label>|$&|abc|abc|$')
+    assert.equal(replace('aaab:abc'), 'aaab:abc')
+    assert.equal(replace('a+b:{{$mood}}'), '$1{{char}}|$<label>|$&|{{$mood}}|{{$mood}}|$')
+  }
+  assert.deepEqual(docs.read(chat, 'global'), before)
 })
 
 test('Pattern substitutions are explicit and independent of replacement macros for local and card rules', (t) => {
@@ -114,6 +146,11 @@ test('Card and session patterns cannot read hidden data or invoke a write macro'
     '{{getprivate::secret}}',
     '{{setvar::mood::$1}}',
     '{{.mood++}}',
+    '{{$mood++}}',
+    '{{$mood = $1}}',
+    '{{setglobalvar::mood::$1}}',
+    '{{getglobalvarkey::hero}}',
+    '{{hasglobalvar::hero::hp}}',
     '{{unknown}}',
   ]) {
     const { rules } = parseCardRules([{ placement: [2], findRegex: 'abc', replaceString: replacement }], {

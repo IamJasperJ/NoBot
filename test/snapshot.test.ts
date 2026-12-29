@@ -128,3 +128,21 @@ test('Read indexes are rebuilt only on the staging copy without accepting an inc
   db.exec('CREATE INDEX character_profile ON characters(name)')
   await assert.rejects(saveSnapshot(db, path('wrong-index')), { code: 'SNAPSHOT_INVALID' })
 })
+
+test('A snapshot without greeting origins keeps old messages intact on restore', async (t) => {
+  const { db, store, path } = setup(t)
+  const actor = store.characters.create({ name: 'A', greeting: 'First', alternateGreetings: ['Next'] })
+  const chat = store.start(1, { actors: [actor.id], muted: [] })
+  db.exec('DROP TABLE message_greetings')
+  const file = await saveSnapshot(db, path('old'))
+  const restored = new ChatStore(new DatabaseSync(file))
+  try {
+    assert.equal(restored.timeline.page(chat)[0]?.content, 'First')
+    assert.equal(restored.greetingOptions(chat, chat.leaf!), null)
+    const next = restored.chooseGreeting(chat, 1)
+    assert.equal(restored.greetingOptions(next, next.leaf!)?.current, 1)
+    assert.equal(restored.history(chat)[0]!.content, 'First')
+  } finally {
+    restored.close()
+  }
+})

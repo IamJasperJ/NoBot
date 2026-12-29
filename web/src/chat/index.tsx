@@ -184,10 +184,10 @@ export default function ChatView({
       edit(last.id)
     }
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-      const next = swipes.data?.[swipes.index + (event.key === 'ArrowLeft' ? -1 : 1)]
+      const next = swipes.items[swipes.index + (event.key === 'ArrowLeft' ? -1 : 1)]
       if (swipes.index >= 0 && next) {
         event.preventDefault()
-        choose(next.id)
+        choose(next)
       }
     }
   })
@@ -321,7 +321,14 @@ export default function ChatView({
                       notify(t('消息不能为空。'), 'warning')
                     else void timeline.change(item.id, { text: value.trim() })
                   }}
-                  swipes={!outgoing && current && allow && isReply(item) ? swipes : undefined}
+                  swipes={!outgoing && current && (allow || item.greeting) && isReply(item) ? swipes : undefined}
+                  earlierGreeting={
+                    !outgoing &&
+                    !current &&
+                    !item.excluded &&
+                    !modal &&
+                    (item.greeting === 'branch' || (item.greeting === 'initial' && last?.greeting === 'initial'))
+                  }
                   choose={choose}
                   versions={() => setModal({ kind: 'versions', id: item.id })}
                   retry={current && retry ? () => retry('swipe') : undefined}
@@ -483,6 +490,7 @@ export default function ChatView({
             refresh={refreshChat}
             invalidateHistory={timeline.invalidateHistory}
             choose={(target) => (target === leaf ? close() : choose(target))}
+            forkAlternative={(id, alternativeId) => setModal({ kind: 'fork', id, alternativeId, revision })}
             jump={jump}
             restore={timeline.restoreCheckpoint}
             notify={notify}

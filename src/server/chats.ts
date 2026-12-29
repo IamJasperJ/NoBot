@@ -158,10 +158,15 @@ export function chatRoutes(app: Hono, services: Services) {
   app.post(`${path}/fork`, async (c) => {
     const data = await input(
       c,
-      z.strictObject({ revision: rev, messageId: id.optional(), title: z.string().trim().min(1).max(120).optional() }),
+      z.strictObject({
+        revision: rev,
+        messageId: id.optional(),
+        alternativeId: id.optional(),
+        title: z.string().trim().min(1).max(120).optional(),
+      }),
     )
     const chat = cursor(c, services, data.revision)
-    return c.json(await store.files.fork(chat, data.messageId, data.title), 201)
+    return c.json(await store.files.fork(chat, data.messageId, data.title, data.alternativeId), 201)
   })
   app.get(`${path}/branches`, (c) => c.json(store.branches(cursor(c, services))))
   app.post(`${path}/branches`, async (c) => {
@@ -195,6 +200,14 @@ export function chatRoutes(app: Hono, services: Services) {
   app.get(`${path}/messages/:id/alternatives`, (c) =>
     c.json(store.alternatives(cursor(c, services), id.parse(Number(c.req.param('id'))))),
   )
+  app.get(`${path}/messages/:id/alternatives/:choice`, (c) => {
+    const chat = cursor(c, services)
+    if (chat.revision !== rev.parse(Number(c.req.query('revision')))) throw new Conflict('CHAT_REVISION_CONFLICT')
+    const anchor = id.parse(Number(c.req.param('id')))
+    const choice = id.parse(Number(c.req.param('choice')))
+    c.header('Cache-Control', 'no-store')
+    return c.json(store.alternative(chat, anchor, choice))
+  })
   app.get(`${path}/messages`, async (c) => {
     const before = id.parse(Number(c.req.query('before')))
     return c.json(await runSteps(store.timeline.pageSteps(cursor(c, services), before), c.req.raw.signal))

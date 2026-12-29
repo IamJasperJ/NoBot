@@ -248,6 +248,46 @@ test('Removing the last turn confirms the branch impact and keeps the prompt unt
   assert.equal((await get()).messages.length, 0)
 })
 
+test('Inspecting, copying and forking an alternate never switches the original branch', async (t) => {
+  const { page, base, button, dialog, get, calls } = await story(t)
+  const original = await get()
+  const reads = []
+  page.on('request', (r) => {
+    if (r.url().includes('/alternatives/')) reads.push(r.url())
+  })
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {
+        writeText: async (text) => {
+          window.copiedText = text
+        },
+      },
+    })
+  })
+  await button('查看备选').click()
+  await button('展开全文 2', dialog).waitFor()
+  assert.equal(reads.length, 0)
+  await button('展开全文 2', dialog).click()
+  await dialog.getByText('Other', { exact: true }).waitFor()
+  await button('复制正文', dialog).click()
+  await dialog.getByText('已复制').waitFor()
+  assert.equal(await page.evaluate(() => window.copiedText), 'Other')
+  assert.equal(reads.length, 1)
+  assert.deepEqual((await get()).cursor, original.cursor)
+  await button('从此备选另开会话', dialog).click()
+  await dialog.getByLabel('新会话标题').fill('Alternate ending')
+  await button('创建独立会话', dialog).click()
+  await page.locator('.breadcrumb').filter({ hasText: 'Alternate ending' }).waitFor()
+  const { chat } = await (await apiFetch(`${base}/api/resume`)).json()
+  assert.notEqual(chat.cursor.id, original.cursor.id)
+  assert.deepEqual(
+    chat.messages.map((m) => m.content),
+    ['Hi', 'Other'],
+  )
+  assert.deepEqual((await get()).cursor, original.cursor)
+  assert.equal(calls.length, 0)
+})
+
 test('A named fork copies only the selected passage and keeps the original intact', async (t) => {
   const { page, base, button, dialog, get, cursor } = await story(t)
   const row = page.locator('#chat article').first()

@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { GenerationContext } from '../../shared/generation.ts'
+import { sameSpeaker } from '../chats/alternatives.ts'
 import { ancestors, segments, visiblePathCount } from '../chats/branch-path.ts'
 import type { Speakers } from '../chats/participant.ts'
 import { joinMembers, memberFace } from '../chats/participant-store.ts'
@@ -127,10 +128,9 @@ export function chatMacros(db: DatabaseSync, chat?: ChatCursor, settings: Settin
     if (swipes !== undefined || !chat || !target || settings.useWindowRange) return swipes
     const row = db
       .prepare(`SELECT count(*) n, sum(s.id<=m.id) AS current FROM messages m
-      JOIN chats c ON c.id=m.chat_id JOIN messages s ON s.chat_id=m.chat_id AND s.parent_id IS m.parent_id
-      AND s.speaker_id IS m.speaker_id AND (m.speaker_id IS NOT NULL OR s.speaker_name IS m.speaker_name)
+      JOIN chats c ON c.id=m.chat_id JOIN messages s ON ${sameSpeaker}
       WHERE m.chat_id=$chat AND c.world_id=$world AND m.id=$id AND m.role='assistant'
-      AND m.kind IN ('dialogue','character') AND m.excluded=0 AND s.role='assistant' AND s.kind IN ('dialogue','character') AND s.excluded=0`)
+      AND m.kind IN ('dialogue','character') AND m.excluded=0 AND s.excluded=0`)
       .get({ chat: chat.id, world: chat.worldId, id: target })
     swipes = row?.n ? { current: Number(row.current), count: Number(row.n) } : null
     return swipes

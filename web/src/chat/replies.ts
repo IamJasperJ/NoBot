@@ -1,3 +1,4 @@
+import type { ChatStore } from '../../../src/chats/store.ts'
 import type { VisibleMessage } from '../../../src/chats/timeline.ts'
 import { type Chat, chatPath, useData } from '../api.ts'
 import { useT } from '../i18n.ts'
@@ -6,15 +7,30 @@ export type Variant = { id: number; preview: string; hasContinuation?: boolean }
 export const alternatives = (chat: Chat, id: number) => `${chatPath(chat)}/messages/${id}/alternatives`
 export const isReply = (line: VisibleMessage) =>
   line.role === 'assistant' && (line.kind === 'dialogue' || line.kind === 'character')
-export function useSwipes(chat: Chat, allowed: boolean) {
-  const last = chat.messages.at(-1)
-  const { data, error } = useData<Variant[]>(allowed && last && isReply(last) ? alternatives(chat, last.id) : null)
-  const index = data?.findIndex((v) => v.id === last?.id) ?? -1
-  return { data, error, index }
+type OpeningOptions = ReturnType<ChatStore['greetingOptions']>
+export type SwipeTarget = number | { anchor: number; index: number; source: string }
+export function useSwipes(chat: Chat, allowed: boolean, line = chat.messages.at(-1)) {
+  const greeting = line?.greeting && !line.excluded
+  const path =
+    line && greeting
+      ? `${chatPath(chat)}/messages/${line.id}/opening`
+      : allowed && line && isReply(line)
+        ? alternatives(chat, line.id)
+        : null
+  const { data, error } = useData<Variant[] | OpeningOptions>(path)
+  const items: SwipeTarget[] = Array.isArray(data)
+    ? data.map((v) => v.id)
+    : data && line
+      ? data.items.map((item) => ({ anchor: line.id, ...item }))
+      : []
+  const index = Array.isArray(data)
+    ? data.findIndex((v) => v.id === line?.id)
+    : (data?.items.findIndex((item) => item.index === data.current) ?? -1)
+  return { items, error, index, greeting }
 }
 
 export const canRetry = (line: VisibleMessage, allowBranches: boolean) =>
-  allowBranches && isReply(line) && line.parentId !== null && !line.excluded
+  allowBranches && isReply(line) && line.parentId !== null && !line.excluded && !line.greeting
 
 export function useReplyOptions(chat: Chat) {
   const t = useT()

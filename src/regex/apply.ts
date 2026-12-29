@@ -8,8 +8,7 @@ import {
 import { DomainError } from '../i18n/index.ts'
 import { expandTemplate, hasMacros, splitTemplate } from '../macros/engine.ts'
 import { participantNames } from '../macros/names.ts'
-import { isSharedRead } from '../variables/macros.ts'
-import { variableName } from '../variables/schema.ts'
+import { validRead } from '../variables/macros.ts'
 import type { Bindings } from './bindings.ts'
 import type { ProjectionCache } from './cache.ts'
 
@@ -64,9 +63,7 @@ function standalone(rule: Rule, validate = false): MacroRenderer {
     expandTemplate(source, literal ? { ...vars, match: () => literal('$0') } : vars, unknown, undefined, {
       now: 0,
       resolve(name, args) {
-        if (!validate || !isSharedRead(name) || !variableName.safeParse(args[0]).success) return
-        const indexed = name === 'getvarkey' || name === 'getvarindex'
-        return args.length === (indexed ? 2 : 1) ? '1' : undefined
+        return validate && validRead(name, args) ? '1' : undefined
       },
       transformValue: escaped ? RegExp.escape : undefined,
       literal,

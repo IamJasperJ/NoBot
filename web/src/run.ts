@@ -115,7 +115,7 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
     let sent = false
     try {
       // A failed browser projection cannot have started a run. Restore the draft without fetching history.
-      const browser = await generationContext(chat, op.type === 'ask' ? op.text : undefined, false)
+      const browser = await generationContext(chat, op, false)
       sent = true
       const next = await request(base, 'POST', { revision, operation: op, expectedModel, browser })
       follow(next, submitted.current)

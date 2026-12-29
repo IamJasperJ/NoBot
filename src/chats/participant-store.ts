@@ -18,7 +18,7 @@ export const memberFace = `
 
 export const joinMembers = `
   FROM chat_participants p JOIN chats c ON c.id=p.chat_id
-  JOIN characters a ON a.id=p.character_id
+  JOIN characters a INDEXED BY character_profile ON a.id=p.character_id
   LEFT JOIN world_characters w ON w.world_id=c.world_id AND w.character_id=p.character_id
   WHERE p.chat_id=$chat AND c.world_id=$world`
 

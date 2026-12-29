@@ -36,3 +36,13 @@ export function branchRanges(db: DatabaseSync, chat: ChatCursor) {
     .all({ chat: chat.id, world: chat.worldId, leaf: chat.leaf })
     .map((row) => ({ first: Number(row.first_id), last: Number(row.last_id) }))
 }
+
+// Count only this branch's visible rows, using the partial index without decoding message bodies.
+export function visiblePathCount(db: DatabaseSync, chat: ChatCursor) {
+  if (chat.leaf === null) return 0
+  const row = db
+    .prepare(`${segments} SELECT count(*) AS n FROM selected s CROSS JOIN messages m
+    WHERE m.chat_id=$chat AND m.id BETWEEN s.first_id AND s.last_id AND m.excluded=0`)
+    .get({ chat: chat.id, world: chat.worldId, leaf: chat.leaf })
+  return Number(row!.n)
+}

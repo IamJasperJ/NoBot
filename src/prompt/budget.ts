@@ -1,4 +1,5 @@
 import type { Api, Message, Model } from '@earendil-works/pi-ai'
+import { effectiveBudget, type ModelCapacity } from '../../shared/endpoints.ts'
 import { imageRefs } from '../chats/images.ts'
 import { isDialogue } from './history.ts'
 import type { TokenMeter } from './token-counter.ts'
@@ -22,6 +23,17 @@ export function* countText(text: string, meter?: TokenMeter): Steps<number> {
 }
 
 // Keep protocol overhead, tool data and non-text blocks on the built-in estimator.
+export function* prefetchMessages(messages: readonly (Message | undefined)[], meter?: TokenMeter) {
+  if (!meter?.encoding) return
+  const fragments: string[] = []
+  for (const message of messages) {
+    if (!message || (message.role !== 'system' && !isDialogue(message))) continue
+    if (typeof message.content === 'string') fragments.push(message.content)
+    else for (const part of message.content) if (part.type === 'text') fragments.push(part.text)
+  }
+  yield* meter.prefetch(fragments)
+}
+
 export function messageCost(message: Message, meter?: TokenMeter) {
   return finish(countMessage(message, meter))
 }
@@ -43,20 +55,20 @@ export function* countMessage(message: Message, meter?: TokenMeter): Steps<numbe
   return count
 }
 
-// By default, reserve up to a quarter of the context window when building the prompt.
-// Pi and the provider determine the actual output length.
-function outputLimit(model: Model<Api>, window: number, requested?: number | null) {
-  return Math.min(model.maxTokens, requested ?? Math.ceil(window / 4))
-}
-
-export function limits(model: Model<Api>, maxTokens?: number | null, window = model.contextWindow, structured = false) {
-  const output = outputLimit(model, window, maxTokens)
+export function limits(
+  model: Model<Api> & ModelCapacity,
+  maxTokens?: number | null,
+  requestedWindow?: number,
+  structured = false,
+  outputOrigin: 'preset' | 'preferences' = 'preset',
+) {
+  const capacity = effectiveBudget(model, requestedWindow, maxTokens, outputOrigin)
+  const { window, output } = capacity
   // Chat Completions reserves the assistant preamble. Estimated protocols retain the safety margin.
   const margin = structured ? 3 : Math.ceil(window * 0.05)
   const compat = model.compat
   return {
-    window,
-    output,
+    ...capacity,
     margin,
     available: window - output - margin,
     midSystem:

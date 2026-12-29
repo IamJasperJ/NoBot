@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { type FormEvent, Fragment, useEffect, useEffectEvent, useState } from 'react'
-import { type Endpoint, endpointBase } from '../../../shared/endpoints.ts'
+import { connectionDefaults, type Endpoint, endpointBase } from '../../../shared/endpoints.ts'
 import type { listProviders } from '../../../src/providers/models.ts'
 import type { LoginState } from '../../../src/runtime/login.ts'
 import { type PanelProps, request, useAction } from '../api.ts'
@@ -187,7 +187,8 @@ export function Credentials({
       )}
       {!provider && (
         <details>
-          <summary>{t('模型上限')}</summary>
+          <summary>{t('连接默认值')}</summary>
+          <small>{t('上游未声明时优先使用预设。预设留空时才使用这些默认值。')}</small>
           <div className="model-pair">
             <label className="field">
               {t('上下文长度')}
@@ -195,7 +196,7 @@ export function Credentials({
                 required
                 name="contextWindow"
                 type="number"
-                defaultValue={endpoint?.contextWindow ?? 65536}
+                defaultValue={endpoint?.contextWindow ?? connectionDefaults.contextWindow}
                 min={256}
                 max={10000000}
               />
@@ -206,7 +207,7 @@ export function Credentials({
                 required
                 name="maxTokens"
                 type="number"
-                defaultValue={endpoint?.maxTokens ?? 8192}
+                defaultValue={endpoint?.maxTokens ?? connectionDefaults.maxTokens}
                 min={1}
                 max={1000000}
               />

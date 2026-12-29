@@ -1,6 +1,12 @@
 import { useSyncExternalStore } from 'react'
 import { z } from 'zod'
-import { type BrowserContext, type Dialogue, dialogue } from '../../../shared/generation.ts'
+import {
+  type BrowserContext,
+  describeOperation,
+  type Operation,
+  type TurnProjection,
+  turnProjection,
+} from '../../../shared/generation.ts'
 import type { Chat } from '../api.ts'
 import type { useT } from '../i18n.ts'
 import { waitForPanels } from './automatic.ts'
@@ -19,10 +25,11 @@ const tags = z
     }),
   )
   .max(24)
-export type Tag = z.infer<typeof tags>[number]
+export type Tag = z.infer<typeof tags>[number] & { caseSensitive?: boolean }
 type Binding = {
   plugin: string
   preset: boolean
+  history: boolean
   port: MessagePort
   authorize: (revision: number) => Promise<{ token: string }>
   signal: AbortSignal
@@ -72,9 +79,9 @@ export function register(port: MessagePort, filters: readonly string[], name: un
   return true
 }
 
-function transform(binding: Binding, value: Dialogue, revision: number, preview: boolean) {
+function transform(binding: Binding, value: TurnProjection, revision: number, preview: boolean, operation: Operation) {
   const { port, signal, t } = binding
-  return new Promise<Dialogue>((resolve, reject) => {
+  return new Promise<TurnProjection>((resolve, reject) => {
     const { port1, port2 } = new MessageChannel()
     const cleanup = () => {
       clearTimeout(timer)
@@ -89,29 +96,42 @@ function transform(binding: Binding, value: Dialogue, revision: number, preview:
     const timer = setTimeout(() => fail(t('插件处理对话超时。')), 3500)
     signal.addEventListener('abort', stop, { once: true })
     port1.onmessage = ({ data }) => {
-      const result = dialogue.safeParse(data?.dialogue)
+      const result = turnProjection.safeParse(data?.projection)
       if (
         !result.success ||
-        value.previous?.id !== result.data.previous?.id ||
-        !result.data.text.trim() ||
-        result.data.previous?.text.trim() === ''
+        !!value.dialogue !== !!result.data.dialogue ||
+        value.dialogue?.previous?.id !== result.data.dialogue?.previous?.id ||
+        result.data.dialogue?.text.trim() === '' ||
+        result.data.dialogue?.previous?.text.trim() === '' ||
+        (result.data.history && !binding.history)
       )
         return fail(t('插件返回的对话格式无效。'))
       cleanup()
-      resolve(result.data)
+      resolve({ dialogue: result.data.dialogue, history: result.data.history ?? value.history })
     }
-    port.postMessage({ type: 'prepare', value, revision, preview }, [port2])
+    port.postMessage(
+      {
+        type: 'prepare',
+        value: value.dialogue,
+        history: binding.history ? value.history : undefined,
+        operation: describeOperation(operation),
+        revision,
+        preview,
+      },
+      [port2],
+    )
   })
 }
 
 export async function projection(
   chat: Chat,
-  text: string | undefined,
+  operation: Operation,
   preview: boolean,
 ): Promise<BrowserContext['projection']> {
-  if (!text?.trim()) return
+  const text = operation.type === 'ask' && operation.text.trim() ? operation.text : undefined
+  if (!text && !['retry', 'continue', 'follow'].includes(operation.type)) return
   if (chat.scriptPreset) await waitForPanels(chat.cursor.id)
-  const bindings = [...active.values()].filter((b) => b.chat === chat.cursor.id && b.prepare)
+  const bindings = [...active.values()].filter((b) => b.chat === chat.cursor.id && b.prepare && (text || b.history))
   if (!bindings.length) return
   // Preset transformations run before chat extensions. Never depend on iframe startup order.
   bindings.sort((a, b) => Number(b.preset) - Number(a.preset) || a.plugin.localeCompare(b.plugin, 'en'))
@@ -126,13 +146,15 @@ export async function projection(
     last.content
       ? { id: last.id, text: last.content }
       : undefined
-  let value: Dialogue = { text, previous }
+  let value: TurnProjection = { dialogue: text ? { text, previous } : undefined }
   for (const binding of bindings) {
     binding.signal.throwIfAborted()
-    value = await transform(binding, value, chat.cursor.revision, preview)
+    value = await transform(binding, value, chat.cursor.revision, preview, operation)
   }
-  if (value.text === text && value.previous?.text === previous?.text) return
-  if (value.previous?.text === previous?.text) delete value.previous
+  const { dialogue, history } = value
+  if (dialogue && dialogue.previous?.text === previous?.text) delete dialogue.previous
+  if (dialogue && dialogue.text === text && !dialogue.previous) delete value.dialogue
+  if (!value.dialogue && !history?.length) return
   for (const binding of bindings) binding.signal.throwIfAborted()
-  return { tokens: grants.map((g) => g.token), dialogue: value }
+  return { tokens: grants.map((g) => g.token), ...value }
 }

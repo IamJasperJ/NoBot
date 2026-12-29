@@ -70,12 +70,12 @@ function cardRules(db: DatabaseSync, chat: ChatCursor, activeOnly: boolean) {
 
 export function projections(db: DatabaseSync, chat: ChatCursor, scope: RegexRule['scope']) {
   const { revision, rules, paused } = readRules(db, chat)
-  if (paused) return { revision, active: [], depthLimit: 0 }
+  if (paused) return { revision, active: [], depthLimit: 0, dynamic: false }
   const active: (RegexRule | ProjectionRule)[] = rules.filter((r) => r.enabled && r.scope === scope)
   const cards = revision ? cardRules(db, chat, true) : []
   for (const card of cards)
     for (const rule of card.active) if (rule.scope === scope || rule.scope === 'both') active.push(rule)
-  const preset = revision ? presetRules(db, chat, true) : undefined
+  const preset = presetRules(db, chat)
   for (const rule of preset?.active ?? []) if (rule.scope === scope || rule.scope === 'both') active.push(rule)
   // Names, personas and rules affect earlier pages. Only depth-sensitive rules depend on new messages.
   const depthLimit = active.reduce(
@@ -88,10 +88,10 @@ export function projections(db: DatabaseSync, chat: ChatCursor, scope: RegexRule
   const version =
     scope === 'display' && (cards.length || preset?.active.length || dynamic)
       ? createHash('sha256')
-          .update(JSON.stringify([revision, depthLimit || dynamic ? chat.revision : 0, defaultModel, active]))
+          .update(JSON.stringify([revision, dynamic ? chat.revision : 0, defaultModel, active]))
           .digest('hex')
       : revision
-  return { revision: version, active, depthLimit }
+  return { revision: version, active, depthLimit, dynamic }
 }
 
 function setSelection(source: Pick<CardRuleSet, 'rules'>, enabled: number[]) {
@@ -111,12 +111,16 @@ export class RegexStore {
   list(chat: ChatCursor): RuleSet {
     const local = readRules(this.db, chat)
     const cards = cardRules(this.db, chat, false).map((c) => c.view)
-    const preset = presetRules(this.db, chat, false)?.view
+    const preset = presetRules(this.db, chat)?.view
     return { ...local, ...(cards.length ? { cards } : {}), ...(preset && { preset }) }
   }
 
   context(chat: ChatCursor) {
     return projections(this.db, chat, 'context').active
+  }
+
+  display(chat: ChatCursor) {
+    return projections(this.db, chat, 'display')
   }
 
   private update(chat: ChatCursor, revision: number, change: (state: RuleSet) => void) {
@@ -144,17 +148,23 @@ export class RegexStore {
     })
   }
 
-  selectPreset(chat: ChatCursor, revision: number, presetId: string, fingerprint: string, enabled: number[]) {
-    return this.update(chat, revision, ({ preset }) => {
+  selectPreset(chat: ChatCursor, revision: number, presetId: string, fingerprint: string, enabled: number[] | null) {
+    return this.update(chat, revision, (state) => {
+      const { preset } = state
       if (!preset || preset.presetId !== presetId || preset.fingerprint !== fingerprint)
         throw new Conflict('REGEX_CONFLICT')
-      setSelection(preset, enabled)
-      if (enabled.length)
+      if (enabled !== null) {
+        setSelection(preset, enabled)
+        preset.mode = 'custom'
         this.db
           .prepare(`INSERT INTO preset_regex(chat_id,preset_id,fingerprint,enabled) VALUES(?,?,?,?)
         ON CONFLICT(chat_id,preset_id) DO UPDATE SET fingerprint=excluded.fingerprint,enabled=excluded.enabled`)
           .run(chat.id, presetId, fingerprint, JSON.stringify(enabled))
-      else this.db.prepare('DELETE FROM preset_regex WHERE chat_id=? AND preset_id=?').run(chat.id, presetId)
+      } else {
+        this.db.prepare('DELETE FROM preset_regex WHERE chat_id=? AND preset_id=?').run(chat.id, presetId)
+        preset.mode = 'default'
+        for (const rule of preset.rules) rule.enabled = rule.defaultEnabled && !rule.problem
+      }
     })
   }
 

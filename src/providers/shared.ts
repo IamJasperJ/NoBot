@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import type { ManagedModel, Publication, PublishedModel } from '../../shared/accounts.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
+import { modelInfo } from './capabilities.ts'
 import type { Vault } from './credentials.ts'
 import { createEndpoints, protectedValues } from './endpoints.ts'
 
@@ -60,7 +61,9 @@ export function sharedModels(vault: Vault) {
   function lookup(id: string) {
     const row = openDatabase().prepare('SELECT * FROM shared_models WHERE id=?').get(id)
     if (!row) throw new DomainError('SHARED_MODEL_UNAVAILABLE')
-    return { profile: endpoint(String(row.endpoint_id)), model: String(row.model), name: String(row.name) }
+    const profile = endpoint(String(row.endpoint_id))
+    const model = String(row.model)
+    return { profile, model, name: String(row.name), info: modelInfo(vault, profile.id, model) }
   }
   function connection(id: string) {
     const { profile } = lookup(id)

@@ -49,7 +49,16 @@ export function initializeChatDatabase(db: DatabaseSync) {
   })
 }
 
+// Lookup metadata by ID without reading overflow pages of large embedded books.
+// Read indexes are derived from existing values and are safe to rebuild on a private snapshot.
+export const readIndexes = `
+  CREATE INDEX IF NOT EXISTS character_profile ON characters(
+    id,updated_at,name,avatar,json_extract(definition,'$.v3.nickname')
+  );
+`
+
 const additionalSchema = `
+  ${readIndexes}
   ${modelLibrarySchema}
   ${illustrationSchema}
   ${generatedImageSchema}

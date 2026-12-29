@@ -1,7 +1,8 @@
 import { createRequire } from 'node:module'
 import type { Tiktoken } from 'tiktoken'
 
-export type Encoding = 'cl100k_base' | 'o200k_base'
+import type { TokenEncoding } from '../../shared/endpoints.ts'
+export type Encoding = TokenEncoding
 export type TokenRequest = { encoding: Encoding; text: string; ids?: boolean }
 export type Count = { tokens: number; segmented: boolean; ids?: Uint32Array }
 

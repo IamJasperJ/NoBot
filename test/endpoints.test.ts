@@ -355,3 +355,124 @@ test('Overlapping private headers are redacted and changing URL resets credentia
     assert.ok(call.path.startsWith(old ? '/original/' : '/other/'))
   }
 })
+
+test('Missing provider limits follow the preset per field and the wire request matches preview', async (t) => {
+  const { api, mock, host, store } = await fixture(t)
+  const calls: { model: string; max_tokens: number; messages: unknown[] }[] = []
+  let reported = true
+  mock.on('request', async (req, res) => {
+    if (req.url?.endsWith('/models'))
+      return res.end(
+        JSON.stringify({
+          data: [
+            { id: 'alias' },
+            { id: 'partial', context_length: 100000 },
+            {
+              id: 'limited',
+              ...(reported
+                ? { context_window: 120000, top_provider: { max_completion_tokens: 4096 }, tokenizer: 'o200k_base' }
+                : {}),
+            },
+            { id: 'invalid', max_tokens: -1, context_length: 1e30, tokenizer: 'unknown' },
+          ],
+        }),
+      )
+    let body = ''
+    for await (const chunk of req) body += chunk
+    calls.push(JSON.parse(body))
+    const chunk = {
+      id: 'ok',
+      object: 'chat.completion.chunk',
+      model: 'alias',
+      created: 1,
+      choices: [{ index: 0, delta: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }],
+    }
+    res
+      .writeHead(200, { 'content-type': 'text/event-stream' })
+      .end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`)
+  })
+  const endpoint = await api('/endpoints', 'POST', { name: 'Caps', baseUrl: host, apiKey: 'sk-test-source' }, 201)
+  const list = `/providers/${endpoint.id}/models`
+  await api(list, 'POST')
+  const preset = store.prompts.create({
+    ...store.prompts.get('tavern').preset,
+    generation: { contextWindow: 2000000, maxTokens: 30000 },
+  })
+  const model = (name: string) => `${endpoint.id}/${name}`
+  const chat = store.start(1, { actors: [], muted: [] }, { model: model('alias'), promptPreset: preset.id })
+  const session = new ChatSession(store, chat, null, 'visible')
+  const preview = (name: string) => session.preview(model(name), { type: 'ask', text: 'hello' })
+  const unknown = preview('alias')
+  assert.partialDeepStrictEqual(unknown.budget, {
+    window: 2000000,
+    output: 30000,
+    windowSource: 'preset',
+    outputSource: 'preset',
+  })
+  assert.partialDeepStrictEqual(preview('invalid').budget, { window: 2000000, output: 30000 })
+  assert.partialDeepStrictEqual(preview('partial').budget, {
+    window: 100000,
+    output: 30000,
+    windowSource: 'provider',
+    outputSource: 'preset',
+  })
+  assert.partialDeepStrictEqual(preview('limited').budget, { window: 120000, output: 4096 })
+  assert.equal(preview('limited').encoding, 'o200k_base')
+  await session.ask(model('alias'), 'hello')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0]?.max_tokens, 30000)
+  assert.deepEqual(calls[0]?.messages, unknown.messages)
+  reported = false
+  await api(list, 'POST')
+  assert.partialDeepStrictEqual(preview('limited').budget, { window: 2000000, output: 30000 })
+})
+
+test('A model override follows only its endpoint and model, retains auth and clears on a URL change', async (t) => {
+  const { api, host, mock, store } = await fixture(t)
+  mock.on('request', (_, res) =>
+    res.end(JSON.stringify({ data: [{ id: 'org/a', context_length: 48000 }, { id: 'org/b' }] })),
+  )
+  const ep = await api(
+    '/endpoints',
+    'POST',
+    { name: 'limits-override', baseUrl: host, apiKey: 'sk-test-123', headers: { 'X-Special': 'private-value' } },
+    201,
+  )
+  const route = `/endpoints/${ep.id}/limits`
+  const get = (name: string) => api(`/providers/capabilities?model=${ep.id}/org/${name}`, 'GET')
+  const data = {
+    model: 'org/a',
+    revision: ep.revision,
+    limits: { contextWindow: 64000, maxTokens: 6000, encoding: 'o200k_base' },
+  }
+  await api(route, 'PUT', { ...data, limits: { maxTokens: 1024, contextWindow: 512 } }, 400)
+  await api(route, 'PUT', { ...data, model: 'private-value' }, 400)
+  await api(route, 'PUT', { ...data, limits: { encoding: 'custom' } }, 400)
+  const saved = await api(route, 'PUT', data)
+  await api(route, 'PUT', data, 409)
+  assert.partialDeepStrictEqual(await get('a'), { contextWindow: 64000, windowSource: 'model', encoding: 'o200k_base' })
+  assert.partialDeepStrictEqual(await get('b'), { windowSource: 'connection', maxTokens: 8192 })
+  assert.equal(store.catalog.endpoints.endpointKey(ep.id).headers['X-Special'], 'private-value')
+  await api(`/providers/${ep.id}/models`, 'POST')
+  assert.partialDeepStrictEqual(await get('a'), {
+    contextWindow: 48000,
+    windowSource: 'provider',
+    maxTokens: 6000,
+    outputSource: 'model',
+  })
+  const cleared = await api(route, 'PUT', { model: 'org/a', revision: saved.revision, limits: null })
+  assert.partialDeepStrictEqual(await get('a'), {
+    contextWindow: 48000,
+    windowSource: 'provider',
+    outputSource: 'connection',
+  })
+  const again = await api(route, 'PUT', { ...data, revision: cleared.revision })
+  await api(`/endpoints/${ep.id}`, 'PUT', {
+    name: 'moved',
+    baseUrl: `${host}/next`,
+    revision: again.revision,
+    apiKey: 'sk-test-456',
+  })
+  assert.partialDeepStrictEqual(await get('a'), { windowSource: 'connection', outputSource: 'connection', info: {} })
+  assert.equal((await get('a')).encoding, undefined)
+})

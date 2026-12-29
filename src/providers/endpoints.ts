@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { z } from 'zod'
-import { type Endpoint, endpointBase } from '../../shared/endpoints.ts'
+import { connectionDefaults, type Endpoint, endpointBase } from '../../shared/endpoints.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
+import { contextWindow, forgetModels, type limitChange, maxTokens, overrideLimits } from './capabilities.ts'
 import type { Vault } from './credentials.ts'
 import { validateEndpoint } from './network.ts'
 
@@ -69,8 +70,8 @@ export const endpointInput = requestSettings.extend({
   baseUrl: z.string().trim().min(1).max(2048),
   apiKey: z.string().trim().min(1).max(10000).optional(),
   headers: headers.optional(),
-  contextWindow: z.number().int().min(256).max(10_000_000).default(65536),
-  maxTokens: z.number().int().min(1).max(1_000_000).default(8192),
+  contextWindow: contextWindow.default(connectionDefaults.contextWindow),
+  maxTokens: maxTokens.default(connectionDefaults.maxTokens),
 })
 
 const columns = `e.id,e.name,e.base_url AS baseUrl,e.context_window AS contextWindow,e.max_tokens AS maxTokens,e.revision,
@@ -142,6 +143,8 @@ export function createEndpoints(vault: Vault, restricted: boolean) {
       if (auth === 'bearer' && !apiKey) throw new DomainError('ENDPOINT_KEY_REQUIRED')
       const custom = input.headers ?? saved?.headers ?? {}
       const names = Object.keys(custom).map((k) => k.toLowerCase())
+      if (!saved) forgetModels(db, id)
+      else if (input.apiKey || input.headers || auth !== prior?.auth) forgetModels(db, id, true)
       const settings = {
         auth,
         body: input.body ?? (saved ? prior?.body : undefined),
@@ -171,6 +174,22 @@ export function createEndpoints(vault: Vault, restricted: boolean) {
       return endpoint(id)
     })
   }
+  // A model override belongs to this URL and connection revision, including published models.
+  function setModelLimits(id: string, change: z.infer<typeof limitChange>) {
+    const { revision, model, limits } = change
+    if (limits?.maxTokens != null && limits.contextWindow != null && limits.maxTokens >= limits.contextWindow)
+      throw new DomainError('INVALID_GENERATION_BUDGET')
+    return write(undefined, (db) => {
+      const prior = endpoint(id)
+      if (prior.revision !== revision) throw new Conflict('ENDPOINT_CONFLICT')
+      if (id.length + model.length + 1 > 200 || redactEndpointKeys(model) !== model)
+        throw new DomainError('INVALID_MODEL_NAME')
+      overrideLimits(db, id, change)
+      db.prepare('UPDATE endpoints SET revision=revision+1 WHERE id=?').run(id)
+      return endpoint(id)
+    })
+  }
+
   function removeEndpoint(id: string, revision: number, used: () => boolean) {
     return write(undefined, (db) => {
       if (used() || db.prepare('SELECT 1 FROM shared_models WHERE endpoint_id=?').get(id))
@@ -178,6 +197,7 @@ export function createEndpoints(vault: Vault, restricted: boolean) {
       if (!db.prepare('DELETE FROM endpoints WHERE id=? AND revision=?').run(id, revision).changes)
         throw new Conflict('ENDPOINT_CONFLICT')
       db.prepare('DELETE FROM endpoint_options WHERE endpoint=?').run(id)
+      forgetModels(db, id)
     })
   }
 
@@ -192,5 +212,5 @@ export function createEndpoints(vault: Vault, restricted: boolean) {
     return message
   }
 
-  return { listEndpoints, endpoint, endpointKey, saveEndpoint, removeEndpoint, redactEndpointKeys }
+  return { listEndpoints, endpoint, endpointKey, saveEndpoint, setModelLimits, removeEndpoint, redactEndpointKeys }
 }

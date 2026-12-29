@@ -145,3 +145,77 @@ test('Revoked or expired grants stop even unchanged text from reaching a dialogu
   await page.getByText('插件未获授权或授权已过期。', { exact: true }).waitFor()
   assert.equal(await frame.locator('output').innerText(), 'ready')
 })
+
+test('A history-aware panel can filter a swipe without changing the branch or exposing a new user turn', async (t) => {
+  const requests = []
+  const { base, page, post } = await fixture(
+    t,
+    async (req, res) => {
+      let body = ''
+      for await (const chunk of req) body += chunk
+      requests.push(JSON.parse(body).messages)
+      const chunk = {
+        id: 'reply',
+        object: 'chat.completion.chunk',
+        created: 1,
+        model: 'test',
+        choices: [{ index: 0, delta: { role: 'assistant', content: 'Another reply' }, finish_reason: 'stop' }],
+      }
+      res
+        .writeHead(200, { 'content-type': 'text/event-stream' })
+        .end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`)
+    },
+    async (root) => {
+      const id = 'tavern-bridge'
+      const path = join(root, id)
+      await mkdir(path)
+      await writeFile(
+        join(path, 'manifest.json'),
+        JSON.stringify({ id, apiVersion: 1, name: 'Projection', version: '1' }),
+      )
+      const panel = {
+        title: 'Projection',
+        start: 'preset',
+        filters: ['dialogue', 'history'],
+        permissions: ['messages.read', 'preset.read'],
+        html: `<script>
+      NoBot.prepare(async (value,{operation,revision})=>{
+        if(operation.type!=='retry'||value.text)throw Error('Unexpected trigger')
+        const {result}=await NoBot.data('messages.read',{through:operation.id},revision)
+        return {history:[{id:result.messages[0].id,text:null}]}
+      })
+      NoBot.ready()
+      </script>`,
+      }
+      await writeFile(join(path, 'index.mjs'), `export function activate({panel}){panel(${JSON.stringify(panel)})}`)
+    },
+  )
+  const actor = await post('/characters', { name: 'Guide' })
+  const preset = await post('/prompt-presets/import', {
+    source: {
+      main_prompt: 'Stay in character',
+      extensions: { tavern_helper: { scripts: [{ type: 'script', name: 'Read', content: 'example', enabled: true }] } },
+    },
+  })
+  const chat = await post('/worlds/1/chats', {
+    roster: { actors: [actor.id], muted: [] },
+    options: { model: 'compatible/test', promptPreset: preset.id },
+    history: ['First input', 'First reply', 'Next input', 'Current reply']
+      .map((mes, i) => JSON.stringify({ name: i % 2 ? 'Guide' : 'User', is_user: i % 2 === 0, mes }))
+      .join('\n'),
+  })
+  await post('/plugins/tavern-bridge', { revision: 0, enabled: true, values: {} }, 'PUT')
+  await page.goto(base)
+  const button = (name) => page.getByRole('button', { name, exact: true })
+  await button('生成新备选').click()
+  await page.getByText('Another reply', { exact: true }).waitFor()
+  assert.equal(requests.length, 1)
+  assert.doesNotMatch(JSON.stringify(requests), /First input|Current reply/)
+  assert.match(JSON.stringify(requests), /First reply.*Next input/)
+  const read = async () =>
+    (await (await apiFetch(`${base}/api/worlds/1/chats/${chat.id}`)).json()).messages.map((m) => m.content)
+  assert.deepEqual(await read(), ['First input', 'First reply', 'Next input', 'Another reply'])
+  await button('上一版').click()
+  await page.getByText('Current reply', { exact: true }).waitFor()
+  assert.deepEqual(await read(), ['First input', 'First reply', 'Next input', 'Current reply'])
+})

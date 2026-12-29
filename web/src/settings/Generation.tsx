@@ -12,6 +12,7 @@ import {
 } from '@fortawesome/free-solid-svg-icons'
 import { useQueryClient } from '@tanstack/react-query'
 import { Fragment, useRef, useState } from 'react'
+import { effectiveBudget } from '../../../shared/endpoints.ts'
 import { exportCompletion, type ImportReport } from '../../../shared/prompt-exchange.ts'
 import type { GenerationSettings, generationCapabilities } from '../../../src/prompt/generation.ts'
 import type { Preset } from '../../../src/prompt/preset.ts'
@@ -21,7 +22,7 @@ import type { Look } from '../appearance.ts'
 import { IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
 import { presetPath as path, usePreset } from '../queries/presets.ts'
-import { Completion } from './Completion.tsx'
+import { Completion, Reasoning } from './Completion.tsx'
 import { Amount, Choice, Drawer, readJSON, saveJSON, Toggle, useDraft } from './controls.tsx'
 import { CharacterFields, FormatGrid, MessageFields, QuickPrompts, StopSequences, Templates } from './Formats.tsx'
 import { MacroBrowser } from './MacroBrowser.tsx'
@@ -119,6 +120,7 @@ function PresetEditor({
   const { data: caps, error } = useData<Capabilities>(`/providers/capabilities?model=${encodeURIComponent(model)}`)
   const update = (values: Partial<Preset>) => set({ ...data, preset: { ...preset, ...values } })
   const g = preset.generation ?? {}
+  const effective = caps && effectiveBudget(caps, g.contextWindow, g.maxTokens ?? app.settings.maxTokens)
   const stopNote = unsupported('stop')
   const defaultSampling = world.rules.isDefault ? 'standard' : 'extended'
   const editor = { preset, update }
@@ -227,7 +229,12 @@ function PresetEditor({
   }
   function slider(key: keyof typeof sample) {
     const [label, min, max, range] = sample[key]
-    const limit = key === 'contextWindow' || key === 'maxTokens' ? caps?.[key] : undefined
+    const limit =
+      key === 'contextWindow' && caps?.windowSource !== 'connection'
+        ? caps?.contextWindow
+        : key === 'maxTokens' && caps?.outputSource !== 'connection'
+          ? caps?.maxTokens
+          : undefined
     const inherit =
       key === 'contextWindow'
         ? caps?.contextWindow
@@ -250,7 +257,7 @@ function PresetEditor({
         />
         {limit !== undefined && (g[key] ?? 0) > limit && (
           <small>
-            {t('模型上限')} · {limit}
+            {t('实际受限于')} · {limit}
           </small>
         )}
       </Fragment>
@@ -356,17 +363,26 @@ function PresetEditor({
         {look ? (
           <>
             <div className="row">
-              <Toggle value={unlocked} label={t('解锁上下文上限')} change={unlock} />
-              <small>{t('滑块范围可超出模型上限。')}</small>
+              <Toggle value={unlocked} label={t('扩大滑块范围')} change={unlock} />
+              <small>{t('只改变滑块范围，不改变已有上限。')}</small>
             </div>
             {slider('contextWindow')}
             {slider('maxTokens')}
-            {caps && (
-              <small>
-                {caps.label} · {t('模型上限')} {caps.contextWindow} / {caps.maxTokens}
-              </small>
+            {caps && effective && (
+              <>
+                <small>
+                  {caps.label} · {t('有效窗口')} {effective.window} · {t('预留回复')} {effective.output}
+                </small>
+                {(caps.windowSource === 'connection' || caps.outputSource === 'connection') && (
+                  <small>
+                    {t('上游未声明时优先使用预设。预设留空时才使用这些默认值。')} {caps.contextWindow} /{' '}
+                    {caps.maxTokens}
+                  </small>
+                )}
+              </>
             )}
             <small>{t('留空沿用默认值。')}</small>
+            <Reasoning {...editor} levels={caps?.reasoningLevels} />
             <hr />
             <div>
               <Toggle label={t('流式传输')} value={look.value.stream} change={(stream) => look.change({ stream })} />

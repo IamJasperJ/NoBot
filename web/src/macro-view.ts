@@ -1,4 +1,4 @@
-import type { BrowserContext } from '../../shared/generation.ts'
+import type { BrowserContext, Operation } from '../../shared/generation.ts'
 import type { Chat } from './api.ts'
 import { projection } from './plugins/filters.ts'
 
@@ -16,6 +16,6 @@ export function browserContext(chat: Chat): Omit<BrowserContext, 'projection'> {
   return { isMobile: compact.matches, firstDisplayed: firstRows.get(chat) }
 }
 
-export async function generationContext(chat: Chat, text?: string, preview = true): Promise<BrowserContext> {
-  return { ...browserContext(chat), projection: await projection(chat, text, preview) }
+export async function generationContext(chat: Chat, operation: Operation, preview = true): Promise<BrowserContext> {
+  return { ...browserContext(chat), projection: await projection(chat, operation, preview) }
 }

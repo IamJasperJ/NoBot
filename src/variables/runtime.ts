@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { HookTool } from '../hooks/tools.ts'
 import { DomainError } from '../i18n/index.ts'
-import { addValue, isSharedRead, readKey, scopeMacros, setKey } from './macros.ts'
+import { addValue, isSharedRead, readKey, type readScope, scopeMacros, setKey } from './macros.ts'
 import {
   type Variable,
   type VariableChange,
@@ -32,8 +32,8 @@ export class VariableTurn {
   private readonly state: VariableView
   private readonly entries: Map<string, Variable>
   private characters: number
-  private readonly scoped?: (name: string, args: readonly string[]) => string | undefined
-  constructor(state: VariableView, scoped?: (name: string, args: readonly string[]) => string | undefined) {
+  private readonly scoped?: ReturnType<typeof readScope>
+  constructor(state: VariableView, scoped?: ReturnType<typeof readScope>) {
     this.scoped = scoped
     this.state = state
     this.characters = state.entries.reduce((n, entry) => n + entry.value.length, 0)
@@ -50,6 +50,11 @@ export class VariableTurn {
     if (value === null) this.entries.delete(id)
     else this.entries.set(id, { characterId, name, value })
     this.characters = size
+  }
+
+  // Only ordered template blocks get a local overlay without a persistent write grant.
+  forPreset(characterId: string | null, temporaryOnly: boolean) {
+    return this.speaker(characterId, temporaryOnly || !this.state.macros)
   }
 
   // Later speakers can read prior turns. Each speaker has access only to their own private variables.
@@ -177,6 +182,10 @@ export class VariableTurn {
       tool,
       writes,
       resolve,
+      publicState: () => ({
+        entries: [...this.entries.values()].filter((entry) => entry.characterId === null),
+        documents: this.scoped?.snapshot(),
+      }),
       // Only a matched entry body receives this resolver. Keys, user messages and card fields stay read-only.
       evaluateLore(source: string, render: (resolver: typeof resolve) => string) {
         const local = new Map<string, VariableChange>()

@@ -61,6 +61,19 @@ export class TokenMeter {
     return this.#failed || this.#segmented ? 'mixed' : 'local'
   }
 
+  // Only local counters may see a batch. Registered counters observe exactly
+  // the same ordered fragments as the final allocator.
+  *prefetch(texts: string[]) {
+    if (typeof this.#count === 'function') return
+    const pending = [...new Set(texts.filter((text) => text && !this.#cache.has(text)))]
+    if (!pending.length) return
+    const results = yield* this.#count.measureMany(pending)
+    for (const [i, result] of results.entries()) {
+      this.#segmented ||= result.segmented
+      this.remember(pending[i]!, result.tokens)
+    }
+  }
+
   // Undefined tells the caller to use the UTF-8 estimator. Stop calling a failing counter for this speaker.
   measure(text: string) {
     return finish(this.count(text))

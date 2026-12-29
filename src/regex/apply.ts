@@ -1,4 +1,4 @@
-import { Script } from 'node:vm'
+import { createContext, Script } from 'node:vm'
 import {
   type CardRuleView,
   importedPatternLimit,
@@ -10,12 +10,16 @@ import { expandTemplate, hasMacros, splitTemplate } from '../macros/engine.ts'
 import { participantNames } from '../macros/names.ts'
 import { isSharedRead } from '../variables/macros.ts'
 import { variableName } from '../variables/schema.ts'
+import type { Bindings } from './bindings.ts'
+import type { ProjectionCache } from './cache.ts'
 
 type Role = 'user' | 'assistant'
 type Transform = (role: Role, text: string, depth?: number, speakerId?: string | null) => string
 const limit = 128 * 1024
 
 export interface MacroRenderer {
+  cache?: ProjectionCache
+  snapshot?: (ids: Set<string>) => Bindings
   speakers?: () => readonly string[]
   (
     text: string,
@@ -29,11 +33,12 @@ export interface MacroRenderer {
 export type ProjectionRule = Pick<CardRuleView, 'role' | 'scope' | 'minDepth' | 'maxDepth'> &
   Pick<RegexRule, 'pattern' | 'flags' | 'replacement' | 'substituteRegex'> & {
     origin?: 'card' | 'preset'
+    name?: string
     speakerId?: string
     names: { char: string; user: string }
     trimStrings: string[]
   }
-type Rule = RegexRule | ProjectionRule
+export type Rule = RegexRule | ProjectionRule
 type Capture = number | { group: string }
 const matchToken = /^\{\{\s*match\s*\}\}$/i
 const containsMatch = /\{\{\s*match\s*\}\}/i
@@ -72,11 +77,24 @@ export function validateRule(rule: Rule) {
   compileRule(rule, standalone(rule, true))
 }
 
+// A leading all-character star can already reach every later start. Retrying from
+// each offset makes a missing delimiter quadratic. Keep normal search for alternatives
+// and backreferences, where changing the starting offset can change which match wins.
+function coversLaterStarts(source: string, flags: string) {
+  const prefix = /^(?:\((\[[\\sS]+\]|\.)\*\??\)(?![?*+{])|(\[[\\sS]+\]|\.)\*)/.exec(source)
+  const atom = prefix?.[1] ?? prefix?.[2]
+  return (
+    (atom === '[\\s\\S]' || atom === '[\\S\\s]' || (atom === '.' && flags.includes('s'))) &&
+    !/\||\\(?:[1-9]|k<)/.test(source)
+  )
+}
+
 function expression(pattern: string, flags: string, maxLength: number) {
   if (pattern.length > maxLength) throw new DomainError('REGEX_OUTPUT_LIMIT')
   if (!pattern || !/^[gimsu]*$/.test(flags)) throw new DomainError('REGEX_INVALID')
   try {
-    return new RegExp(pattern, flags.includes('g') ? flags : `${flags}g`)
+    const global = flags.includes('g') ? flags : `${flags}g`
+    return new RegExp(pattern, coversLaterStarts(pattern, flags) ? `${global}y` : global)
   } catch {
     throw new DomainError('REGEX_INVALID')
   }
@@ -169,14 +187,31 @@ export function compileRule(rule: Rule, render?: MacroRenderer, speakerId?: stri
   }
 }
 
-// Run a fixed host call under one timeout per page or prompt. User input never becomes executable code.
+// Only static programs are reusable. Never retain a renderer, variable or message in this cache.
+const compiledRules = new Map<string, ReturnType<typeof compileRule>>()
+function staticRule(rule: Rule) {
+  const key = JSON.stringify(rule)
+  const cached = compiledRules.get(key)
+  if (cached) return cached
+  const apply = compileRule(rule)
+  if (compiledRules.size >= 64) compiledRules.delete(compiledRules.keys().next().value!)
+  compiledRules.set(key, apply)
+  return apply
+}
+
+export const growthLimit = 2 * 1024 * 1024
 const batch = new Script('project()')
-export function applyRules<T>(rules: Rule[], work: (transform: Transform) => T, render?: MacroRenderer): T {
+// The wall-clock guard covers a single short slice. Leave room for scheduler
+// preemption and first-use compilation even on a busy mobile CPU.
+const deadlineMs = 120
+export function ruleProjector(rules: Rule[], render?: MacroRenderer) {
+  let current: Rule | undefined
   // Load shared variables and speakers before matching so database reads do not consume the regex time budget.
   let actors: readonly string[] | undefined
   const compiled = rules.map((rule) => {
+    current = rule
     if (('trimStrings' in rule && rule.origin !== 'preset') || rule.role === 'user' || !dynamic(rule)) {
-      const apply = compileRule(rule, render)
+      const apply = dynamic(rule) ? compileRule(rule, render) : staticRule(rule)
       return { rule, select: () => apply }
     }
     actors ??= render?.speakers?.() ?? []
@@ -193,33 +228,68 @@ export function applyRules<T>(rules: Rule[], work: (transform: Transform) => T, 
     for (const id of actors) select(id)
     return { rule, select }
   })
-  const project = () => {
-    let remaining = 2 * 1024 * 1024
-    return work((role, text, depth, speakerId) => {
-      for (const { rule, select } of compiled) {
-        if (rule.role !== 'both' && rule.role !== role) continue
-        if ('trimStrings' in rule) {
-          if (role === 'assistant' && rule.speakerId !== undefined && speakerId !== rule.speakerId) continue
-          if (
-            depth !== undefined &&
-            ((rule.minDepth !== null && depth < rule.minDepth) || (rule.maxDepth !== null && depth > rule.maxDepth))
-          )
-            continue
-        }
-        // Cache chat rules by original speaker. Card rules stay bound to the character that enabled them.
-        const next = select(role === 'assistant' ? (speakerId ?? null) : null)(text)
-        remaining -= Math.max(0, next.length - text.length)
-        if (remaining < 0) throw new DomainError('REGEX_OUTPUT_LIMIT')
-        text = next
+  let remaining = growthLimit
+  const transform: Transform = (role, text, depth, speakerId) => {
+    for (const { rule, select } of compiled) {
+      if (rule.role !== 'both' && rule.role !== role) continue
+      if ('trimStrings' in rule) {
+        if (role === 'assistant' && rule.speakerId !== undefined && speakerId !== rule.speakerId) continue
+        if (
+          depth !== undefined &&
+          ((rule.minDepth !== null && depth < rule.minDepth) || (rule.maxDepth !== null && depth > rule.maxDepth))
+        )
+          continue
       }
-      return text
-    })
+      // Cache chat rules by original speaker. Card rules stay bound to the character that enabled them.
+      current = rule
+      const next = select(role === 'assistant' ? (speakerId ?? null) : null)(text)
+      remaining -= Math.max(0, next.length - text.length)
+      if (remaining < 0) throw new DomainError('REGEX_OUTPUT_LIMIT')
+      text = next
+    }
+    return text
   }
-  try {
-    return batch.runInNewContext({ project }, { timeout: 32, contextCodeGeneration: { strings: false, wasm: false } })
-  } catch (error) {
-    if (error && typeof error === 'object' && 'code' in error && error.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT')
-      throw new DomainError('REGEX_TIMEOUT')
-    throw error
+  const context = compiled.length ? createContext({}, { codeGeneration: { strings: false, wasm: false } }) : undefined
+  function run<T>(work: (apply: Transform) => T): T {
+    if (!context) return work(transform)
+    context.project = () => work(transform)
+    try {
+      return batch.runInContext(context, { timeout: deadlineMs })
+    } catch (error) {
+      if (error && typeof error === 'object' && 'code' in error && error.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT')
+        throw new DomainError('REGEX_TIMEOUT')
+      throw error
+    } finally {
+      delete context.project
+    }
   }
+  function* rows(length: number, project: (apply: Transform, index: number) => void) {
+    let index = 0
+    while (index < length) {
+      // Cooperate with the prompt scheduler after a short time slice. The VM
+      // deadline is independent and still interrupts a single runaway match.
+      const end = Math.min(length, index + 64)
+      const deadline = performance.now() + 4
+      run((apply) => {
+        do {
+          project(apply, index++)
+        } while (index < end && performance.now() < deadline)
+      })
+      if (index < length) yield
+    }
+  }
+  return {
+    run,
+    rows,
+    get current() {
+      return current
+    },
+    get remaining() {
+      return remaining
+    },
+  }
+}
+
+export function applyRules<T>(rules: Rule[], work: (transform: Transform) => T, render?: MacroRenderer): T {
+  return ruleProjector(rules, render).run(work)
 }

@@ -8,14 +8,16 @@ export const regexEn = {
     'Regex is paused. Selections will take effect when you turn it back on.',
   '先执行会话规则，再依次应用角色卡和预设中的规则。': 'Rules run in this order — chat, character card, then preset.',
   预设正则: 'Preset rules',
-  '导入后默认关闭。按预设启用会选中默认开启且受支持的规则。':
-    'Off after import. Choose “Use preset defaults” to enable supported rules selected by the preset.',
+  '正在跟随预设。修改开关只影响当前会话。': 'Using preset defaults. Changes apply only to this chat.',
+  '本会话使用自定义开关。': 'This chat uses a custom selection.',
+  '预设规则已变更，原选择已暂停。请重新选择或恢复跟随预设。':
+    'The preset rules changed. Your selection is paused. Select rules again or restore the defaults.',
   '当前预设没有内置正则。': 'The current preset has no embedded regex rules.',
   已选规则: 'Selected',
   规则来源: 'Rule source',
   开关冲突: 'Conflicting defaults',
   '采用标准预设的开关，同一规则只运行一次。': 'The standard preset takes priority. Duplicate rules run only once.',
-  按预设启用: 'Use preset defaults',
+  恢复跟随预设: 'Restore preset defaults',
   预设已停用: 'Off in preset',
   '包含交互脚本，无法在此运行。': 'Contains an interactive script that cannot run here.',
   静态富文本: 'Static rich text',
@@ -76,5 +78,5 @@ export const regexEn = {
   '正则表达式或标志无效。': 'Invalid regular expression or flags.',
   '正则处理超时，请简化规则。': 'Regular expression timed out. Simplify the rule.',
   '正则替换结果过长，请调整规则。': 'The replacement is too long. Adjust the rule.',
-  '本页显示原文。': 'Showing the original text on this page.',
+  '此条消息显示原文。': 'Showing the original text for this message.',
 }

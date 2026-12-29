@@ -123,7 +123,6 @@ export function Preferences({ look, ...props }: PanelProps & { look: Look }) {
     '历史消息上限',
     '最大回复',
     '温度',
-    '思考强度',
   )
   const toggle = (
     key: 'avatars' | 'time' | 'rounded' | 'follow' | 'stream' | 'actions' | 'userRight' | 'ids' | 'tokens',
@@ -233,7 +232,6 @@ export function Preferences({ look, ...props }: PanelProps & { look: Look }) {
                 () =>
                   request('/app-settings', 'PATCH', {
                     historyLimit: num('historyLimit'),
-                    thinking: form.get('thinking'),
                     temperature: num('temperature'),
                     maxTokens: num('maxTokens'),
                   }),
@@ -274,14 +272,6 @@ export function Preferences({ look, ...props }: PanelProps & { look: Look }) {
                 step="any"
                 defaultValue={settings.temperature ?? ''}
               />
-            </label>
-            <label className="field">
-              {t('思考强度')}
-              <select name="thinking" defaultValue={settings.thinking}>
-                {['off', 'minimal', 'low', 'medium', 'high', 'xhigh'].map((level) => (
-                  <option key={level}>{level}</option>
-                ))}
-              </select>
             </label>
             <small>{t('预设中的参数优先。历史条数不影响已保存的消息。')}</small>
             <button className="primary" disabled={pending || props.busy} type="submit">

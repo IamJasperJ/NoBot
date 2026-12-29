@@ -104,6 +104,7 @@ export class Workspaces {
         'transfer-encoding',
         'sec-fetch-dest',
         'x-nobot-run',
+        'x-nobot-display',
         'if-none-match',
       ]) {
         const value = request.headers.get(name)

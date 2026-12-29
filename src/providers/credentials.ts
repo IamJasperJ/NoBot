@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import type { CredentialStore, OAuthCredential } from '@earendil-works/pi-ai'
 import { DomainError } from '../i18n/index.ts'
 import { databasePath, isBusy, openLocalDatabase } from '../storage/database.ts'
+import { capabilitySchema, forgetModels } from './capabilities.ts'
 
 export type Vault = ReturnType<typeof createVault>
 
@@ -31,6 +32,7 @@ export function createVault(root?: string) {
       headers TEXT NOT NULL CHECK(json_valid(headers)),
       settings TEXT NOT NULL CHECK(json_valid(settings))
     ) STRICT;
+    ${capabilitySchema}
     CREATE TABLE IF NOT EXISTS shared_models (
       id TEXT PRIMARY KEY, endpoint_id TEXT NOT NULL REFERENCES endpoints(id) ON DELETE CASCADE,
       model TEXT NOT NULL, name TEXT NOT NULL COLLATE NOCASE UNIQUE, UNIQUE(endpoint_id,model)
@@ -158,6 +160,7 @@ export function createVault(root?: string) {
 
   function setProviderKey(id: string, config?: { apiKey: string; baseUrl?: string }) {
     return write(undefined, async (db) => {
+      forgetModels(db, id)
       if (config)
         db.prepare('INSERT OR REPLACE INTO provider_keys VALUES(?,?,?)').run(id, config.apiKey, config.baseUrl ?? null)
       else db.prepare('DELETE FROM provider_keys WHERE provider=?').run(id)

@@ -1,5 +1,7 @@
 import { z } from 'zod'
-import { DomainError } from '../i18n/index.ts'
+import { type ModelLimits, tokenEncodings } from '../../shared/endpoints.ts'
+import { Conflict, DomainError } from '../i18n/index.ts'
+import { replaceListings } from './capabilities.ts'
 import { protectedValues } from './endpoints.ts'
 import type { ModelCatalog } from './models.ts'
 import { publicFetch } from './network.ts'
@@ -27,9 +29,33 @@ async function readList(response: Response) {
   return parsed.data.data
 }
 
+// Provider metadata is untrusted. Only publish recognized numeric limits and local encodings.
+function describe(item: object): Partial<ModelLimits> {
+  const value = (record: object, keys: string[], min: number, max: number) => {
+    for (const key of keys) {
+      const n = Reflect.get(record, key)
+      if (typeof n === 'number' && Number.isSafeInteger(n) && n >= min && n <= max) return n
+    }
+  }
+  const top =
+    'top_provider' in item && item.top_provider && typeof item.top_provider === 'object' ? item.top_provider : {}
+  const contextWindow =
+    value(
+      item,
+      ['context_length', 'context_window', 'max_model_len', 'max_context_length', 'contextWindow'],
+      256,
+      10_000_000,
+    ) ?? value(top, ['context_length'], 256, 10_000_000)
+  const outputKeys = ['max_completion_tokens', 'max_output_tokens', 'max_tokens', 'maxTokens']
+  const maxTokens = value(item, outputKeys, 1, 1_000_000) ?? value(top, outputKeys, 1, 1_000_000)
+  const tokenizer = Reflect.get(item, 'tokenizer')
+  return { contextWindow, maxTokens, encoding: tokenEncodings.find((x) => x === tokenizer) }
+}
+
 // Read only the selected connection. Keep its address, credentials and raw response on the server.
 export async function discoverModels(catalog: ModelCatalog, id: string, parent: AbortSignal) {
   if (!id.startsWith('endpoint-') && id !== 'compatible') throw new DomainError('MODEL_LIST_UNAVAILABLE')
+  const revision = id === 'compatible' ? undefined : catalog.endpoints.endpoint(id).revision
   const connection = id === 'compatible' ? undefined : catalog.endpoints.endpointKey(id)
   const { apiKey, baseUrl } = connection ?? (await catalog.providerConfig(id))
   if (!baseUrl || (!connection && !apiKey)) throw new DomainError('MODEL_NOT_CONFIGURED')
@@ -47,7 +73,7 @@ export async function discoverModels(catalog: ModelCatalog, id: string, parent: 
       redirect: 'error',
     })
     const models = await readList(response)
-    const names = new Set<string>()
+    const names = new Map<string, Partial<ModelLimits>>()
     for (const item of models) {
       if (!item || typeof item !== 'object' || !('id' in item) || typeof item.id !== 'string') continue
       const name = item.id
@@ -58,10 +84,20 @@ export async function discoverModels(catalog: ModelCatalog, id: string, parent: 
         secrets.some((s) => name === s || (s.length >= 8 && name.includes(s)))
       )
         continue
-      names.add(name)
+      if (!names.has(name)) names.set(name, describe(item))
     }
     if (!names.size) throw new DomainError('MODEL_LIST_FORMAT')
-    return [...names].sort()
+    // Replace only this connection's snapshot. A late response must not follow a credential change.
+    await catalog.vault.write(parent, (db) => {
+      if (revision !== undefined) {
+        if (catalog.endpoints.endpoint(id).revision !== revision) throw new Conflict('ENDPOINT_CONFLICT')
+      } else {
+        const saved = catalog.vault.readProviderKey(id)
+        if (!saved || saved.baseUrl !== baseUrl || saved.apiKey !== apiKey) throw new Conflict('ENDPOINT_CONFLICT')
+      }
+      replaceListings(db, id, names)
+    })
+    return [...names.keys()].sort()
   } catch (error) {
     if (error instanceof DomainError) throw error
     if (timeout.aborted) throw new DomainError('MODEL_LIST_TIMEOUT')

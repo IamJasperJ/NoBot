@@ -324,14 +324,15 @@ export const pluginPanel = z
       .refine((keys) => new Set(keys).size === keys.length)
       .default([]),
     filters: z
-      .array(z.enum(['dialogue', 'display']))
-      .max(2)
+      .array(z.enum(['dialogue', 'history', 'display']))
+      .max(3)
       .optional(),
     permissions: panelAccess.optional(),
     start: z.literal('preset').optional(),
     events: z.array(z.enum(frontendEvents)).max(frontendEvents.length).optional(),
   })
   .refine((p) => !p.start || p.permissions?.includes('preset.read'))
+  .refine((p) => !p.filters?.includes('history') || p.filters.includes('dialogue'))
   .refine((p) => !!p.html.trim() && (!p.filters?.length || p.permissions?.includes('messages.read')))
 export type PluginPanel = z.infer<typeof pluginPanel>
 export type PluginView = PluginManifest &

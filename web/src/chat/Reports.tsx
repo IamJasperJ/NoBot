@@ -3,7 +3,106 @@ import { useId, useState } from 'react'
 import type { PromptReport } from '../../../src/prompt/compile.ts'
 import { type Chat, chatPath, request } from '../api.ts'
 import { useT } from '../i18n.ts'
+import { useDisplay } from '../plugins/filters.ts'
+import { describeSections } from '../plugins/markup.ts'
 import './reports.css'
+
+const sources = {
+  connection: '连接默认值',
+  preset: '预设',
+  preferences: '用户设置',
+  automatic: '自动',
+  catalog: '模型目录',
+  model: '单独设置',
+  provider: '上游声明',
+  shared: '共享设置',
+} as const
+const reasons: Record<string, string> = {
+  disabled: '未启用',
+  trigger: '触发条件不符',
+  budget: '上下文不足',
+  hook: '插件排除',
+  cardBudget: '超过本书预算',
+  loreBudget: '超过世界书总预算',
+  probability: '概率未命中',
+  cooldown: '冷却中',
+  delay: '延迟激活',
+  regexTimeout: '正则超时',
+}
+
+function Coverage({ report }: { report: PromptReport }) {
+  const t = useT()
+  const { coverage, budget } = report
+  const omitted = report.excluded.filter(
+    (e) => e.reason === 'budget' || e.reason === 'loreBudget' || e.reason === 'cardBudget',
+  )
+  return (
+    <>
+      {budget.windowSource && (
+        <small>
+          {t('窗口来源')} · {t(sources[budget.windowSource])}
+          {budget.requestedWindow != null &&
+            budget.requestedWindow !== budget.window &&
+            ` (${budget.requestedWindow} → ${budget.window})`}
+          {' · '}
+          {t('回复来源')} · {t(sources[budget.outputSource])}
+          {budget.requestedOutput != null &&
+            budget.requestedOutput !== budget.output &&
+            ` (${budget.requestedOutput} → ${budget.output})`}
+        </small>
+      )}
+      {coverage ? (
+        <div className="history-coverage">
+          <strong>
+            {t('当前分支历史')} · {coverage.included} / {coverage.total}
+          </strong>
+          {coverage.included > 0 && (
+            <small>
+              {t('首尾消息')} #{coverage.first} – #{coverage.last}
+            </small>
+          )}
+          {!!coverage.unloaded && (
+            <small>
+              {t(coverage.limit == null ? '预算预读截断' : '历史条数限制')} · {coverage.unloaded}
+            </small>
+          )}
+          {!!coverage.trimmed && (
+            <small>
+              {t('组装时裁剪')} · {coverage.trimmed}
+            </small>
+          )}
+          {!!coverage.removed && (
+            <small>
+              {t('插件从本次请求移除')} · {coverage.removed}
+            </small>
+          )}
+          {!!coverage.filtered && (
+            <small>
+              {t('过滤或空消息')} · {coverage.filtered}
+            </small>
+          )}
+        </div>
+      ) : (
+        (report.historyTruncated || report.omittedMessages > 0) && (
+          <small>{t('部分历史因上下文预算或条数限制未发送。')}</small>
+        )
+      )}
+      {!!omitted.length && (
+        <details>
+          <summary>
+            {t('因预算未发送')} · {omitted.length}
+          </summary>
+          {omitted.map((e, i) => (
+            <div key={i} className="prompt-stat">
+              <span>{e.label || e.id}</span>
+              <small>{t(reasons[e.reason]!)}</small>
+            </div>
+          ))}
+        </details>
+      )}
+    </>
+  )
+}
 
 const counting = { local: '本地分词', mixed: '分词与估算', estimate: '估算' }
 
@@ -27,9 +126,7 @@ export function Diagnostics({ report }: { report: PromptReport }) {
           · {t('缓存写入')} {usage.cacheWrite}
         </small>
       )}
-      {(report.historyTruncated || report.omittedMessages > 0) && (
-        <small>{t('部分历史因上下文预算或条数限制未发送。')}</small>
-      )}
+      <Coverage report={report} />
       {!!report.unsupportedGeneration.length && (
         <p>
           {t('未采用参数')} · {report.unsupportedGeneration.join(', ')}
@@ -48,7 +145,7 @@ export function Diagnostics({ report }: { report: PromptReport }) {
         {report.placements.map((p, i) => (
           <div className="prompt-stat" key={i}>
             <span>
-              #{p.message + 1} · {p.id} · {p.requested !== p.role ? `${p.requested} → ${p.role}` : p.role}
+              #{p.message + 1} · {p.label || p.id} · {p.requested !== p.role ? `${p.requested} → ${p.role}` : p.role}
             </span>
             <strong>{p.tokens} tokens</strong>
             <small>{[p.source, p.placement, p.reason].filter(Boolean).join(' · ')}</small>
@@ -60,11 +157,12 @@ export function Diagnostics({ report }: { report: PromptReport }) {
           {t('世界书命中')} · {report.activated.length}
         </summary>
         <small>{t('命中后仍可能因预算或预设被排除。')}</small>
-        {report.activated.map(({ key, title, reason, position }) => (
+        {report.activated.map(({ key, title, reason, position, status }) => (
           <div className="prompt-stat" key={key}>
             <span>{title || key}</span>
             <strong>{reason}</strong>
             <small>
+              {status && <>{t(status === 'included' ? '已注入' : status === 'variable' ? '仅变量' : '未注入')} · </>}
               {position} · {key}
             </small>
           </div>
@@ -75,12 +173,10 @@ export function Diagnostics({ report }: { report: PromptReport }) {
           <summary>
             {t('已排除')} · {report.excluded.length}
           </summary>
-          {report.excluded.map(({ id, reason }, i) => (
+          {report.excluded.map(({ id, reason, label }, i) => (
             <div className="prompt-stat" key={i}>
-              <span>{id}</span>
-              <strong>
-                {reason === 'cardBudget' ? t('超过本书预算') : reason === 'loreBudget' ? t('超过世界书总预算') : reason}
-              </strong>
+              <span>{label || id}</span>
+              <strong>{t(reasons[reason] ?? reason)}</strong>
             </div>
           ))}
         </details>
@@ -170,7 +266,40 @@ function Compare({ before, after }: { before: PromptReport; after: PromptReport 
   )
 }
 
-export type ReportSource = { messageId: number } | { runId: string }
+type Line = Chat['messages'][number]
+
+function ResponseFormat({ chat, line, report }: { chat: Chat; line: Line; report: PromptReport }) {
+  const t = useT()
+  const tags = useDisplay(chat.cursor.id)
+  const rules = chat.streamSections?.filter((s) => !s.speakerId || s.speakerId === line.speakerId) ?? []
+  const { first, sections } = describeSections(line.content, [...(tags ?? []), ...rules])
+  const prefill = report.placements.find((p) => p.id === 'assistantPrefill' || p.id === 'continuePrefill')
+  return (
+    <details>
+      <summary>
+        {t('回复格式')} · {first ? `<${first}>` : t('普通文本开头')}
+      </summary>
+      <small>
+        {t('助手预填')} · {prefill ? (prefill.id === 'continuePrefill' ? t('续写') : t('已注入')) : t('未注入')}
+      </small>
+      {sections.map(({ name, opened, closed, unmatched }) => (
+        <div key={name} className="prompt-stat">
+          <span>{`<${name}>`}</span>
+          <span>
+            {!opened
+              ? t(closed ? '仅有结束标签' : '未出现')
+              : unmatched || opened !== closed
+                ? t('标签未配对')
+                : `${t('已配对')} × ${opened}`}
+          </span>
+        </div>
+      ))}
+      <small>{t('按保存的正文和当前显示规则检查。未出现的标签不一定是必填项。')}</small>
+    </details>
+  )
+}
+
+export type ReportSource = { messageId: number; line: Line } | { runId: string }
 export function Reports({ chat, source }: { chat: Chat; source: ReportSource }) {
   const t = useT()
   const instance = useId()
@@ -216,9 +345,11 @@ export function Reports({ chat, source }: { chat: Chat; source: ReportSource }) 
   return (
     <>
       <small>
-        {messageId ? `#${messageId}` : t('本次任务')} · {t('预设')} {report.preset} · {t('版本')} {report.revision}
+        {messageId ? `#${messageId}` : t('本次任务')} · {t('预设')} {report.presetName || report.preset} · {t('版本')}{' '}
+        {report.revision}
       </small>
       {picker('请求轮次', current.data, index, select)}
+      {'line' in source && <ResponseFormat chat={chat} line={source.line} report={report} />}
       <Diagnostics report={report} />
       <RequestText key={index} report={report} />
       {messageId !== undefined && (

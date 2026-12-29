@@ -5,6 +5,55 @@ import { useT } from '../i18n.ts'
 import { Amount, Choice, Drawer, Toggle } from './controls.tsx'
 
 type Props = { preset: Preset; update: (patch: Partial<Preset>) => void }
+type Effort = NonNullable<CompletionSettings['reasoningEffort']>
+const effortLabels = {
+  auto: '自动',
+  none: '关闭',
+  min: 'min',
+  minimal: '极低',
+  low: '低',
+  medium: '中',
+  high: '高',
+  xhigh: '极高',
+  max: '最高',
+} satisfies Record<Effort, string>
+
+export function Reasoning({ preset, update, levels }: Props & { levels?: readonly string[] }) {
+  const t = useT()
+  const completion = preset.completion ?? {}
+  const effort = completion.reasoningEffort ?? 'auto'
+  const supported = (level: Effort) =>
+    level === 'auto' || !levels || levels.includes(level === 'min' ? 'minimal' : level)
+  const set = (values: CompletionSettings) => update({ completion: { ...completion, ...values } })
+  return (
+    <>
+      <label className="field">
+        {t('推理强度')}
+        <select value={effort} onChange={(e) => set({ reasoningEffort: e.target.value as Effort })}>
+          {(Object.keys(effortLabels) as Effort[]).map((level) => {
+            if (level !== effort && (!supported(level) || level === 'min')) return null
+            return (
+              <option key={level} value={level} disabled={!supported(level)}>
+                {t(effortLabels[level])}
+                {level !== 'auto' && level !== 'min' && ` (${level})`}
+              </option>
+            )
+          })}
+        </select>
+      </label>
+      {!supported(effort) && <small role="status">{t('当前模型不支持预设中的推理档位，Pi 会按模型能力调整。')}</small>}
+      {!levels && effort !== 'none' && (
+        <Choice
+          label={t('请求推理摘要')}
+          value={completion.showThoughts === undefined ? 'auto' : completion.showThoughts ? 'yes' : 'no'}
+          options={{ auto: '自动', yes: '开启', no: '关闭' }}
+          change={(v) => set({ showThoughts: v === 'auto' ? undefined : v === 'yes' })}
+        />
+      )}
+    </>
+  )
+}
+
 export function Completion({ preset, update }: Props) {
   const t = useT()
   const c = preset.completion ?? {}
@@ -20,7 +69,7 @@ export function Completion({ preset, update }: Props) {
         value={preset.temporaryVariables}
         change={(temporaryVariables) => update({ temporaryVariables })}
       />
-      <small>{t('预设块按顺序读写临时变量，当前角色的提示词组装完即清除。不会开启会话写入或授权工具。')}</small>
+      <small>{t('开启后，预设变量只在本轮有效。关闭后，仅已授权的会话可保存变量，其余会话仍按临时变量处理。')}</small>
       <small>{t('以下请求选项用于 OpenAI 兼容连接。界面逐段显示可单独设置。')}</small>
       <Toggle label={t('向服务端请求流式响应')} value={c.stream ?? true} change={(stream) => set({ stream })} />
       <Choice
@@ -41,28 +90,6 @@ export function Completion({ preset, update }: Props) {
       />
       <Amount label={t('单次候选数')} value={c.n ?? 1} min={1} max={8} range={8} change={(n) => set({ n })} />
       {(c.n ?? 1) > 1 && <small>{t('多候选使用非流式请求，可能增加费用。仅对普通世界无工具的单聊生效。')}</small>}
-      <Choice
-        label={t('推理强度')}
-        value={c.reasoningEffort ?? 'auto'}
-        options={{
-          auto: '自动',
-          none: 'none',
-          min: 'min',
-          minimal: 'minimal',
-          low: 'low',
-          medium: 'medium',
-          high: 'high',
-          xhigh: 'xhigh',
-          max: 'max',
-        }}
-        change={(reasoningEffort) => set({ reasoningEffort })}
-      />
-      <Choice
-        label={t('请求推理摘要')}
-        value={c.showThoughts === undefined ? 'auto' : c.showThoughts ? 'yes' : 'no'}
-        options={{ auto: '自动', yes: '开启', no: '关闭' }}
-        change={(v) => set({ showThoughts: v === 'auto' ? undefined : v === 'yes' })}
-      />
       <label className="field">
         {t('助手预填')}
         <textarea rows={2} value={c.prefill ?? ''} onChange={(e) => set({ prefill: e.target.value })} />

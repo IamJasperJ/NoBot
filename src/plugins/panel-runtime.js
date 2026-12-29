@@ -66,10 +66,14 @@
   port1.onmessage = (event) => {
     if (event.data.type === 'prepare') {
       const reply = event.ports[0]
-      const { value, revision, preview } = event.data
+      const { value, revision, preview, operation, history } = event.data
       Promise.resolve()
-        .then(() => prepare(value, { revision, preview }))
-        .then((dialogue) => reply.postMessage({ dialogue }))
+        .then(() => prepare(value ?? {}, { revision, preview, operation, history }))
+        .then(({ history, ...dialogue }) =>
+          reply.postMessage({
+            projection: { dialogue: Object.keys(dialogue).length ? dialogue : undefined, history },
+          }),
+        )
         .catch(() => reply.postMessage({ error: true }))
         .finally(() => reply.close())
       return

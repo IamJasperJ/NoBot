@@ -121,7 +121,7 @@ export class CharacterStore {
   }
 
   version(id: string) {
-    const row = this.db.prepare('SELECT updated_at FROM characters WHERE id=?').get(id)
+    const row = this.db.prepare('SELECT updated_at FROM characters INDEXED BY character_profile WHERE id=?').get(id)
     if (!row) throw new DomainError('CHARACTER_NOT_FOUND')
     return Number(row.updated_at)
   }

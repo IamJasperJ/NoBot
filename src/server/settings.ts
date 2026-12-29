@@ -2,6 +2,7 @@ import type { Hono } from 'hono'
 import { z } from 'zod'
 import { DomainError } from '../i18n/index.ts'
 import { generationCapabilities } from '../prompt/generation.ts'
+import { limitChange } from '../providers/capabilities.ts'
 import { completionOptions } from '../providers/completions.ts'
 import { discoverModels } from '../providers/discover.ts'
 import { endpointInput } from '../providers/endpoints.ts'
@@ -56,6 +57,9 @@ export function settingsRoutes(app: Hono, { store, auth }: Services) {
   })
   app.post('/api/providers/:id/models', async (c) =>
     c.json(await discoverModels(store.catalog, c.req.param('id'), c.req.raw.signal)),
+  )
+  app.put('/api/endpoints/:id/limits', async (c) =>
+    c.json(await endpoints.setModelLimits(c.req.param('id'), await input(c, limitChange))),
   )
   app.post('/api/endpoints', async (c) => c.json(await saveEndpoint(await input(c, endpointInput)), 201))
   app.put('/api/endpoints/:id', async (c) => {

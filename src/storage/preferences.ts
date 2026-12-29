@@ -10,16 +10,17 @@ export const modelSchema = z
   .max(200)
   .regex(/^[a-z0-9_-]+\/\S+$/i)
 
-export const preferencesSchema = z.strictObject({
+// Read the current fields from existing profiles. API writes reject unknown settings.
+const storedPreferences = z.object({
   model: modelSchema.nullable(),
   language: z.enum(['zh', 'en']),
   temperature: z.number().min(0).max(2).nullable(),
   maxTokens: z.number().int().min(128).max(65536).nullable(),
   historyLimit: z.number().int().min(4).max(500).nullable(),
-  thinking: z.enum(['off', 'minimal', 'low', 'medium', 'high', 'xhigh']),
   defaultPersona: z.string().min(1).nullable(),
 })
 
+export const preferencesSchema = z.strictObject(storedPreferences.shape)
 export type Preferences = z.infer<typeof preferencesSchema>
 export const defaultPreferences: Preferences = {
   model: null,
@@ -27,7 +28,6 @@ export const defaultPreferences: Preferences = {
   temperature: null,
   maxTokens: null,
   historyLimit: null,
-  thinking: 'off',
   defaultPersona: null,
 }
 
@@ -42,7 +42,7 @@ export class PreferenceStore {
 
   read(): Preferences {
     const row = this.db.prepare('SELECT settings FROM preferences WHERE id=1').get()
-    return row ? preferencesSchema.parse(JSON.parse(String(row.settings))) : { ...defaultPreferences }
+    return row ? storedPreferences.parse(JSON.parse(String(row.settings))) : { ...defaultPreferences }
   }
 
   update(change: Partial<Preferences>) {

@@ -141,8 +141,9 @@ export function adaptPrompt(system: SystemMessage, pieces: PromptPiece[], policy
 }
 
 export function blockMessages(block: Block, policy: PromptPolicy) {
-  if (policy.structured && block.example && block.role === 'system') return exampleMessages(block.text, block.example)
-  return [message(block.role, policy.structured ? block.text : block.text.trim())]
+  const text = policy.structured ? block.text.replaceAll('\r', '') : block.text.trim()
+  if (policy.structured && block.example && block.role === 'system') return exampleMessages(text, block.example)
+  return [message(block.role, text)]
 }
 // Pi serializes tools, images and provider extensions. Chat Completions name metadata
 // belongs to the projected dialogue only, never to the private tool transcript.

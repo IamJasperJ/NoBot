@@ -1,9 +1,28 @@
-import { publicScopes, readPath } from '../../shared/variables.ts'
+import {
+  type PublicScope,
+  publicScopes,
+  readPath,
+  type VariableDocument,
+  variableName,
+} from '../../shared/variables.ts'
 import { DomainError } from '../i18n/index.ts'
 
 export const scopeMacros = new Map<string, (typeof publicScopes)[number]>(
   publicScopes.map((scope) => [`get${scope}var`, scope]),
 )
+export function readScope(inheritWorld: boolean, load: (scope: PublicScope) => VariableDocument['values']) {
+  const resolve = (name: string, args: readonly string[]) => {
+    const inherit = name === 'getvar' && inheritWorld
+    const scope = inherit ? 'world' : scopeMacros.get(name)
+    if (!scope || !variableName.safeParse(args[0]).success) return
+    const data = load(scope)
+    if (inherit && !Object.hasOwn(data, args[0]!)) return
+    return readPath(data, args)
+  }
+  return Object.assign(resolve, {
+    snapshot: () => ({ inheritWorld, scopes: new Map(publicScopes.map((scope) => [scope, load(scope)])) }),
+  })
+}
 const sharedReads = new Set([
   'getvar',
   'hasvar',

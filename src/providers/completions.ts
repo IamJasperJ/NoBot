@@ -21,7 +21,8 @@ export function completionPayload(
     delete result.stream_options
   }
   if (options.reasoningEffort && options.reasoningEffort !== 'auto') result.reasoning_effort = options.reasoningEffort
-  if (options.showThoughts !== undefined) result.include_reasoning = options.showThoughts
+  if (options.showThoughts !== undefined)
+    result.include_reasoning = options.reasoningEffort !== 'none' && options.showThoughts
   if (options.logitBias && Object.keys(options.logitBias).length) result.logit_bias = options.logitBias
   Object.assign(result, fields?.body)
   for (const key of fields?.omit ?? []) delete result[key]

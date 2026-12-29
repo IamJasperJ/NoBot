@@ -1,7 +1,15 @@
-import type { Api, Model, SimpleStreamOptions } from '@earendil-works/pi-ai'
+import {
+  type Api,
+  clampThinkingLevel,
+  getSupportedThinkingLevels,
+  type Model,
+  type ModelThinkingLevel,
+  type SimpleStreamOptions,
+} from '@earendil-works/pi-ai'
 import { z } from 'zod'
 import { generationKeys } from '../../shared/prompt-exchange.ts'
 import { DomainError } from '../i18n/index.ts'
+import type { ResolvedModel } from '../providers/models.ts'
 import type { Preferences } from '../storage/preferences.ts'
 import { limits } from './budget.ts'
 import { completionCounter } from './encoding.ts'
@@ -93,7 +101,21 @@ function accepts(model: Model<Api>, field: keyof typeof samplingFields, mode: Sa
   return field === 'topP' || field === 'frequencyPenalty' || field === 'presencePenalty' || field === 'stop'
 }
 
-export function generationCapabilities(model: Model<Api>) {
+// Pi maps native levels to each provider. Compatible endpoints receive the preset's
+// wire value directly, including an explicit 'none' when reasoning is turned off.
+function nativeThinking(
+  model: ResolvedModel,
+  effort: CompletionSettings['reasoningEffort'],
+  unsupported: string[],
+): ModelThinkingLevel {
+  if (model.provider === 'compatible' || !effort || effort === 'auto') return 'off'
+  const requested = effort === 'none' ? 'off' : effort === 'min' ? 'minimal' : effort
+  const level = clampThinkingLevel(model, requested)
+  if (level !== requested) unsupported.push('reasoningEffort')
+  return level
+}
+
+export function generationCapabilities(model: ResolvedModel) {
   const optional = (Object.keys(samplingFields) as (keyof typeof samplingFields)[]).filter((key) =>
     accepts(model, key, 'extended'),
   )
@@ -103,6 +125,14 @@ export function generationCapabilities(model: Model<Api>) {
     contextWindow: model.contextWindow,
     maxTokens: model.maxTokens,
     reasoning: model.reasoning,
+    reasoningLevels:
+      model.provider === 'compatible'
+        ? undefined
+        : getSupportedThinkingLevels(model).map((level) => (level === 'off' ? 'none' : level)),
+    windowSource: model.windowSource,
+    outputSource: model.outputSource,
+    encoding: model.encoding,
+    info: model.capacityInfo,
   }
 }
 
@@ -112,23 +142,29 @@ export function planGeneration(...args: Parameters<typeof generationSteps>) {
 }
 
 export function* generationSteps(
-  model: Model<Api>,
-  preferences: Pick<Preferences, 'temperature' | 'maxTokens' | 'thinking'>,
+  model: ResolvedModel,
+  preferences: Pick<Preferences, 'temperature' | 'maxTokens'>,
   settings: GenerationSettings = {},
   counter?: TokenCounter,
   mode: SamplingMode = 'standard',
   structured = false,
   completion: CompletionSettings = {},
 ) {
-  const window = Math.min(model.contextWindow, settings.contextWindow ?? model.contextWindow)
   const output = settings.maxTokens ?? preferences.maxTokens
-  const budget = limits(model, output, window, structured)
+  const budget = limits(
+    model,
+    output,
+    settings.contextWindow,
+    structured,
+    settings.maxTokens === undefined ? 'preferences' : 'preset',
+  )
   if (budget.available <= 0) throw new DomainError('INVALID_GENERATION_BUDGET')
   const options: Pick<SimpleStreamOptions, 'temperature' | 'maxTokens' | 'samplingParams'> = {}
   const temperature = settings.temperature ?? preferences.temperature
   if (temperature != null) options.temperature = temperature
   if (output != null || settings.contextWindow != null) options.maxTokens = budget.output
   const unsupported: string[] = []
+  const thinking = nativeThinking(model, completion.reasoningEffort, unsupported)
   for (const field of Object.keys(samplingFields) as (keyof typeof samplingFields)[]) {
     const value = settings[field]
     if (value === undefined || (Array.isArray(value) && !value.length)) continue
@@ -143,10 +179,10 @@ export function* generationSteps(
     counter
       ? new TokenMeter(counter, structured)
       : structured
-        ? new TokenMeter(completionCounter(model.id), true)
+        ? new TokenMeter(completionCounter(model.id, model.encoding), true)
         : undefined
   if (model.provider === 'compatible' && completion.biasTerms?.length) {
-    const encoder = completionCounter(model.id)
+    const encoder = completionCounter(model.id, model.encoding)
     const bias: Record<string, number> = {}
     for (const term of completion.biasTerms) {
       const ids = yield* encoder.ids(term.text)
@@ -155,10 +191,10 @@ export function* generationSteps(
     completion = { ...completion, logitBias: { ...bias, ...completion.logitBias } }
   }
   if (model.provider !== 'compatible') {
-    for (const k of ['stream', 'n', 'reasoningEffort', 'showThoughts', 'logitBias', 'biasTerms'] as const)
+    for (const k of ['stream', 'n', 'showThoughts', 'logitBias', 'biasTerms'] as const)
       if (completion[k] !== undefined) unsupported.push(k)
   }
-  return { budget, options, unsupported, completion: { ...completion }, thinking: preferences.thinking, createMeter }
+  return { budget, options, unsupported, completion: { ...completion }, thinking, createMeter }
 }
 
 export type GenerationPlan = ReturnType<typeof planGeneration>

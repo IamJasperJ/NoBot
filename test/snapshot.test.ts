@@ -113,3 +113,18 @@ test('Invalid files, credential databases, incompatible schemas and foreign key 
   await assert.rejects(saveSnapshot(db, path('bad')), { code: 'SNAPSHOT_INVALID' })
   assert.ok(!existsSync(path('bad')))
 })
+
+test('Read indexes are rebuilt only on the staging copy without accepting an incompatible schema', async (t) => {
+  const { db, path } = setup(t)
+  db.exec('DROP INDEX character_profile')
+  const file = await saveSnapshot(db, path('without-index'))
+  assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='character_profile'").get(), undefined)
+  const restored = new DatabaseSync(file, { readOnly: true })
+  try {
+    assert.ok(restored.prepare("SELECT 1 FROM sqlite_schema WHERE name='character_profile'").get())
+  } finally {
+    restored.close()
+  }
+  db.exec('CREATE INDEX character_profile ON characters(name)')
+  await assert.rejects(saveSnapshot(db, path('wrong-index')), { code: 'SNAPSHOT_INVALID' })
+})

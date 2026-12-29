@@ -11,6 +11,7 @@ type Failure =
         | 'server.shutdown_failed'
         | 'server.workspace_close_failed'
         | 'server.error'
+        | 'prompt.warmup_failed'
         | 'oauth.login_failed'
     }
   | { event: 'http.request_failed'; method: string; route: string; status: number }
@@ -24,6 +25,7 @@ const messages = {
   'server.start_failed': 'NoBot failed to start.',
   'server.shutdown_failed': 'NoBot failed to shut down cleanly.',
   'server.workspace_close_failed': 'An account workspace failed to close cleanly.',
+  'prompt.warmup_failed': 'Could not precompute local prompt data.',
   'server.error': 'The HTTP server encountered an error.',
   'http.request_failed': 'The server could not process the request.',
   'generation.failed': 'Generation failed.',

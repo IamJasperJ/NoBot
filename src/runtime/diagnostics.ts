@@ -81,7 +81,7 @@ function providerMessage(status: number | undefined, t: Translator) {
   switch (status) {
     case 400:
     case 422:
-      return t('模型服务拒绝了请求，请检查模型名称、输入内容和采样参数。')
+      return t('模型服务拒绝了请求，请检查上下文长度、最大回复、模型名称和采样参数。')
     case 401:
       return t('模型服务认证失败，请检查密钥或重新登录。')
     case 402:

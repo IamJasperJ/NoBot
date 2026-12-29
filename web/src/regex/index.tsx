@@ -47,7 +47,7 @@ function CardRules({
   card: CardRuleSet | PresetRuleSet
   single: boolean
   disabled: boolean
-  save: (enabled: number[]) => void
+  save: (enabled: number[] | null) => void
 }) {
   const t = useT()
   const [open, expand] = useState(single)
@@ -88,10 +88,15 @@ function CardRules({
           <div className="row">
             <button
               type="button"
-              disabled={disabled || !defaults.length || allowed.every((r) => r.defaultEnabled === r.enabled)}
-              onClick={() => apply(defaults)}
+              disabled={
+                disabled ||
+                (preset
+                  ? preset.mode === 'default'
+                  : !defaults.length || allowed.every((r) => r.defaultEnabled === r.enabled))
+              }
+              onClick={() => (preset ? save(null) : apply(defaults))}
             >
-              {t(preset ? '按预设启用' : '按原卡启用')}
+              {t(preset ? '恢复跟随预设' : '按原卡启用')}
             </button>
             <button type="button" disabled={disabled || !active.length} onClick={() => apply([])}>
               {t('全部停用')}
@@ -224,7 +229,15 @@ function Rules({ path, props }: { path: string; props: PanelProps }) {
         <strong>{t('预设正则')}</strong>
         {preset ? (
           <>
-            <small>{t('导入后默认关闭。按预设启用会选中默认开启且受支持的规则。')}</small>
+            <small>
+              {t(
+                preset.mode === 'default'
+                  ? '正在跟随预设。修改开关只影响当前会话。'
+                  : preset.mode === 'custom'
+                    ? '本会话使用自定义开关。'
+                    : '预设规则已变更，原选择已暂停。请重新选择或恢复跟随预设。',
+              )}
+            </small>
             <CardRules
               key={`${preset.presetId}/${preset.fingerprint}`}
               card={preset}

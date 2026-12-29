@@ -3,7 +3,7 @@ import { Conflict, DomainError } from '../i18n/index.ts'
 
 // A book can be linked at multiple scopes. Resolve its visibility once, before reading any entries.
 // World and chat links take precedence over private speaker links and carry their own overrides.
-const promptLayers = `WITH links AS (
+export const promptLayers = `WITH links AS (
     SELECT book_id, rowid AS world_position, NULL AS chat_position, NULL AS actor
       FROM world_lorebooks WHERE world_id=$world
     UNION ALL

@@ -8,6 +8,7 @@ import {
   faXmark,
 } from '@fortawesome/free-solid-svg-icons'
 import { type ReactNode, useContext, useId, useLayoutEffect, useRef } from 'react'
+import { ruleSources } from '../../../shared/regex.ts'
 import type { VisibleMessage } from '../../../src/chats/timeline.ts'
 import type { Chat } from '../api.ts'
 import { editorEvents, editorSubmit, messageRendered } from '../frontend-events.ts'
@@ -35,7 +36,7 @@ type RowProps = {
   body?: ReactNode
   line?: VisibleMessage
   model?: string
-  streamChatId?: number
+  streaming?: { chat: Chat; speaker?: string | null }
   stream?: LiveText
   outgoing?: boolean
   actions?: ReactNode
@@ -52,7 +53,7 @@ export function MessageRow({
   body,
   line,
   model,
-  streamChatId,
+  streaming,
   stream,
   outgoing,
   actions,
@@ -69,12 +70,12 @@ export function MessageRow({
       data-author={line?.role ?? (outgoing ? 'user' : 'assistant')}
       data-kind={line?.kind ?? 'dialogue'}
       data-excluded={line?.excluded}
-      className={streamChatId ? 'stream' : undefined}
+      className={streaming ? 'stream' : undefined}
     >
       <div className="message-meta">
         <Face className="avatar" name={name} image={image} />
         {line && <small className="message-id">#{line.id}</small>}
-        {!streamChatId && line?.info && (
+        {!streaming && line?.info && (
           <small className="message-usage" title={`${t('输入')} ${line.info.input} · ${t('输出')} ${line.info.output}`}>
             {line.info.output}t
           </small>
@@ -84,7 +85,7 @@ export function MessageRow({
         <header>
           <div className="byline">
             <strong>{name}</strong>
-            {!streamChatId && line?.starred && (
+            {!streaming && line?.starred && (
               <Icon icon={faBookmark} size={14} className="starred" role="img" aria-label={t('已收藏')} />
             )}
             {line?.excluded && <Icon icon={faGhost} size={14} role="img" aria-label={t('不发给模型')} />}
@@ -98,14 +99,14 @@ export function MessageRow({
         </header>
         {editor || (
           <div className="prose">
-            {streamChatId ? (
-              <StreamingText chat={streamChatId} fallback={content} stream={stream} />
+            {streaming ? (
+              <StreamingText {...streaming} fallback={content} stream={stream} />
             ) : (
               (body ?? <Prose text={content} />)
             )}
           </div>
         )}
-        {!streamChatId && !editor && line?.info?.truncated && (
+        {!streaming && !editor && line?.info?.truncated && (
           <small className="muted">{t('回复已达输出上限，可使用续写。')}</small>
         )}
         <MessageImages images={images} />
@@ -239,7 +240,7 @@ export function Message({
         line={line}
         name={name}
         image={member?.data.avatar}
-        streamChatId={chat.cursor.id}
+        streaming={{ chat, speaker: line.speakerId }}
         content={replacement}
         stream={stream}
       />
@@ -343,7 +344,8 @@ export function Message({
       )}
       {line.displayError && (
         <small role="alert">
-          {t(line.displayError)} {t('本页显示原文。')}
+          {t(line.displayError)} {t('此条消息显示原文。')}
+          {line.displayRule?.name && ` ${t(ruleSources[line.displayRule.origin])} · ${line.displayRule.name}`}
         </small>
       )}
       {swipes?.error && <small role="alert">{t('无法加载备选')}</small>}

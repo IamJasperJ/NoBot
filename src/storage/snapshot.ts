@@ -4,7 +4,7 @@ import { backup, DatabaseSync } from 'node:sqlite'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 import { DomainError } from '../i18n/index.ts'
 import { DEFAULT_WORLD_ID } from '../worlds/world.ts'
-import { initializeChatDatabase } from './schema.ts'
+import { initializeChatDatabase, readIndexes } from './schema.ts'
 
 const filename = 'nobot.sqlite'
 
@@ -20,6 +20,7 @@ function verify(file: string) {
   const reference = new DatabaseSync(':memory:')
   try {
     initializeChatDatabase(reference)
+    copy.exec(readIndexes)
     if (JSON.stringify(schema(copy)) !== JSON.stringify(schema(reference))) return false
     if (!copy.prepare('SELECT 1 FROM worlds WHERE id=?').get(DEFAULT_WORLD_ID)) return false
     if (copy.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') return false

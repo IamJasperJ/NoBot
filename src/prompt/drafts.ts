@@ -81,6 +81,8 @@ export function draftPrompt(
       blocks.push({
         id: p.identifier,
         source: p.identifier,
+        reserve: p.depth === null,
+        label: p.name,
         role: p.role,
         text: content,
         placement: p.depth ?? (after ? 'after' : 'before'),

@@ -13,3 +13,14 @@
   overflow-wrap: anywhere;
   color: var(--muted);
 }
+
+.history-coverage {
+  display: grid;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+  padding-block: 8px;
+  border-block: 1px solid var(--line);
+}
+.prompt-stat > span {
+  overflow-wrap: anywhere;
+}

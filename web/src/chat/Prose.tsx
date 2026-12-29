@@ -5,7 +5,7 @@ import { AsyncSection } from '../AsyncSection.tsx'
 import type { Chat } from '../api.ts'
 import { useT } from '../i18n.ts'
 import { type Tag, useDisplay } from '../plugins/filters.ts'
-import { segments } from '../plugins/markup.ts'
+import { segments, streamingSegments } from '../plugins/markup.ts'
 import { safeMode } from '../themes/sheet.ts'
 import { MarkdownImage } from './Images.tsx'
 import { MessageFrame } from './MessageFrame.tsx'
@@ -122,18 +122,23 @@ export function TaggedText({
 const idle = liveText()
 export function StreamingText({
   chat,
+  speaker,
   fallback,
   stream = idle,
 }: {
-  chat: number
+  chat: Chat
+  speaker?: string | null
   fallback: string
   stream?: LiveText
 }) {
   const text = useSyncExternalStore(stream.subscribe, stream.read) || fallback
-  const tags = useDisplay(chat)
-  const rules = useMemo(() => tags?.filter((t) => t.stream && t.kind === 'fold'), [tags])
-  if (!rules?.length || !text.includes('<')) return text
-  return segments(text, text, rules, true).map(({ text, tag }, i) =>
+  const tags = useDisplay(chat.cursor.id)
+  const rules = useMemo(() => {
+    const active = chat.streamSections?.filter((s) => !s.speakerId || s.speakerId === speaker) ?? []
+    return [...(tags?.filter((t) => t.stream && t.kind !== 'choices') ?? []), ...active]
+  }, [tags, chat.streamSections, speaker])
+  if (!rules.length || !text.includes('<')) return text
+  return streamingSegments(text, rules).map(({ text, tag }, i) =>
     tag ? (
       <Fold key={i} tag={tag}>
         {text}

@@ -13,11 +13,14 @@ export class DomainError extends Error {
   readonly code: ErrorCode
   readonly values: Values
 
-  constructor(code: ErrorCode, values: Values = {}) {
+  readonly detail?: { label: string; name: string }
+
+  constructor(code: ErrorCode, values: Values = {}, detail?: { label: string; name: string }) {
     super(interpolate(errors[code][1], values))
     this.name = new.target.name
     this.code = code
     this.values = values
+    this.detail = detail
   }
 
   get key() {
@@ -29,9 +32,11 @@ export class Conflict extends DomainError {}
 
 export type Translator = (value: string | Error) => string
 export function translator(getLanguage: () => 'zh' | 'en'): Translator {
-  return function t(value) {
+  return function t(value): string {
     const key = typeof value === 'string' ? value : value instanceof DomainError ? value.key : value.message
     const localized = getLanguage() === 'en' && Object.hasOwn(en, key) ? en[key]! : key
-    return value instanceof DomainError ? interpolate(localized, value.values) : localized
+    if (!(value instanceof DomainError)) return localized
+    const text = interpolate(localized, value.values)
+    return value.detail ? `${text} ${t(value.detail.label)} · ${value.detail.name}` : text
   }
 }

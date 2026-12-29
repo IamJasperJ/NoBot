@@ -1,16 +1,17 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { GenerationContext } from '../../shared/generation.ts'
-import { ancestors, segments } from '../chats/branch-path.ts'
+import { ancestors, segments, visiblePathCount } from '../chats/branch-path.ts'
 import type { Speakers } from '../chats/participant.ts'
 import { joinMembers, memberFace } from '../chats/participant-store.ts'
 import type { ChatCursor } from '../chats/store.ts'
 import { DomainError } from '../i18n/index.ts'
 import { lastPromptState } from '../prompt/receipts.ts'
-import type { MacroRenderer } from '../regex/apply.ts'
+import { macroRenderer } from '../regex/bindings.ts'
+import { cacheFor } from '../regex/cache.ts'
 import { PreferenceStore } from '../storage/preferences.ts'
 import { scopedReader } from '../variables/documents.ts'
 import { isSharedRead } from '../variables/macros.ts'
-import { VariableTurn } from '../variables/runtime.ts'
+import { type SpeakerVariables, VariableTurn } from '../variables/runtime.ts'
 import { readVariables } from '../variables/store.ts'
 import { DEFAULT_WORLD_ID } from '../worlds/world.ts'
 import { expandTemplate, hasMacros, type MacroOptions, type MacroState, type Variables } from './engine.ts'
@@ -30,7 +31,7 @@ type Settings = {
   input?: string
   speaker?: string
   speakers?: Speakers
-  variables?: MacroOptions['variables']
+  variables?: SpeakerVariables
   history?: (role: 'user' | 'assistant') => NonNullable<MacroOptions['history']>
 }
 
@@ -143,13 +144,7 @@ export function chatMacros(db: DatabaseSync, chat?: ChatCursor, settings: Settin
   let count: number | undefined
   function visibleCount() {
     if (count !== undefined) return count
-    const total = chat?.leaf
-      ? db
-          .prepare(`${segments} SELECT count(*) AS n FROM selected s CROSS JOIN messages m
-      WHERE m.chat_id=$chat AND m.id BETWEEN s.first_id AND s.last_id AND m.excluded=0`)
-          .get({ chat: chat.id, world: chat.worldId, leaf: chat.leaf })
-      : null
-    count = Number(total?.n ?? 0) + (settings.stagedCount ?? 0)
+    count = (chat ? visiblePathCount(db, chat) : 0) + (settings.stagedCount ?? 0)
     return count
   }
   let displayed: number | null | undefined
@@ -181,6 +176,13 @@ export function chatMacros(db: DatabaseSync, chat?: ChatCursor, settings: Settin
     currentSwipeId: () => swipe()?.current,
     lastSwipeId: () => swipe()?.count,
   }
+  function shared() {
+    variables ??= new VariableTurn(
+      chat ? readVariables(db, chat) : { entries: [], macros: false, tools: false },
+      chat ? scopedReader(db, chat) : undefined,
+    ).speaker(null)
+    return variables
+  }
   const options: MacroOptions = {
     state,
     now,
@@ -189,26 +191,44 @@ export function chatMacros(db: DatabaseSync, chat?: ChatCursor, settings: Settin
     variables: {
       resolve(name, args) {
         if (!isSharedRead(name)) return
-        variables ??= new VariableTurn(
-          chat ? readVariables(db, chat) : { entries: [], macros: false, tools: false },
-          chat ? scopedReader(db, chat) : undefined,
-        ).speaker(null)
-        return variables.resolve(name, args, undefined, false)
+        return shared().resolve(name, args, undefined, false)
       },
     },
   }
-  const regex: MacroRenderer = (text, speakerId, escaped, unsupported, literal) => {
-    const vars = environment(speakerId)
-    return expandTemplate(text, literal ? { ...vars, match: () => literal('$0') } : vars, unsupported, undefined, {
-      ...options,
-      locale: context!.preferences.language,
-      transformValue: escaped ? RegExp.escape : undefined,
-      literal,
-    })
-  }
+  const regex = macroRenderer(environment, {
+    ...options,
+    get locale() {
+      context ??= read()
+      return context.preferences.language
+    },
+  })
+  regex.cache = cacheFor(db)
   regex.speakers = () => {
     context ??= read()
     return context.actors.map((actor) => actor.id)
+  }
+  regex.snapshot = (ids) => {
+    context ??= read()
+    const speakers = context.actors.map((actor) => actor.id)
+    const names = new Map([null, ...speakers, ...ids].map((id) => [id, environment(id)]))
+    return {
+      speakers,
+      names,
+      variables: shared().publicState(),
+      now,
+      seed,
+      randomSeed,
+      locale: context.preferences.language,
+      state: {
+        lastGenerationType: state.lastGenerationType,
+        firstIncludedMessageId: state.firstIncludedMessageId,
+        firstDisplayedMessageId: state.firstDisplayedMessageId,
+        isMobile: state.isMobile,
+        currentSwipeId: state.currentSwipeId?.(),
+        lastSwipeId: state.lastSwipeId?.(),
+        visibleCount: state.visibleCount?.(),
+      },
+    }
   }
   function message(text: string, role: 'user' | 'assistant', speakerId?: string | null, unsupported?: Set<string>) {
     if (!hasMacros(text) && !text.includes('\\{') && !text.includes('\\}')) return text

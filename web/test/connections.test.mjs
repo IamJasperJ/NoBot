@@ -79,7 +79,7 @@ test('Named API profiles discover their own models, retain bindings and send to 
     await panel.getByLabel('服务地址').fill(`${origin}/${name}/v1/chat/completions`)
     await key().fill(`sk-secret-${name}`)
     await panel.getByLabel('连接名称').fill(name)
-    await panel.getByText('模型上限', { exact: true }).click()
+    await panel.getByText('连接默认值', { exact: true }).click()
     await panel.getByLabel('上下文长度').fill('2048')
     await panel.getByLabel('最大回复').fill('512')
     await click('保存并拉取模型')
@@ -143,4 +143,44 @@ test('Named API profiles discover their own models, retain bindings and send to 
   await panel.getByRole('button', { name: 'vendor/first', exact: true }).waitFor()
   assert.equal(await panel.getByPlaceholder('模型名称').inputValue(), '')
   assert.doesNotMatch(await page.evaluate(() => JSON.stringify({ localStorage, sessionStorage })), /sk-secret/)
+})
+
+test('An alias without declared limits follows its preset until a model override is saved or cleared', async (t) => {
+  const { page, post, base, modelURL } = await fixture(t, (_req, res) =>
+    res.end(JSON.stringify({ data: [{ id: 'route' }, { id: 'other', context_length: 32000 }] })),
+  )
+  const ep = await post('/endpoints', { name: 'Custom', baseUrl: modelURL, auth: 'none' })
+  const { id } = await post('/prompt-presets/import', {
+    source: { name: 'Dynamic', openai_max_context: 200000, openai_max_tokens: 30000, main_prompt: 'Test' },
+  })
+  await post('/app-settings', { model: `${ep.id}/route` }, 'PATCH')
+  await post('/worlds/1/chats', { roster: { actors: [], muted: [] }, options: { promptPreset: id } })
+  await page.goto(base)
+  const panel = page.locator('aside.left')
+  const nav = (name) => page.locator('nav').getByRole('button', { name, exact: true }).click()
+  const open = async () => {
+    await nav('连接与模型')
+    await panel.getByRole('button', { name: 'route', exact: true }).waitFor()
+    await panel.getByText('当前模型设置', { exact: true }).click()
+    await panel.getByLabel('上下文上限', { exact: true }).waitFor()
+  }
+  const get = async (model) => (await apiFetch(`${base}/api/providers/capabilities?model=${ep.id}/${model}`)).json()
+  await nav('生成设置')
+  await panel.getByText(/有效窗口 200000 · 预留回复 30000/).waitFor()
+  await open()
+  await panel.getByLabel('上下文上限', { exact: true }).fill('96000')
+  await panel.getByLabel('回复上限', { exact: true }).fill('9000')
+  await panel.getByLabel('本地分词器').selectOption('o200k_base')
+  await panel.getByRole('button', { name: '保存模型设置' }).click()
+  await page.getByText('模型设置已保存', { exact: true }).waitFor()
+  assert.partialDeepStrictEqual(await get('route'), { contextWindow: 96000, maxTokens: 9000, encoding: 'o200k_base' })
+  assert.equal((await get('other')).contextWindow, 32000)
+  await nav('生成设置')
+  await panel.getByText(/有效窗口 96000 · 预留回复 9000/).waitFor()
+  await open()
+  await panel.getByRole('button', { name: '清除单独设置' }).click()
+  await panel.getByRole('button', { name: '清除单独设置' }).waitFor({ state: 'detached' })
+  assert.equal((await get('route')).windowSource, 'connection')
+  await nav('生成设置')
+  await panel.getByText(/有效窗口 200000 · 预留回复 30000/).waitFor()
 })

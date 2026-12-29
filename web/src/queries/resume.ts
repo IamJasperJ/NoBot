@@ -1,12 +1,12 @@
 import type { QueryClient } from '@tanstack/react-query'
 import { chatPageSize, type Progress } from '../../../shared/generation.ts'
 import type { resumeView } from '../../../src/server/chats.ts'
-import { type Chat, hasDisplayProjection, request, type World } from '../api.ts'
+import { type Chat, request, type World } from '../api.ts'
 import { rememberModel } from '../connections/catalog.ts'
 import { invalidate } from './resources.ts'
 
 export type Resume = { worldId: number; chat: Chat | null }
-type Response = ReturnType<typeof resumeView>
+type Response = Awaited<ReturnType<typeof resumeView>>
 const key = ['/resume']
 
 // Load the destination before publishing the selection. The shell must not unmount
@@ -32,10 +32,13 @@ export function mergeTurn(base: Resume, response: Response): Resume | undefined 
     chat.cursor.id !== prior.cursor.id ||
     prior.cursor.revision !== delta.revision ||
     prior.cursor.leaf !== delta.leaf ||
-    chat.messages.length !== delta.count
+    chat.messages.length !== delta.count + (delta.refreshed ?? 0) ||
+    prior.messages.at(-1)?.displayRevision !== chat.messages.at(-1)?.displayRevision
   )
     return
-  const prefix = delta.replace ? prior.messages.slice(0, -1) : prior.messages
+  const kept = prior.messages.length - Number(delta.replace) - (delta.refreshed ?? 0)
+  if (kept < 0) return
+  const prefix = prior.messages.slice(0, kept)
   let parent = prefix.at(-1)?.id ?? null
   for (const item of chat.messages) {
     if (item.parentId !== parent) return
@@ -48,14 +51,14 @@ export function mergeTurn(base: Resume, response: Response): Resume | undefined 
 export async function syncRun(cache: QueryClient, current: Chat, run?: Progress) {
   const base = cache.getQueryData<Resume>(key)
   if (!base?.chat || base.chat.cursor.id !== current.cursor.id) return
-  const incremental = run?.saved && run.phase === 'completed' && !hasDisplayProjection(base.chat)
+  const incremental = run?.saved && run.phase === 'completed'
   await cache.cancelQueries({ queryKey: key, exact: true })
   const response = await request<Response>(
     '/resume',
     'GET',
     undefined,
     undefined,
-    incremental ? { run: run.id } : undefined,
+    incremental ? { run: run.id, display: base.chat.messages.at(-1)?.displayRevision } : undefined,
   )
   let next = mergeTurn(base, response)
   // A later selection or mutation owns the cache. Read a full page only if this chat is still current.

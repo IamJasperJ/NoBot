@@ -86,7 +86,7 @@ export function useChatMenus({
             !item.excluded && {
               label: t('查看生成详情'),
               icon: faSquarePollHorizontal,
-              run: () => setModal({ kind: 'report', source: { messageId: item.id } }),
+              run: () => setModal({ kind: 'report', source: { messageId: item.id, line: item } }),
             },
           allow &&
             isReply(item) &&

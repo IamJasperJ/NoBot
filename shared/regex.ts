@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+export const ruleSources = { chat: '会话规则', card: '角色卡正则', preset: '预设正则' } as const
 export const ruleLimit = 32
 export const presetRuleLimit = 128
 export const importedPatternLimit = 4096
@@ -54,7 +55,10 @@ export type CardRuleSet = {
   truncated: number
 }
 export type PresetRuleSet = Omit<CardRuleSet, 'characterId'> &
-  Pick<PresetRegex, 'source' | 'conflicts'> & { presetId: string }
+  Pick<PresetRegex, 'source' | 'conflicts'> & {
+    presetId: string
+    mode: 'default' | 'custom' | 'stale'
+  }
 export type RuleSet = {
   revision: number
   rules: StoredRule[]

@@ -18,6 +18,7 @@ import { Icon, IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
 import { Credentials, type Editing, Login } from './Credentials.tsx'
 import { type Catalog, describe, split, useCatalog, useDiscovery, useModelBinding } from './catalog.ts'
+import { ModelLimits } from './ModelLimits.tsx'
 import { Sharing } from './Sharing.tsx'
 import './connections.css'
 
@@ -148,7 +149,7 @@ function ConnectionsPanel({ props, catalog }: { props: PanelProps; catalog: Cata
           </>
         )}
       </div>
-      {details && <small>{t('自定义连接会分别保存服务地址、密钥与模型上限。可在下方为当前会话指定模型。')}</small>}
+      {details && <small>{t('每条连接分别保存服务地址、密钥和默认值。选择模型后可以单独设置上限。')}</small>}
       {catalog.restricted && <small>{t('个人连接仅支持公网 HTTPS 服务。内网模型请联系管理员共享。')}</small>}
       <h3>API</h3>
       <label className="field">
@@ -174,7 +175,7 @@ function ConnectionsPanel({ props, catalog }: { props: PanelProps; catalog: Cata
           <strong>{t('服务地址')}</strong>
           <div className="connection-value">{endpoint.baseUrl}/models</div>
           <small>
-            {t('模型上限')} · {endpoint.contextWindow} / {endpoint.maxTokens}
+            {t('连接默认值')} · {endpoint.contextWindow} / {endpoint.maxTokens}
           </small>
         </div>
       )}
@@ -303,6 +304,15 @@ function ConnectionsPanel({ props, catalog }: { props: PanelProps; catalog: Cata
           )
         )}
       </section>
+      {endpoint && valid && (
+        <ModelLimits
+          key={`${model}/${endpoint.revision}/${discover.dataUpdatedAt}`}
+          endpoint={endpoint}
+          model={name.trim()}
+          props={props}
+          disabled={disabled || discover.isFetching}
+        />
+      )}
       {limits.error && <small role="alert">{limits.error.message || t('无法检查模型支持。')}</small>}
       {limits.data && (
         <div className="field">

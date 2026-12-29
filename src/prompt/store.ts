@@ -9,6 +9,7 @@ import { transaction } from '../storage/database.ts'
 import { builtins, defaultPreset, type Preset, presetSchema } from './preset.ts'
 import { type PresetRef, presetImpact, type Replacement, removePreset, verifyPreset } from './removal.ts'
 import type { PresetScript } from './scripts.ts'
+import { createSnapshotReader } from './snapshot.ts'
 
 // A key identifies a normal activation. Cooldowns and continuations need a distinct timing origin
 // when they share a message with an earlier activation.
@@ -34,22 +35,30 @@ export class PromptStore {
   private db: DatabaseSync
   private readonly hooks?: HookBus
   private readonly binding: StatementSync
-  private readonly version: StatementSync
+  readonly snapshot: ReturnType<typeof createSnapshotReader>
+  private cached?: PresetRecord
 
   constructor(db: DatabaseSync, hooks?: HookBus) {
     this.db = db
     this.hooks = hooks
-    this.version = db.prepare('SELECT total_changes() AS local, data_version AS remote FROM pragma_data_version')
+    this.snapshot = createSnapshotReader(db)
     this.binding = db.prepare(`SELECT p.id,p.revision,${scriptCount}
       FROM chats c JOIN worlds w ON w.id=c.world_id JOIN prompt_presets p ON p.id=coalesce(c.prompt_preset,w.prompt_preset)
       WHERE c.id=? AND c.world_id=?`)
   }
 
-  // SQLite data_version tracks other connections and total_changes tracks this one.
-  // Reuse character and scene data while both counters remain unchanged.
-  changeStamp() {
-    const { local, remote } = this.version.get()!
-    return `${String(local)}/${String(remote)}`
+  // Only the compiler shares the latest validated preset. Editors always get an independent value.
+  forPrompt(id: string) {
+    const previous = this.cached
+    if (this.db.isTransaction) return this.get(id)
+    if (
+      previous?.id === id &&
+      (previous.builtin ||
+        this.db.prepare('SELECT revision FROM prompt_presets WHERE id=?').get(id)?.revision === previous.revision)
+    )
+      return previous
+    this.cached = this.get(id)
+    return this.cached
   }
 
   get(id: string): PresetRecord {

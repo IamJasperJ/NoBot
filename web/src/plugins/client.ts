@@ -74,6 +74,7 @@ export function connectPanel(
     session.permissions.includes('messages.read') && filters.length
       ? attach({
           plugin: plugin.id,
+          history: filters.includes('history'),
           preset: !!session.preset,
           port,
           authorize: checkDialogue,

@@ -12,13 +12,33 @@ export const dialogue = z.strictObject({
   previous: z.strictObject({ id, text: z.string().min(1).max(80000) }).optional(),
 })
 export type Dialogue = z.infer<typeof dialogue>
+export const historyWindow = 256
+// A null replacement omits one public message from this request. No role, tool or
+// image fields can be supplied by the browser.
+const replacement = z.strictObject({ id, text: z.string().min(1).max(80000).nullable() })
+const historyChanges = z
+  .array(replacement)
+  .max(historyWindow)
+  .refine(
+    (changes) =>
+      new Set(changes.map((c) => c.id)).size === changes.length &&
+      changes.reduce((n, c) => n + (c.text?.length ?? 0), 0) <= 512000,
+  )
+export const turnProjection = z.strictObject({
+  dialogue: dialogue.optional(),
+  history: historyChanges.optional(),
+})
+export type TurnProjection = z.infer<typeof turnProjection>
 export const browserContext = z.strictObject({
   isMobile: z.boolean(),
   firstDisplayed: id.optional(),
-  projection: z.strictObject({ tokens: z.array(key).min(1).max(128), dialogue }).optional(),
+  projection: turnProjection.extend({ tokens: z.array(key).min(1).max(128) }).optional(),
 })
 export type BrowserContext = z.infer<typeof browserContext>
-export type GenerationContext = Omit<BrowserContext, 'projection'> & { dialogue?: Dialogue }
+export type GenerationContext = Omit<BrowserContext, 'projection'> & {
+  input?: string
+  history?: ReadonlyMap<number, string | null>
+}
 const ask = z.strictObject({ type: z.literal('ask'), target: key.optional() })
 const impersonate = z.strictObject({ type: z.literal('impersonate') })
 const otherOperations = [

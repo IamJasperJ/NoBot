@@ -6,6 +6,7 @@ import { createCardImports } from '../imports/cards.ts'
 import { createDownloader } from '../imports/remote.ts'
 import { PluginHost } from '../plugins/host.ts'
 import { PanelSessions } from '../plugins/panels.ts'
+import { createWarmup } from '../prompt/warmup.ts'
 import { Generations } from '../runtime/generations.ts'
 import { LoginManager } from '../runtime/login.ts'
 import { atlasRoutes } from './atlas.ts'
@@ -42,6 +43,7 @@ export function createWorkspace(store: ChatStore, downloader = createDownloader(
   const app = new Hono()
   const t = translator(() => store.preferences.read().language)
   const jobs = new Generations(store, t)
+  const warmup = createWarmup(store)
   const auth = new LoginManager(t, store.catalog)
   const plugins = new PluginHost(store, t, () => jobs.pendingRuns())
   const cardImports = createCardImports(store, downloader)
@@ -55,7 +57,12 @@ export function createWorkspace(store: ChatStore, downloader = createDownloader(
   app.get('/api/message-frame', messageFrame)
   app.get('/api/bootstrap', (c) => c.json(bootstrap(store)))
   // Resume with the current page and participant summaries. Defer images and other chats until requested.
-  app.get('/api/resume', (c) => c.json(resumeView(services, c.req.header('x-nobot-run'))))
+  app.get('/api/resume', async (c) => {
+    const run = c.req.header('x-nobot-run')
+    const view = await resumeView(services, c.req.raw.signal, run, c.req.header('x-nobot-display'))
+    if (!run && !jobs.pendingRuns().length) warmup.schedule(view.chat?.cursor)
+    return c.json(view)
+  })
   settingsRoutes(app, services)
   themeRoutes(app, services)
   pluginRoutes(app, plugins, services)
@@ -79,6 +86,7 @@ export function createWorkspace(store: ChatStore, downloader = createDownloader(
     ...services,
     plugins,
     async close() {
+      warmup.close()
       stopImages()
       panels.close()
       await Promise.all([jobs.close(), auth.stop(), store.files.drain()])

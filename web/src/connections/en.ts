@@ -1,4 +1,22 @@
 export const connectionsEn = {
+  当前模型设置: 'Current model settings',
+  跟随预设: 'Use preset',
+  模型设置已保存: 'Model settings saved',
+  上游声明: 'Reported by provider',
+  未声明: 'Not specified',
+  上下文上限: 'Context limit',
+  回复上限: 'Response limit',
+  本地分词器: 'Local tokenizer',
+  '没有可用的上游限额，留空跟随预设。': 'No provider limits are available. Leave blank to use the preset.',
+  '兼容模型使用本地近似计数。若已注册专用计数器，将优先使用。':
+    'Compatible models use an approximate local count. Registered model counters take precedence.',
+  当前上限: 'Current limits',
+  保存模型设置: 'Save model settings',
+  清除单独设置: 'Clear override',
+  连接默认值: 'Connection defaults',
+  '上游未声明时优先使用预设。预设留空时才使用这些默认值。':
+    'When the provider omits a limit, the preset takes priority. These defaults apply to blank fields.',
+
   切换会话模型: 'Switch chat model',
   收藏的模型: 'Favorites',
   最近使用: 'Recently used',
@@ -29,8 +47,8 @@ export const connectionsEn = {
   移除请求字段: 'Remove fields',
   未使用自定义连接: 'No custom connection',
   连接信息: 'Connection details',
-  '自定义连接会分别保存服务地址、密钥与模型上限。可在下方为当前会话指定模型。':
-    'Custom connections have their own URL, API key and model limits. Choose a model for the current chat below.',
+  '每条连接分别保存服务地址、密钥和默认值。选择模型后可以单独设置上限。':
+    'Connections have separate URLs, keys and defaults. Select a model to configure individual limits.',
   选择服务商: 'Select a provider',
   聊天补全来源: 'Chat completion source',
   '从所选服务商获取 API 密钥。': 'Get an API key from your provider.',

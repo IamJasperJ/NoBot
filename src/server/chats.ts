@@ -7,6 +7,8 @@ import { removalRequest } from '../../shared/removal.ts'
 import type { ChatCursor } from '../chats/store.ts'
 import { Conflict } from '../i18n/index.ts'
 import { exportHistory } from '../play/exchange.ts'
+import { runSteps } from '../prompt/work.ts'
+import { streamSections } from '../regex/stream.ts'
 import { isBusy } from '../runtime/generations.ts'
 import { modelSchema } from '../storage/preferences.ts'
 import { locationSchema } from '../worlds/atlas.ts'
@@ -27,7 +29,13 @@ import {
   worldId,
 } from './input.ts'
 
-export function chatView({ store, jobs }: Services, chat: ChatCursor, limit?: number) {
+export async function chatView(
+  { store, jobs }: Services,
+  chat: ChatCursor,
+  signal: AbortSignal,
+  limit?: number,
+  display = store.regex.display(chat),
+) {
   return {
     location: chat.worldId === 1 ? null : store.atlas.get(chat.worldId, chat.id),
     objects: store.atlas.points(chat).map(({ detail: _, ...item }) => item),
@@ -37,25 +45,34 @@ export function chatView({ store, jobs }: Services, chat: ChatCursor, limit?: nu
     bookRevision: store.lore.bookRevision(chat.worldId),
     group: store.groups.current(chat),
     members: store.participants.summary(chat),
-    messages: store.timeline.page(chat, undefined, limit),
-    run: jobs.current(chat) ?? null,
+    displayDepth: display.depthLimit,
+    // Capture the job with the same revision, before the projection crosses a worker boundary.
+    run: structuredClone(jobs.current(chat) ?? null),
+    streamSections: streamSections(display.active),
+    messages: await runSteps(store.timeline.pageSteps(chat, undefined, limit, display), signal),
   }
 }
 
-export function resumeView(services: Services, runId?: string) {
+export async function resumeView(services: Services, signal: AbortSignal, runId?: string, displayVersion?: string) {
   const { store, jobs } = services
   const worldId = store.worlds.selectedId()
   const selected = store.selectedChatId(worldId)
   if (selected === null) return { worldId, chat: null }
   const cursor = store.cursor(selected, worldId)
   const delta = runId && !jobs.current(cursor) ? jobs.find(cursor, runId)?.changes(cursor) : undefined
-  if (delta && delta.count <= chatPageSize) {
-    const chat = chatView(services, cursor, delta.count)
-    // A depth-sensitive display rule can change older messages after an append.
-    if (chat.messages.length === delta.count && !chat.messages.some((m) => m.displayRevision !== undefined))
-      return { worldId, chat, delta }
+  const display = store.regex.display(cursor)
+  // Only an append moves earlier messages across depth boundaries. Reproject a
+  // bounded suffix; scripts depending on macro state need a fresh page instead.
+  const sameRules = display.active.length ? String(display.revision) === displayVersion : !displayVersion
+  if (delta && sameRules && !display.dynamic) {
+    const refresh = delta.replace && delta.count === 1 ? 0 : display.depthLimit
+    if (delta.count + refresh < chatPageSize) {
+      const chat = await chatView(services, cursor, signal, delta.count + refresh, display)
+      const refreshed = chat.messages.length - delta.count
+      if (refreshed >= 0) return { worldId, chat, delta: { ...delta, ...(refreshed > 0 && { refreshed }) } }
+    }
   }
-  return { worldId, chat: chatView(services, cursor) }
+  return { worldId, chat: await chatView(services, cursor, signal, chatPageSize, display) }
 }
 
 export function chatRoutes(app: Hono, services: Services) {
@@ -94,7 +111,7 @@ export function chatRoutes(app: Hono, services: Services) {
     if (data.options.model) store.catalog.resolveModel(data.options.model)
     return c.json(await store.files.create(worldId(c), data), 201)
   })
-  app.get(path, (c) => c.json(chatView(services, cursor(c, services))))
+  app.get(path, async (c) => c.json(await chatView(services, cursor(c, services), c.req.raw.signal)))
   app.get(`${path}/members/:id`, (c) => c.json(store.participants.get(cursor(c, services), uuid(c))))
   app.patch(path, async (c) => {
     const data = await input(c, z.strictObject({ revision: rev, options, roster: roster.optional() }))
@@ -165,18 +182,20 @@ export function chatRoutes(app: Hono, services: Services) {
       store.timeline.illustration(chat, messageId, 'images' in data ? data.images : [data.select], 'images' in data),
     )
   })
-  app.get(`${path}/messages/:id/passage`, (c) => {
+  app.get(`${path}/messages/:id/passage`, async (c) => {
     const chat = cursor(c, services)
     const revision = rev.parse(Number(c.req.query('revision')))
     if (chat.revision !== revision) throw new Conflict('CHAT_REVISION_CONFLICT')
-    return c.json(store.timeline.passage(chat, id.parse(Number(c.req.param('id')))))
+    return c.json(
+      await runSteps(store.timeline.passageSteps(chat, id.parse(Number(c.req.param('id')))), c.req.raw.signal),
+    )
   })
   app.get(`${path}/messages/:id/alternatives`, (c) =>
     c.json(store.alternatives(cursor(c, services), id.parse(Number(c.req.param('id'))))),
   )
-  app.get(`${path}/messages`, (c) => {
+  app.get(`${path}/messages`, async (c) => {
     const before = id.parse(Number(c.req.query('before')))
-    return c.json(store.timeline.page(cursor(c, services), before))
+    return c.json(await runSteps(store.timeline.pageSteps(cursor(c, services), before), c.req.raw.signal))
   })
   app.get(`${path}/search`, async (c) => {
     const q = z

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { BrowserContext, Operation } from '../../shared/generation.ts'
+import { type BrowserContext, type GenerationContext, historyWindow, type Operation } from '../../shared/generation.ts'
 import type { DataPermission } from '../../shared/plugins.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
@@ -120,18 +120,42 @@ export class PanelSessions {
   checkDialogue(chat: ChatCursor, token: string, id?: string) {
     const { panel } = this.authorize(chat, token, 'messages.read', id)
     if (!panel.filters?.includes('dialogue')) denied()
+    return panel.filters
   }
   // Strip the bearer tokens at the HTTP boundary. The generation pipeline sees only a checked text projection.
-  context(chat: ChatCursor, operation: Operation, browser?: BrowserContext) {
+  context(chat: ChatCursor, operation: Operation, browser?: BrowserContext): GenerationContext | undefined {
     if (!browser?.projection) return browser && { isMobile: browser.isMobile, firstDisplayed: browser.firstDisplayed }
-    const { tokens, dialogue } = browser.projection
-    for (const token of tokens) this.checkDialogue(chat, token)
-    if (operation.type !== 'ask' || !operation.text.trim()) denied()
-    if (dialogue.previous) {
-      if (chat.leaf !== dialogue.previous.id) denied()
+    const { tokens, dialogue, history } = browser.projection
+    const filters = tokens.map((token) => this.checkDialogue(chat, token))
+    const context: GenerationContext = { isMobile: browser.isMobile, firstDisplayed: browser.firstDisplayed }
+    const edits = new Map<number, string | null>()
+    if (dialogue) {
+      if (operation.type !== 'ask' || !operation.text.trim() || !dialogue.text.trim()) denied()
+      if (dialogue.text !== operation.text) context.input = dialogue.text
+    }
+    if (dialogue?.previous) {
+      if (chat.leaf !== dialogue.previous.id || !dialogue.previous.text.trim()) denied()
       const row = this.store.timeline.actionMessage(chat, dialogue.previous.id)
       if (row.role !== 'assistant' || row.kind === 'narrator') denied()
+      edits.set(row.id, dialogue.previous.text)
     }
-    return { isMobile: browser.isMobile, firstDisplayed: browser.firstDisplayed, dialogue }
+    if (history?.length) {
+      if (
+        !filters.some((f) => f.includes('history')) ||
+        !['ask', 'follow', 'continue', 'retry'].includes(operation.type)
+      )
+        denied()
+      const target = operation.type === 'retry' ? operation.id : undefined
+      const { messages } = this.store.timeline.pluginHistory(chat, historyWindow, target)
+      const allowed = new Set(messages.map((m) => m.id))
+      if (target) allowed.delete(target)
+      for (const { id, text } of history) {
+        if (!allowed.has(id) || edits.has(id) || (operation.type === 'continue' && id === chat.leaf && text === null))
+          denied()
+        edits.set(id, text)
+      }
+    }
+    if (edits.size) context.history = edits
+    return context
   }
 }

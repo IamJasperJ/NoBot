@@ -46,7 +46,7 @@ interface Context {
   randomSeed?: string
   fields: Record<string, string>
   previous: Message[]
-  scanMessages?: Message[]
+  scan: { messages: Message[]; text?: string }
   text?: string
   maxContext: number
   trigger: string
@@ -63,7 +63,7 @@ export function* prepareWorldInfo(
   {
     state,
     previous,
-    scanMessages,
+    scan,
     text,
     maxContext,
     trigger,
@@ -81,7 +81,7 @@ export function* prepareWorldInfo(
   const person = round.participants[index]!
   const { speakers } = person
   const char = speakers.assistant?.data
-  const excluded: { id: string; reason: string }[] = []
+  const excluded: { id: string; reason: string; label?: string }[] = []
   const outlets = new Map<string, Activated[]>()
   const references = new Set<Activated>()
   const outletLookup = {
@@ -122,7 +122,7 @@ export function* prepareWorldInfo(
   if (books.length) {
     const { accepted, excluded: unused } = yield* activationSteps(books, {
       meter,
-      recent: scanHistory(scanMessages ?? previous, text, speakers, preset.includeNames),
+      recent: scanHistory(scan.messages, scan.text, speakers, preset.includeNames),
       trigger,
       vectors: round.vectors,
       settings: preset,
@@ -149,7 +149,11 @@ export function* prepareWorldInfo(
     })
     for (const { key, entry, reason } of accepted)
       activated.push({ key, title: entry.title, reason, position: entry.position })
-    for (const item of unused) excluded.push({ id: item.key, reason: item.reason })
+    if (unused.length) {
+      const titles = new Map(books.map(({ key, entry }) => [key, entry.title]))
+      for (const item of unused)
+        excluded.push({ id: item.key, reason: item.reason, label: titles.get(item.key) || undefined })
+    }
     for (const item of insertionOrder(accepted)) {
       const { position, outletName } = item.entry
       const map = position === 'outlet' ? outlets : positions

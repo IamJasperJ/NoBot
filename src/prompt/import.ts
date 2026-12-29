@@ -254,7 +254,7 @@ export function preparePresetImport(
   const variableMacros = order.some(
     (slot) =>
       slot.enabled &&
-      /\{\{\s*(?:setvar|addvar|incvar|decvar|deletevar|setvarkey|setvarindex)\b/i.test(
+      /\{\{\s*(?:setvar|addvar|incvar|decvar|deletevar|flushvar|setvarkey|setvarindex)\b/i.test(
         definitions.get(slot.identifier)?.content ?? '',
       ),
   )

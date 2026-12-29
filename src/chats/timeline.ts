@@ -6,7 +6,8 @@ import type { HookBus } from '../hooks/bus.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { chatMacros } from '../macros/chat.ts'
 import type { MessageKind } from '../play/schema.ts'
-import { applyRules } from '../regex/apply.ts'
+import type { Projected } from '../regex/execute.ts'
+import { createProjection } from '../regex/project.ts'
 import { projections } from '../regex/store.ts'
 import { ancestors, branchRanges, segments } from './branch-path.ts'
 import { hydrateIllustrations, removeIllustration, setIllustrations } from './illustrations.ts'
@@ -15,6 +16,7 @@ import type { ReplyInfo } from './message.ts'
 import { memberFace } from './participant-store.ts'
 import { type ChatSearch, messageSearch, searchWorld } from './search.ts'
 import type { ChatCursor } from './store.ts'
+import { finish } from './transcript.ts'
 
 export function playerTurns(db: DatabaseSync, chat: ChatCursor) {
   if (chat.leaf === null) return 0
@@ -64,6 +66,8 @@ export interface VisibleMessage {
   displayContent?: string
   displayRevision?: number | string
   displayError?: string
+  displayRule?: Projected['error']
+  displayDepth?: number
   createdAt: number
   editedAt: number | null
   starred: boolean
@@ -147,7 +151,7 @@ export class Timeline {
       .prepare(`
       SELECT p.chat_id,p.character_id,${memberFace}
       FROM json_each(?) page CROSS JOIN chat_participants p ON p.chat_id=page.value AND p.controller='ai'
-      CROSS JOIN characters a ON a.id=p.character_id
+      CROSS JOIN characters a INDEXED BY character_profile ON a.id=p.character_id
       LEFT JOIN world_characters w ON w.world_id=? AND w.character_id=p.character_id
       ORDER BY p.chat_id,p.position,p.rowid
     `)
@@ -175,6 +179,10 @@ export class Timeline {
 
   // Locate a hit without loading every page between it and the current leaf.
   passage(chat: ChatCursor, message: number) {
+    return finish(this.passageSteps(chat, message))
+  }
+
+  *passageSteps(chat: ChatCursor, message: number) {
     const row = this.db
       .prepare(`${segments}, following(id) AS (
       SELECT id FROM messages m WHERE chat_id=$chat AND id=$message AND excluded=0
@@ -187,10 +195,15 @@ export class Timeline {
     SELECT count(*) AS n,max(id) AS tail FROM following`)
       .get({ chat: chat.id, world: chat.worldId, leaf: chat.leaf, message })
     if (!row?.n) throw new DomainError('MESSAGE_NOT_FOUND')
-    return this.page(chat, row.n === 13 ? Number(row.tail) : undefined, 24).filter((m) => !m.excluded)
+    const page = yield* this.pageSteps(chat, row.n === 13 ? Number(row.tail) : undefined, 24)
+    return page.filter((m) => !m.excluded)
   }
 
-  page(chat: ChatCursor, before?: number, limit = chatPageSize) {
+  page(chat: ChatCursor, before?: number, limit = chatPageSize, display = projections(this.db, chat, 'display')) {
+    return finish(this.pageSteps(chat, before, limit, display))
+  }
+
+  *pageSteps(chat: ChatCursor, before?: number, limit = chatPageSize, display = projections(this.db, chat, 'display')) {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new DomainError('INVALID_PAGE_SIZE')
     let leaf = chat.leaf
     if (before !== undefined) {
@@ -229,7 +242,7 @@ export class Timeline {
     )
     if (!messages.length) return messages
     hydrateIllustrations(this.db, messages)
-    const { revision, active, depthLimit } = projections(this.db, chat, 'display')
+    const { revision, active, depthLimit } = display
     if (!active.length) return messages
     // Count only newer messages on this path. The exact depth no longer matters beyond the last rule boundary.
     let offset = 0
@@ -241,24 +254,21 @@ export class Timeline {
         .get({ chat: chat.id, world: chat.worldId, leaf: chat.leaf, before, cap: depthLimit })
       offset = Number(row!.n)
     }
-    for (const message of messages) message.displayRevision = revision
-    try {
-      const projected = applyRules(
-        active,
-        (transform) =>
-          messages.map((m, i) =>
-            transform(m.role, m.displayContent ?? m.content, offset + messages.length - 1 - i, m.speakerId),
-          ),
-        chatMacros(this.db, chat).regex,
-      )
-      messages.forEach((m, i) => {
-        m.displayContent = projected[i] !== m.content ? projected[i] : undefined
-      })
-    } catch (error) {
-      // Keep the frozen message text visible so the user can still open the chat and disable the failing rule.
-      if (!(error instanceof DomainError)) throw error
-      messages.at(-1)!.displayError = error.key
-    }
+    const project = createProjection(active, chatMacros(this.db, chat).regex, true)
+    const lines = messages.map((m, i) => {
+      const depth = offset + messages.length - 1 - i
+      m.displayRevision = revision
+      if (depth < depthLimit) m.displayDepth = depth
+      return { role: m.role, text: m.displayContent ?? m.content, depth, speakerId: m.speakerId }
+    })
+    const projected = yield* project(lines)
+    messages.forEach((m, i) => {
+      const { text, error } = projected[i]!
+      if (error) {
+        m.displayError = new DomainError(error.code).key
+        m.displayRule = error
+      } else m.displayContent = text !== m.content ? text : undefined
+    })
     return messages
   }
 
@@ -325,7 +335,11 @@ export class Timeline {
   }
 
   // Number only public messages on this branch. Do not decode hidden text, images or alternate turns.
-  pluginHistory(chat: ChatCursor, limit: number) {
+  pluginHistory(chat: ChatCursor, limit: number, through?: number) {
+    if (through !== undefined && through !== chat.leaf) {
+      this.actionMessage(chat, through)
+      chat = { ...chat, leaf: through }
+    }
     const list: { id: number; role: string; name: string | null; text: string; swipe?: number }[] = []
     const ranges = branchRanges(this.db, chat)
     const count = this.db.prepare(

@@ -1,16 +1,35 @@
 import { setImmediate as yieldToServer } from 'node:timers/promises'
-import { tokenizer } from './token-queue.ts'
-import { type Count, type Encoding, type TokenRequest, tokenize } from './tokenize.ts'
 
-// Both entry points drive the same generator. Yield an encoding to start its worker,
-// a fragment to count it, or nothing to let other requests run between batches.
-// Never suspend across a write transaction or a live SQLite iterator.
-export type Steps<T> = Generator<TokenRequest | Encoding | undefined, T, Count>
+// The SDK and HTTP server consume the same plan. A step either yields control
+// or requests a typed computation. Never suspend with a live SQLite iterator.
+type Work = { local: () => void; dispatch: (signal: AbortSignal) => Promise<void> | void }
+export type Steps<T> = Generator<Work | undefined, T, void>
 export type Result<T> = T extends Steps<infer R> ? R : never
+
+export function* compute<T>(local: () => T, dispatch: (signal: AbortSignal) => Promise<T>): Steps<T> {
+  let result: T
+  yield {
+    local() {
+      result = local()
+    },
+    async dispatch(signal) {
+      result = await dispatch(signal)
+    },
+  }
+  return result!
+}
 
 export function finish<T>(steps: Steps<T>): T {
   let step = steps.next()
-  while (!step.done) step = typeof step.value === 'object' ? steps.next(tokenize(step.value)) : steps.next()
+  while (!step.done) {
+    try {
+      step.value?.local()
+    } catch (error) {
+      step = steps.throw(error)
+      continue
+    }
+    step = steps.next()
+  }
   return step.value
 }
 
@@ -20,18 +39,22 @@ export async function runSteps<T>(steps: Steps<T>, signal: AbortSignal, check?: 
   let start = performance.now()
   let step = steps.next()
   while (!step.done) {
-    const request = step.value
-    let result: Count | undefined
-    if (typeof request === 'string') tokenizer(request)
-    if (typeof request === 'object') result = await tokenizer(request.encoding).submit(request, signal)
+    let pending: Promise<void> | void
+    try {
+      pending = step.value?.dispatch(signal)
+      if (pending) await pending
+    } catch (error) {
+      signal.throwIfAborted()
+      step = steps.throw(error)
+      continue
+    }
     if (performance.now() - start >= 4) {
-      // The worker reply already crossed the event loop.
-      if (!result) await yieldToServer(undefined, { signal })
+      if (!pending) await yieldToServer(undefined, { signal })
       check?.()
       start = performance.now()
     }
     signal.throwIfAborted()
-    step = result ? steps.next(result) : steps.next()
+    step = steps.next()
   }
   check?.()
   return step.value

@@ -48,7 +48,7 @@ async function setup(t, extensions) {
   return { page, panel, button, rule, open, toggle, get, line, preview }
 }
 
-test('Preset defaults require explicit approval and a chat pause preserves selected rules', async (t) => {
+test('Preset defaults apply immediately and a chat pause preserves selected rules', async (t) => {
   const scripts = [
     { ...display, trimStrings: ['remove-only-this'], runOnEdit: true },
     {
@@ -86,6 +86,12 @@ test('Preset defaults require explicit approval and a chat pause preserves selec
   await panel.getByText(/采用标准预设的开关/).waitFor()
   await panel.getByText(/静态富文本/).waitFor()
   assert.equal(await rule('屏幕颜色').count(), 1)
+  assert.equal(await rule('屏幕颜色').isChecked(), true)
+  await line('shown-21').waitFor({ state: 'attached' })
+  await button('全部停用', panel.locator('.regex-card').filter({ hasText: 'Waves' })).click()
+  await line('raw-21').waitFor({ state: 'attached' })
+  await page.reload()
+  await open()
   assert.equal(await rule('屏幕颜色').isChecked(), false)
   await panel.getByRole('button', { name: /屏幕颜色/ }).click()
   await panel.getByText('["remove-only-this"]', { exact: true }).waitFor()
@@ -99,7 +105,7 @@ test('Preset defaults require explicit approval and a chat pause preserves selec
   await rule('模型颜色').waitFor()
   await search.clear()
   assert.ok(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth))
-  await button('按预设启用').click()
+  await button('恢复跟随预设').click()
   await line('shown-21').waitFor({ state: 'attached' })
   assert.ok(await rule('屏幕颜色').isChecked())
   assert.ok(await rule('模型颜色').isChecked())
@@ -132,7 +138,7 @@ test('SPreset-only rules show their source and can be disabled independently of 
   const { panel, button, line } = await setup(t, { SPreset: { RegexBinding: { regexes: [display] } } })
   const group = panel.locator('.regex-card').filter({ hasText: 'Waves' })
   await group.getByText(/SPreset/).waitFor()
-  await button('按预设启用', group).click()
+  assert.equal(await button('恢复跟随预设', group).isDisabled(), true)
   await line('shown-21').waitFor({ state: 'attached' })
   await button('按原卡启用').click()
   const checked = panel.getByLabel('启用规则 · Guide · 卡内示例')
@@ -140,4 +146,137 @@ test('SPreset-only rules show their source and can be disabled independently of 
   await button('全部停用', group).click()
   await line('raw-21').waitFor({ state: 'attached' })
   assert.ok(await checked.isChecked())
+})
+
+test('A split tag uses the active hide or fold rule for both streaming and completed replies', async (t) => {
+  let pending = Promise.withResolvers()
+  const { base, page, post } = await fixture(t, (req, res) => {
+    req.resume()
+    const send = (text, done = false) => {
+      const chunk = {
+        id: 'reply',
+        object: 'chat.completion.chunk',
+        created: 1,
+        model: 'test',
+        choices: [{ index: 0, delta: { role: 'assistant', content: text }, finish_reason: done ? 'stop' : null }],
+      }
+      if (!res.headersSent) res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write(`data: ${JSON.stringify(chunk)}\n\n`)
+      if (done) res.end('data: [DONE]\n\n')
+    }
+    send('<si')
+    pending.resolve(send)
+  })
+  await post('/app-settings', { model: 'compatible/test' }, 'PATCH')
+  const section = { placement: [2], markdownOnly: true, findRegex: '/<side>([\\s\\S]*?)<\\/side>/g' }
+  const preset = await post('/prompt-presets/import', {
+    source: {
+      name: 'Formatting',
+      main_prompt: 'Reply',
+      extensions: {
+        regex_scripts: [
+          { ...section, id: 'hide', disabled: true, replaceString: '' },
+          { ...section, id: 'fold', replaceString: '<details><summary>Footnote</summary>$1</details>' },
+        ],
+      },
+    },
+  })
+  const chat = await post('/worlds/1/chats', {
+    roster: { actors: [], muted: [] },
+    options: { promptPreset: preset.id },
+  })
+  const path = `/worlds/1/chats/${chat.id}`
+  const read = async (suffix) => (await apiFetch(`${base}/api${path}${suffix}`)).json()
+  const button = (name) => page.getByRole('button', { name, exact: true })
+  for (const hide of [false, true]) {
+    if (hide) {
+      const state = await read('/regex')
+      await post(
+        `${path}/regex/presets/${preset.id}`,
+        { revision: state.revision, fingerprint: state.preset.fingerprint, enabled: [0, 1] },
+        'PUT',
+      )
+    }
+    await page.goto(base)
+    await page.getByLabel('消息草稿').fill('Question')
+    const started = page.waitForResponse(
+      (r) => r.url().includes('/runs/') && r.headers()['content-type']?.includes('event-stream'),
+    )
+    await button('发送').click()
+    await started
+    const live = page.locator('article.stream .prose').last()
+    await live.waitFor({ state: 'attached' })
+    const send = await pending.promise
+    pending = Promise.withResolvers()
+    send('de>inner</side>\n\nVisible')
+    await page.waitForFunction(() => document.querySelector('article.stream .prose')?.textContent.includes('Visible'))
+    assert.doesNotMatch(await live.innerText(), /inner|<side>/)
+    assert.equal(await live.locator('details').count(), hide ? 0 : 1)
+    send(' answer', true)
+    await page.locator('article.stream').waitFor({ state: 'detached' })
+    const last = page.locator('article[data-id] .prose').last()
+    await last.getByText('Visible answer', { exact: true }).waitFor()
+    assert.doesNotMatch(await last.innerText(), /inner|<side>/)
+    assert.equal(await last.locator('details').count(), hide ? 0 : 1)
+    if (!hide) {
+      await last.locator('summary').click()
+      assert.match(await last.innerText(), /inner/)
+    }
+    const { messages } = await read('')
+    assert.equal(messages.at(-1).content, '<side>inner</side>\n\nVisible answer')
+  }
+})
+
+test('Appending with depth rules only refreshes affected rows and keeps earlier pages in the reader', async (t) => {
+  const { page, base, post } = await fixture(t, (req, res) => {
+    req.resume()
+    const frame = {
+      id: 'next',
+      model: 'test',
+      object: 'chat.completion.chunk',
+      created: 1,
+      choices: [{ index: 0, delta: { role: 'assistant', content: 'raw-NEW' }, finish_reason: 'stop' }],
+    }
+    res
+      .writeHead(200, { 'content-type': 'text/event-stream' })
+      .end(`data: ${JSON.stringify(frame)}\n\ndata: [DONE]\n\n`)
+  })
+  await post('/app-settings', { model: 'compatible/test' }, 'PATCH')
+  const preset = await post('/prompt-presets/import', {
+    source: {
+      main_prompt: 'Demo',
+      extensions: { regex_scripts: [{ ...display, findRegex: '/raw-(\\w+)/g', maxDepth: 2 }] },
+    },
+  })
+  const actor = await post('/characters', { name: 'Alice' })
+  await post('/worlds/1/chats', {
+    roster: { actors: [actor.id], muted: [] },
+    options: { promptPreset: preset.id },
+    history: Array.from({ length: 80 }, (_, i) =>
+      JSON.stringify({ is_user: false, name: actor.name, mes: `raw-${i}` }),
+    ).join('\n'),
+  })
+  await page.goto(base)
+  const button = (name) => page.getByRole('button', { name, exact: true })
+  const line = (text) => page.locator('#chat .prose').getByText(text, { exact: true })
+  await button('加载更早的消息').click()
+  await line('raw-0').waitFor({ state: 'attached' })
+  await line('shown-77').waitFor({ state: 'attached' })
+  const pages = []
+  page.on('request', (request) => {
+    if (request.url().includes('/messages?before=')) pages.push(request.url())
+  })
+  const response = page.waitForResponse(
+    (r) => r.url() === `${base}/api/resume` && !!r.request().headers()['x-nobot-run'],
+  )
+  await page.locator('textarea.draft').fill('Go')
+  await button('发送').click()
+  const { chat, delta } = await (await response).json()
+  assert.equal(delta.refreshed, 3)
+  assert.equal(chat.messages.length, 5)
+  await line('shown-NEW').waitFor({ state: 'attached' })
+  await line('raw-77').waitFor({ state: 'attached' })
+  await line('shown-79').waitFor({ state: 'attached' })
+  assert.equal(await page.locator('#chat').getAttribute('data-loaded'), '82')
+  assert.deepEqual(pages, [])
 })

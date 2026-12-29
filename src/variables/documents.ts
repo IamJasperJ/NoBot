@@ -1,19 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite'
-import {
-  type DocumentPatch,
-  documentPatch,
-  type PublicScope,
-  readPath,
-  type VariableDocument,
-  variableName,
-} from '../../shared/variables.ts'
+import { type DocumentPatch, documentPatch, type PublicScope, type VariableDocument } from '../../shared/variables.ts'
 import { segments } from '../chats/branch-path.ts'
 import type { ChatCursor } from '../chats/store.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { defaultPreset } from '../prompt/preset.ts'
 import { transaction } from '../storage/database.ts'
 import { DEFAULT_WORLD_ID } from '../worlds/world.ts'
-import { scopeMacros } from './macros.ts'
+import { readScope } from './macros.ts'
 
 type Target = { scope: PublicScope | 'plugin'; owner: string; world: number | null; message: number | null }
 function target(db: DatabaseSync, chat: ChatCursor, scope: PublicScope, at?: number): Target {
@@ -98,14 +91,10 @@ export class VariableDocuments {
 // Named scopes are cached for one assembly. Only a custom world supplies defaults to chat variables.
 export function scopedReader(db: DatabaseSync, chat: ChatCursor) {
   const cache = new Map<PublicScope, VariableDocument>()
-  return (name: string, args: readonly string[]) => {
-    const inherit = name === 'getvar' && chat.worldId !== DEFAULT_WORLD_ID
-    const scope = inherit ? 'world' : scopeMacros.get(name)
-    if (!scope || !variableName.safeParse(args[0]).success) return
-    if (scope === 'message' && !chat.leaf) return ''
+  const values = (scope: PublicScope) => {
+    if (scope === 'message' && !chat.leaf) return {}
     if (!cache.has(scope)) cache.set(scope, read(db, target(db, chat, scope)))
-    const data = cache.get(scope)!.values
-    if (inherit && !Object.hasOwn(data, args[0]!)) return
-    return readPath(data, args)
+    return cache.get(scope)!.values
   }
+  return readScope(chat.worldId !== DEFAULT_WORLD_ID, values)
 }

@@ -51,6 +51,8 @@ export const errors = {
     'This source already exists in this world. Select it in the library.',
   ],
   BOOK_HAS_CHARACTERS: ['请先解除世界书与角色的关联。', 'Unlink the characters before deleting this book.'],
+  REGEX_BUSY: ['正则处理队列已满，请稍后重试。', 'The regex queue is full. Try again later.'],
+  REGEX_WORKER_FAILED: ['正则执行器异常，请重试。', 'The regex worker failed. Try again.'],
   REGEX_MACRO: ['正则中包含无效或不支持的宏。', 'A regex rule contains an invalid or unsupported macro.'],
   REGEX_INVALID: ['正则表达式或标志无效。', 'Invalid regular expression or flags.'],
   REGEX_TIMEOUT: ['正则处理超时，请简化规则。', 'Regular expression timed out. Simplify the rule.'],
@@ -218,11 +220,11 @@ export const errors = {
   EMPTY_MESSAGE: ['消息不能为空。', 'The message must not be empty.'],
   EMPTY_MODEL_REPLY: ['模型没有返回正文，或只返回了空白。', 'The model returned no text or only whitespace.'],
   REASONING_ONLY_REPLY: [
-    '模型只返回了思考内容，没有生成正文。可降低思考强度后重试。',
+    '模型只返回了思考内容，没有生成正文。可降低推理强度后重试。',
     'The model returned reasoning without a reply. Try lowering the reasoning effort.',
   ],
   MODEL_OUTPUT_LIMIT: [
-    '模型在生成正文前已达到输出上限。可提高最大回复长度或降低思考强度。',
+    '模型在生成正文前已达到输出上限。可提高最大回复长度或降低推理强度。',
     'The output limit was reached before any reply text was produced. Increase the output limit or lower reasoning effort.',
   ],
   MODEL_TOOL_MARKUP: [
@@ -488,6 +490,9 @@ export type ErrorCode = keyof typeof errors
 
 // HTTP and streaming responses also include messages that are never thrown as errors.
 export const en: Record<string, string> = {
+  会话规则: 'Chat rules',
+  角色卡正则: 'Character card rules',
+  预设正则: 'Preset rules',
   '请求内容不能超过 8 KB。': 'Request body cannot exceed 8 KB.',
   '仅管理员可以执行此操作。': 'Only the administrator can perform this action.',
   '用户名或密码格式无效。': 'Invalid username or password format.',
@@ -509,8 +514,8 @@ export const en: Record<string, string> = {
   '输入格式无效，请检查必填内容和长度。': 'Check the required fields and input lengths.',
   '授权失败。': 'Sign-in failed.',
   '数据库写入失败，请刷新后重试。': 'Could not save changes. Refresh and try again.',
-  '模型服务拒绝了请求，请检查模型名称、输入内容和采样参数。':
-    'The provider rejected the request. Check the model name, input and sampling parameters.',
+  '模型服务拒绝了请求，请检查上下文长度、最大回复、模型名称和采样参数。':
+    'The provider rejected the request. Check context length, response limit, model name and sampling parameters.',
   '模型服务认证失败，请检查密钥或重新登录。': 'Authentication failed. Check your API key or sign in again.',
   '当前账户无权使用此模型，请检查访问权限。': 'Your account cannot use this model. Check your access permissions.',
   '模型服务余额或配额不足，请检查账户。': 'Check your provider balance or quota.',

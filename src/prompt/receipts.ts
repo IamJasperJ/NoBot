@@ -21,19 +21,22 @@ export function lastPromptState(db: DatabaseSync, chat: ChatCursor) {
   if (!chat.leaf) return
   const args = { world: chat.worldId, chat: chat.id, leaf: chat.leaf }
   const row = db
-    .prepare(`${segments} SELECT r.message_id,r.included,r.trigger FROM prompt_receipts r
+    .prepare(`${segments} SELECT r.message_id,r.included,r.trigger, json_extract(r.report,'$.coverage.first') AS first FROM prompt_receipts r
     JOIN messages m ON m.id=r.message_id AND m.excluded=0
     WHERE r.chat_id=$chat AND EXISTS(SELECT 1 FROM selected WHERE r.message_id BETWEEN first_id AND last_id)
     ORDER BY r.message_id DESC,r.request DESC LIMIT 1`)
     .get(args)
   if (!row) return
+  // A filter can remove messages in the middle. Count visible ancestors before the
+  // recorded first ID. Receipts predating coverage only recorded a contiguous length.
+  const first = typeof row.first === 'number' ? row.first : undefined
   const total = db
     .prepare(`${segments} SELECT count(*) AS n FROM selected s CROSS JOIN messages m
     WHERE m.chat_id=$chat AND m.id BETWEEN s.first_id AND min(s.last_id,$until) AND m.excluded=0`)
-    .get({ ...args, until: Number(row.message_id) - 1 })
+    .get({ ...args, until: (first ?? Number(row.message_id)) - 1 })
   return {
     lastGenerationType: String(row.trigger),
-    firstIncludedMessageId: Math.max(0, Number(total?.n) - Number(row.included)),
+    firstIncludedMessageId: Math.max(0, Number(total?.n) - (first === undefined ? Number(row.included) : 0)),
   }
 }
 

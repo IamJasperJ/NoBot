@@ -33,7 +33,7 @@ export function Report({ data }: { data: ImportReport & { scripts?: number } }) 
             {t('可用')} {data.regex.available} · {t('默认勾选')} {data.regex.defaults} · {t('富文本模板')}{' '}
             {data.regex.richText} · {t('不支持的交互脚本')} {data.regex.interactive}
           </small>
-          <small>{t('在会话菜单的正则规则中确认启用，导入不会改变现有开关。')}</small>
+          <small>{t('选用预设后自动应用支持的默认规则，可在会话菜单中单独调整。')}</small>
           {data.regex.conflicts.length > 0 && (
             <small>
               {t('两份清单的开关不同，采用标准预设')} · {data.regex.conflicts.map((i) => i + 1).join('、')}
@@ -56,9 +56,7 @@ export function Report({ data }: { data: ImportReport & { scripts?: number } }) 
           {t('已跳过的助手脚本')} · {data.scriptsBlocked}
         </small>
       )}
-      {!!data.variableMacros && (
-        <p>{t('含变量写入宏。可在补全请求中开启「仅本轮计算预设变量」，无需允许写入历史。')}</p>
-      )}
+      {!!data.variableMacros && <p>{t('已识别变量写入宏。未授权写入的会话会自动使用临时变量。')}</p>}
       {data.orderId && (
         <small>
           {t('提示词顺序')} · {data.orderId}
@@ -205,7 +203,7 @@ export function BlockBudget({
     setBusy(true)
     try {
       const result = await request<PromptReport>(`${chatPath(chat)}/prompt-preview`, 'POST', {
-        browser: await generationContext(chat, draft),
+        browser: await generationContext(chat, { type: 'ask', text: draft }),
         revision: chat.cursor.revision,
         preset,
         operation: { type: 'ask', text: draft },

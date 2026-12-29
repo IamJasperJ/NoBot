@@ -327,7 +327,7 @@ function RequestPreview({ chat, operation }: { chat: Chat; operation: Operation 
       `${chatPath(chat)}/prompt-preview`,
       'POST',
       {
-        browser: await generationContext(chat, operation.type === 'ask' ? operation.text : undefined),
+        browser: await generationContext(chat, operation),
         revision: chat.cursor.revision,
         operation,
       },

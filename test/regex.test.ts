@@ -4,7 +4,7 @@ import { type TestContext, test } from 'node:test'
 import { contentText, fauxAssistantMessage as say } from '@earendil-works/pi-ai'
 import type { RegexRule, RuleSet } from '../shared/regex.ts'
 import { ChatStore } from '../src/chats/store.ts'
-import { applyRules } from '../src/regex/apply.ts'
+import { applyRules, ruleProjector } from '../src/regex/apply.ts'
 import { ChatSession } from '../src/runtime/session.ts'
 import { createWorkspace } from '../src/server/workspace.ts'
 import { modelFixture } from './model-fixture.ts'
@@ -134,6 +134,36 @@ test('The model and preview share context substitutions while storage, copy and 
   assert.match(JSON.stringify(following.messages), /玩家3/)
 })
 
+test('Unbounded prefixes scan long histories once without changing matches, captures or repeated replacements', () => {
+  const source = 'a'.repeat(6000)
+  const pattern = '([\\s\\S]*?)(<note>[\\s\\S]*?<\\/note>)([\\s\\S]*?$)'
+  const projector = ruleProjector([{ ...rule, pattern, flags: 'g', replacement: '$2' }])
+  const result: string[] = []
+  const pages = projector.rows(100, (transform) => {
+    result.push(transform('assistant', source))
+  })
+  assert.ok([...pages].length > 0)
+  assert.equal(result.length, 100)
+  assert.ok(result.every((s) => s === source))
+  assert.equal(
+    projector.run((f) => f('assistant', `${source}<note>x</note> end`)),
+    '<note>x</note>',
+  )
+  for (const [pattern, flags, input] of [
+    ['([\\s\\S]*?)x', 'gu', '💬x\\nyx'],
+    ['[\\S\\s]*?x', 'g', 'one xtwo x'],
+    ['(.*?)x', 'gs', 'one\nxtwo x'],
+    ['(.*?)x', 'g', 'one\nxtwo x'],
+    ['([\\s\\S]*?)x\\1', 'g', 'baxa'],
+    ['([\\s\\S]*?)x|b', 'g', 'ab'],
+    ['([\\s\\S]*?){0}x', 'g', 'abx'],
+  ] as const) {
+    const replacement = '[$&]'
+    const actual = applyRules([{ ...rule, pattern, flags, replacement }], (transform) => transform('user', input))
+    assert.equal(actual, input.replace(new RegExp(pattern, flags), replacement))
+  }
+})
+
 test('Replacement tokens are data, zero-length matches advance, and resource limits are explicit', (t) => {
   const replace = (text: string, patch: Partial<RegexRule>) =>
     applyRules([{ ...rule, ...patch }], (transform) => transform('user', text))
@@ -153,4 +183,20 @@ test('Replacement tokens are data, zero-length matches advance, and resource lim
   store.regex.change(chat, 1, undefined, { ...slow, scope: 'context' })
   const session = new ChatSession(store, chat)
   assert.throws(() => session.preview('compatible/demo', { type: 'ask', text: 'hello' }), { code: 'REGEX_TIMEOUT' })
+})
+
+test('Splitting a projection cannot reset its output budget or hide a timed-out rule', () => {
+  const projector = ruleProjector([{ ...rule, pattern: 'x', replacement: 'y'.repeat(2000) }])
+  let completed = 0
+  const exhaust = projector.rows(1100, (transform) => {
+    transform('assistant', 'x')
+    completed++
+  })
+  assert.throws(() => Array.from(exhaust), { code: 'REGEX_OUTPUT_LIMIT' })
+  assert.ok(completed > 1000 && completed < 1100)
+  const slow = ruleProjector([{ ...rule, pattern: '^(a+)+$' }])
+  const rows = slow.rows(150, (transform, index) => {
+    transform('assistant', index === 130 ? `${'a'.repeat(90)}!` : 'b')
+  })
+  assert.throws(() => Array.from(rows), { code: 'REGEX_TIMEOUT' })
 })

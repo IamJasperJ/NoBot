@@ -1,21 +1,32 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { Message } from '@earendil-works/pi-ai'
-import { countMessage } from '../prompt/budget.ts'
+import { countMessage, prefetchMessages } from '../prompt/budget.ts'
 import type { TokenMeter } from '../prompt/token-counter.ts'
 import type { Steps } from '../prompt/work.ts'
-import { ancestors } from './branch-path.ts'
+import { ancestors, visiblePathCount } from './branch-path.ts'
 import { attachments, imageColumn } from './images.ts'
 import { localReply, readSteps } from './message.ts'
 import { withSpeaker } from './participant.ts'
 import type { ChatCursor } from './store.ts'
 
+export type HistoryRow = { id: number; visible: Message }
 export interface HistoryWindow {
+  project?: (page: HistoryRow[], offset: number) => Steps<(Message | undefined)[]>
+  whole?: boolean
   available: number
   meter?: TokenMeter
   scanDepth: number
 }
 
+export interface HistorySource {
+  ids: WeakMap<Message, number>
+  loaded: number
+  total: number
+  limit: number | null
+}
+
 export interface Transcript {
+  source?: HistorySource
   messages: Message[]
   scan?: Message[]
   truncated: boolean
@@ -32,9 +43,10 @@ export function* transcriptPages(
   window?: HistoryWindow,
 ): Steps<Transcript> {
   const full = mode === 'full'
-  if (chat.leaf === null || limit === 0) return { messages: [], truncated: false }
+  const source: HistorySource | undefined = window ? { ids: new WeakMap(), loaded: 0, total: 0, limit } : undefined
+  if (chat.leaf === null || limit === 0) return { messages: [], truncated: false, source }
   const query = db.prepare(`${ancestors(historyPageSize)}
-    SELECT m.parent_id,m.excluded,m.role,CASE WHEN m.excluded=0 THEN m.content END AS content,
+    SELECT m.id,m.parent_id,m.excluded,m.role,CASE WHEN m.excluded=0 THEN m.content END AS content,
       m.created_at,m.speaker_id,m.speaker_name,${imageColumn} ${full ? ',s.transcript' : ''}
     FROM path CROSS JOIN messages m ON m.id=path.id
     ${full ? 'LEFT JOIN reply_steps s ON s.message_id=m.id AND m.excluded=0' : ''}
@@ -45,6 +57,7 @@ export function* transcriptPages(
   let cursor: number | null = chat.leaf
   let remaining = window?.available ?? Infinity
   const count = limit === null || limit < 0 ? Infinity : limit
+  const automatic = window && !window.whole && count === Infinity
   const scanDepth = window?.scanDepth ?? 0
   let truncated = false
   while (cursor !== null) {
@@ -53,7 +66,12 @@ export function* transcriptPages(
     // Materialize only the unfinished part of the two windows before a counter can suspend.
     const needed = Math.max(truncated ? 0 : count - visibleCount, scanDepth - recent.length)
     const size = Math.min(historyPageSize, needed)
-    for (const row of query.all({ chat: chat.id, world: chat.worldId, leaf, size })) {
+    const page: (HistoryRow & { parent: number | null; transcript: unknown })[] = []
+    // Bound speculative projection work on long messages. Only the measured
+    // output decides when to stop reading, even when every row gets shorter.
+    const chunk = automatic && !truncated ? Math.min(65536, Math.max(1, remaining * 2)) : Infinity
+    let chars = 0
+    for (const row of query.iterate({ chat: chat.id, world: chat.worldId, leaf, size })) {
       cursor = row.parent_id === null ? null : Number(row.parent_id)
       if (row.excluded) continue
       const name = typeof row.speaker_name === 'string' ? row.speaker_name : undefined
@@ -67,27 +85,46 @@ export function* transcriptPages(
         name,
         speakerId,
       )
+      page.push({ id: Number(row.id), parent: cursor, visible, transcript: row.transcript })
       if (recent.length < scanDepth) recent.push(visible)
-      if (!truncated) {
-        if (full && row.role === 'assistant') {
-          const steps = readSteps(row.transcript)
-          // Restore tool transcripts atomically when the descending path is reversed.
-          for (let i = steps.length - 1; i >= 0; i--) messages.push(withSpeaker(steps[i]!, name, speakerId))
+      chars += content.length
+      if (chars >= chunk) break
+    }
+    if (!truncated) {
+      const batch = page.length > count - visibleCount ? page.slice(0, count - visibleCount) : page
+      const projected = !window?.whole && window?.project ? yield* window.project(batch, visibleCount) : undefined
+      if (!window?.whole && window?.meter?.encoding)
+        yield* prefetchMessages(projected ?? batch.map((row) => row.visible), window.meter)
+      for (const [i, { id, visible, transcript, parent }] of page.entries()) {
+        const finalIndex = messages.length
+        if (full && visible.role === 'assistant') {
+          const steps = readSteps(transcript)
+          const { speakerName, speakerId } = visible as Message & { speakerName?: string; speakerId?: string }
+          for (let j = steps.length - 1; j >= 0; j--) messages.push(withSpeaker(steps[j]!, speakerName, speakerId))
         } else messages.push(visible)
+        source?.ids.set(messages[finalIndex]!, id)
+        source?.ids.set(visible, id)
         visibleCount++
-        // Only visible text goes to the meter, never tool arguments, reasoning or image bytes.
-        if (window && count === Infinity) remaining -= yield* countMessage(visible, window.meter)
-        // Keep the final user/reply boundary for a single large answer even in a tiny window.
-        if (visibleCount >= count || (remaining <= 0 && (visibleCount > 1 || visible.role === 'user')))
-          truncated = cursor !== null
+        // An omitted row keeps its depth and identity but consumes no model budget.
+        const sent = projected ? projected[i] : visible
+        if (automatic && sent) remaining -= yield* countMessage(sent, window.meter)
+        if (visibleCount >= count || (automatic && remaining <= 0 && (visibleCount > 1 || visible.role === 'user'))) {
+          truncated = parent !== null
+          break
+        }
+        if (window) yield
       }
-      if (truncated && recent.length >= scanDepth) break
-      if (window) yield
     }
     if (truncated && recent.length >= scanDepth) break
     if (cursor !== null) yield
   }
+  if (source) {
+    source.loaded = visibleCount
+    source.total = truncated ? visiblePathCount(db, chat) : visibleCount
+    truncated = source.total > visibleCount
+  }
   return {
+    source,
     messages: messages.reverse(),
     scan: recent.length > visibleCount ? recent.reverse() : undefined,
     truncated,

@@ -5,8 +5,9 @@ import { deepseekProvider } from '@earendil-works/pi-ai/providers/deepseek'
 import { googleProvider } from '@earendil-works/pi-ai/providers/google'
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai'
 import { openaiCodexProvider } from '@earendil-works/pi-ai/providers/openai-codex'
-import type { RequestFields } from '../../shared/endpoints.ts'
+import type { ModelCapacity, ModelInfo, RequestFields } from '../../shared/endpoints.ts'
 import { DomainError } from '../i18n/index.ts'
+import { compatibleCapacity, modelInfo } from './capabilities.ts'
 import { localVault, type Vault } from './credentials.ts'
 import { createEndpoints } from './endpoints.ts'
 import { publicFetch, validateEndpoint } from './network.ts'
@@ -22,7 +23,7 @@ export function supportsLogin(id: string) {
 }
 
 // Split only at the first slash because model IDs can contain slashes.
-export type ResolvedModel = Model<Api> & { requestFields?: RequestFields }
+export type ResolvedModel = Model<Api> & ModelCapacity & { requestFields?: RequestFields; capacityInfo?: ModelInfo }
 
 export type ModelCatalog = ReturnType<typeof createCatalog>
 export function createCatalog(
@@ -119,6 +120,7 @@ export function createCatalog(
     if (!models.getProvider(providerId)) throw new DomainError('UNKNOWN_PROVIDER', { name: providerId })
     const model = models.getModel(providerId, modelId)
     if (!model && providerId === 'compatible') {
+      const info = publication ? publication.info : modelInfo(vault, route, modelId)
       return {
         id: modelId,
         provider: providerId,
@@ -127,14 +129,15 @@ export function createCatalog(
         baseUrl: '',
         reasoning: profile?.reasoning ?? false,
         ...(profile && !publication && { requestFields: { body: profile.body, omit: profile.omit } }),
-        // Custom endpoints lack standard capability metadata. Send OpenAI requests and surface any rejection to the user.
+        ...(!publication && { capacityInfo: info }),
         input: ['text', 'image'],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        contextWindow: profile?.contextWindow ?? 65536,
-        maxTokens: profile?.maxTokens ?? 8192,
+        ...compatibleCapacity(profile, info, !!publication),
         compat: {
           supportsStore: false,
           supportsDeveloperRole: false,
+          // The compatible transport owns reasoning fields. Avoid a second, URL-inferred dialect.
+          thinkingFormat: 'openai',
           supportsReasoningEffort: profile?.reasoning ?? false,
           maxTokensField: 'max_tokens',
         },

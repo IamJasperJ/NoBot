@@ -77,14 +77,14 @@ const latest = new WeakMap<
     parsed?: ReturnType<typeof parseImportedRules>
   }
 >()
-export function presetRules(db: DatabaseSync, chat: ChatCursor, activeOnly: boolean): Batch | undefined {
+export function presetRules(db: DatabaseSync, chat: ChatCursor): Batch | undefined {
   const row = db
     .prepare(`SELECT p.id,p.revision,r.enabled,r.fingerprint
     FROM chats c JOIN worlds w ON w.id=c.world_id JOIN prompt_presets p ON p.id=coalesce(c.prompt_preset,w.prompt_preset)
     LEFT JOIN preset_regex r ON r.chat_id=c.id AND r.preset_id=p.id
     WHERE c.id=? AND c.world_id=?`)
     .get(chat.id, chat.worldId)
-  if (!row || (activeOnly && !row.enabled)) return
+  if (!row) return
   const id = String(row.id)
   let cached = latest.get(db)
   if (!cached || cached.id !== id || cached.revision !== row.revision || db.isTransaction) {
@@ -108,16 +108,21 @@ export function presetRules(db: DatabaseSync, chat: ChatCursor, activeOnly: bool
   }
   const { parsed, regex, fingerprint, name } = cached
   if (!parsed || !regex || !parsed.rules.length) return
-  const enabled = new Set<number>(row.fingerprint === fingerprint ? JSON.parse(String(row.enabled)) : [])
+  // No row inherits the preset. An explicit empty selection stays off across revisions.
+  // Index-based selections must not silently enable different rules after a reorder.
+  const mode =
+    row.enabled === null ? 'default' : row.fingerprint === fingerprint || row.enabled === '[]' ? 'custom' : 'stale'
+  const enabled = mode === 'custom' ? new Set<number>(JSON.parse(String(row.enabled))) : undefined
   const active: ProjectionRule[] = []
   const rules = parsed.rules.map(({ view, rule }) => {
-    if (!rule || !enabled.has(view.index)) return { ...view }
+    if (!rule || !(mode === 'default' ? view.defaultEnabled : enabled?.has(view.index))) return { ...view }
     active.push(rule)
     return { ...view, enabled: true }
   })
   return {
     view: {
       presetId: id,
+      mode,
       name,
       fingerprint,
       rules,

@@ -105,6 +105,7 @@ function parse(raw: unknown, index: number, names: Names, preset: boolean): Pars
   if (substituteRegex !== 0 && substituteRegex !== 1 && substituteRegex !== 2) return skip('macro')
   view.substituteRegex = substituteRegex
   const rule: ProjectionRule = {
+    name: view.name,
     role: view.role,
     scope: view.scope,
     minDepth,

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
+import { historyWindow } from '../../shared/generation.ts'
 import type { DataPermission } from '../../shared/plugins.ts'
 import { documentPatch } from '../../shared/variables.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
@@ -79,11 +80,16 @@ export function pluginData(
   const books = () => store.books.list(worldId, id).filter((book) => book.linked || book.worldLinked)
   switch (op) {
     case 'messages.read': {
-      const { limit } = z.strictObject({ limit: z.number().int().min(1).max(256).default(128) }).parse(args)
+      const { limit, through } = z
+        .strictObject({
+          limit: z.number().int().min(1).max(historyWindow).default(128),
+          through: z.number().int().positive().optional(),
+        })
+        .parse(args)
       const names = store.participants.summary(chat)
       return {
         chatId: id,
-        ...store.timeline.pluginHistory(chat, limit),
+        ...store.timeline.pluginHistory(chat, limit, through),
         members: names.map((m) => ({ name: m.data.name, role: m.controller === 'human' ? 'user' : 'assistant' })),
       }
     }

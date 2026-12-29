@@ -6,7 +6,7 @@ import type { worldView } from '../../src/server/worlds.ts'
 import { currentSession } from './accounts/session.ts'
 import type { Refresh, Resource } from './queries/resources.ts'
 
-export type Chat = ReturnType<typeof chatView> & { contentRevision?: number }
+export type Chat = Awaited<ReturnType<typeof chatView>> & { contentRevision?: number }
 // A display projection can depend on model, history depth and macro values.
 export const hasDisplayProjection = (chat: Chat) => chat.messages[0]?.displayRevision !== undefined
 export const contentRevision = (chat: Chat) => chat.contentRevision ?? chat.cursor.revision
@@ -68,10 +68,11 @@ export async function sendRequest(
   method = 'GET',
   data?: unknown,
   signal?: AbortSignal,
-  options?: { run?: string; cached?: { stamp: number } },
+  options?: { run?: string; display?: number | string; cached?: { stamp: number } },
 ): Promise<Response> {
   const headers = new Headers()
   if (options?.run) headers.set('X-NoBot-Run', options.run)
+  if (options?.display !== undefined) headers.set('X-NoBot-Display', String(options.display))
   if (options?.cached) headers.set('If-None-Match', `"${options.cached.stamp}"`)
   const session = currentSession()
   if (session) headers.set('X-NoBot-Session', session.id)
@@ -98,7 +99,7 @@ export async function request<T>(
   method = 'GET',
   data?: unknown,
   signal?: AbortSignal,
-  options?: { run?: string; cached?: { stamp: number; value: T } },
+  options?: { run?: string; display?: number | string; cached?: { stamp: number; value: T } },
 ): Promise<T> {
   const response = await sendRequest(path, method, data, signal, options)
   if (response.status === 304 && options?.cached) return options.cached.value

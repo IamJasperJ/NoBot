@@ -10,7 +10,7 @@ import {
   toolHeader,
 } from '../providers/prompt.ts'
 import type { Block } from './blocks.ts'
-import { countMessage, countText, type Limits, messageCost } from './budget.ts'
+import { countMessage, countText, type Limits, messageCost, prefetchMessages } from './budget.ts'
 import type { PromptRole } from './preset.ts'
 import type { TokenMeter } from './token-counter.ts'
 import { finish } from './work.ts'
@@ -36,6 +36,7 @@ function* allocate(
   budget: Limits,
   meter: TokenMeter | undefined,
   structured: boolean,
+  omitted: ReadonlySet<number>,
 ) {
   const chosen = new Set<Block>()
   let left = budget.available
@@ -57,12 +58,12 @@ function* allocate(
     reserve('system', yield* countMessage(system, meter))
   reserve('tools', pendingCost)
   for (const b of blocks)
-    if (b.required) {
-      reserve(b.id, b.cost)
+    if (b.required || b.reserve) {
+      reserve(b.label || b.id, b.cost)
       chosen.add(b)
     }
   const optional = blocks
-    .filter((b) => !b.required)
+    .filter((b) => !chosen.has(b))
     .sort((a, b) => b.priority - a.priority || (b.lorePriority ?? 0) - (a.lorePriority ?? 0))
   function fit(b: PreparedBlock) {
     const size = b.cost
@@ -82,6 +83,7 @@ function* allocate(
     let images = 0
     do {
       const m = history[--from]!
+      if (omitted.has(from)) continue
       amount += yield* countMessage(m, meter)
       images += imageRefs(m)?.length ?? 0
       if (structured || m.role === 'user') break
@@ -166,10 +168,16 @@ export function* layoutSteps(
   budget: Limits,
   meter?: TokenMeter,
   policy: PromptPolicy = { structured: false, midSystem: budget.midSystem, squash: false },
+  omitted: ReadonlySet<number> = new Set(),
 ) {
   const prepared: PreparedBlock[] = []
-  for (const block of blocks) {
-    const lines = blockMessages(block, policy)
+  const chunks = blocks.map((block) => ({ block, lines: blockMessages(block, policy) }))
+  if (policy.structured)
+    yield* prefetchMessages(
+      chunks.flatMap(({ lines }) => lines),
+      meter,
+    )
+  for (const { block, lines } of chunks) {
     let cost = 0
     if (policy.structured) {
       for (const line of lines) cost += yield* countMessage(line, meter)
@@ -186,6 +194,7 @@ export function* layoutSteps(
       budget,
       meter,
       policy.structured,
+      omitted,
     )
     const selected = prepared.filter((b) => chosen.has(b))
     // Attribute lore injections and chat markers to their editable parent block before merging messages.
@@ -201,10 +210,14 @@ export function* layoutSteps(
       for (const message of block.lines) pieces.push({ message, block, joined })
     }
     for (const block of before) emit(block)
+    // Keep the original slots for depth injections even if a script removed
+    // some public lines from the request. Removed lines consume no token budget.
+    let filteredMessages = 0
     for (let i = start; i <= history.length; i++) {
       const group = depth.get(i - start)
       if (group) emitDepth(group, policy, emit)
-      if (i < history.length) pieces.push({ message: history[i]! })
+      if (omitted.has(i)) filteredMessages++
+      else if (i < history.length) pieces.push({ message: history[i]! })
     }
     for (const block of after) emit(block)
     const { messages, positions } = adaptPrompt(system, pieces, policy)
@@ -248,6 +261,7 @@ export function* layoutSteps(
       blockTokens,
       tokens,
       omittedMessages: start,
+      filteredMessages,
       effects: [
         ...new Set(
           selected.flatMap((b) => [...(b.lore ?? []), ...(b.outlets ?? [])].filter((a) => a.timed).map((a) => a.key)),

@@ -20,7 +20,10 @@ export function regexRoutes(app: Hono, services: Services) {
       z.strictObject({
         revision: rev,
         fingerprint: z.string().length(64),
-        enabled: z.array(rev.max(presetRuleLimit - 1)).max(presetRuleLimit),
+        enabled: z
+          .array(rev.max(presetRuleLimit - 1))
+          .max(presetRuleLimit)
+          .nullable(),
       }),
     )
     const chat = cursor(c, services)

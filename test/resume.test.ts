@@ -29,7 +29,7 @@ function setup(t: TestContext) {
       headers: id ? { 'X-NoBot-Run': id } : {},
     })
     assert.equal(response.status, 200)
-    return (await response.json()) as ReturnType<typeof resumeView>
+    return (await response.json()) as Awaited<ReturnType<typeof resumeView>>
   }
   return { store, turn, first, current, resume, service, actor }
 }

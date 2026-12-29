@@ -102,9 +102,15 @@ export function History({
     const overlap = lines.findIndex((line) => line.id === chat.messages[0]?.id)
     if (overlap <= 0) return
     const changed = editedLine !== appliedEdit.current ? editedLine?.id : undefined
-    const stale = lines.findLastIndex(
-      (line, i) => i < overlap && (line.id === changed || line.displayRevision !== display),
-    )
+    const stale = lines.findLastIndex((line, i) => {
+      if (i >= overlap) return false
+      const depth = lines.length - 1 - i
+      return (
+        line.id === changed ||
+        line.displayRevision !== display ||
+        line.displayDepth !== (depth < chat.displayDepth ? depth : undefined)
+      )
+    })
     if (stale < 0) return
     const controller = new AbortController()
     const path = `${chatPath(chat)}/messages?before=${lines[stale + 1]!.id}`
@@ -121,7 +127,7 @@ export function History({
         if (!controller.signal.aborted) onError(error)
       })
     return () => controller.abort()
-  }, [lines, chat.messages, display, editedLine])
+  }, [lines, chat.messages, display, editedLine, chat.displayDepth])
   useLayoutEffect(restore, [lines, drafts, follow, hasOutgoing, media, retryId])
   return (
     <>
@@ -159,7 +165,7 @@ export function History({
                 image={member?.data.avatar}
                 stream={i === drafts.length - 1 ? stream : undefined}
                 content={d.text || d.tool || status || ''}
-                streamChatId={chat.cursor.id}
+                streaming={{ chat, speaker: d.speakerId }}
               />
             )
           })}

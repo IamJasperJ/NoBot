@@ -1,14 +1,13 @@
 import { parseCharacter } from '../characters/character.ts'
 import type { ChatParticipant, Speakers } from '../chats/participant.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
-import { Conflict } from '../i18n/index.ts'
 import { speakerLore } from '../lore/candidates.ts'
 import type { ResolvedModel } from '../providers/models.ts'
 import { promptPolicy } from '../providers/prompt.ts'
 import { worldRules } from '../worlds/world.ts'
 import { completionCounter } from './encoding.ts'
 import type { Preset } from './preset.ts'
-import { finish, type Result } from './work.ts'
+import type { Result } from './work.ts'
 
 // Pass only public fields across speakers so macros and lorebooks never see another character's private data.
 function publicView(member: ChatParticipant): ChatParticipant {
@@ -25,18 +24,20 @@ function* readRound(
   people: Speakers[],
   newInput: boolean,
   members: ChatParticipant[],
+  speakers: string[],
   draftPreset?: Preset,
 ) {
   const options = chat ? store.options(chat) : undefined
   const selected = draftPreset
     ? { preset: draftPreset, id: 'preview', revision: 0, builtin: false }
-    : store.prompts.get(options?.promptPreset ?? store.prompts.worldPreset(worldId))
+    : { ...store.prompts.forPrompt(options?.promptPreset ?? store.prompts.worldPreset(worldId)) }
   const shared = !worldRules(worldId).isDefault
   const policy = promptPolicy(model, shared, selected.preset)
   const counter = store.hooks.counters.resolve(model)
   // Start WASM in parallel with the first book read. Custom counters stay with their calling workspace.
   const bias = model.provider === 'compatible' && selected.preset.completion?.biasTerms?.length
-  yield (policy.structured && !counter) || bias ? completionCounter(model.id).encoding : undefined
+  if ((policy.structured && !counter) || bias)
+    yield { local() {}, dispatch: completionCounter(model.id, model.encoding).warm }
   const world = shared ? store.worlds.get(worldId) : undefined
   const actors = members.filter((p) => p.controller === 'ai').map((p) => (shared ? publicView(p) : p))
   const group = actors.length > 1 ? options?.groupGeneration : undefined
@@ -51,13 +52,7 @@ function* readRound(
   // Share only public location details. Keep the player's private discoveries on the map.
   const place = chat && shared ? store.atlas.get(worldId, chat.id) : undefined
   const location = place ? { name: place.name, description: place.description, revision: place.revision } : undefined
-  const common = chat
-    ? yield* store.lore.promptSteps(
-        worldId,
-        chat,
-        people.flatMap(({ assistant }) => (assistant ? [assistant.characterId] : [])),
-      )
-    : []
+  const common = chat ? yield* store.lore.promptSteps(worldId, chat, speakers) : []
   const participants = people.map((pair) => {
     const user = members.find((p) => p.id === pair.user?.id)
     const assistant = members.find((p) => p.id === pair.assistant?.id)
@@ -136,20 +131,9 @@ export function* prepareRound(
   members: ChatParticipant[],
   draftPreset?: Preset,
 ) {
-  const read = (participants: ChatParticipant[]) =>
-    readRound(store, worldId, chat, model, people, newInput, participants, draftPreset)
-  let stamp = store.prompts.changeStamp()
-  const round = yield* read(members)
-  function check() {
-    const current = store.prompts.changeStamp()
-    if (stamp === current) return
-    if (chat && store.cursor(chat.id, worldId).revision !== chat.revision) throw new Conflict('CHAT_REOPEN_REQUIRED')
-    // Reject a stale result only when its inputs changed. Unrelated writes in other chats are harmless.
-    const encode = (data: Round) => JSON.stringify(data, (_, v) => (v instanceof Map ? [...v] : v))
-    if (encode(finish(read(chat ? store.participants.list(chat) : []))) !== encode(round))
-      throw new Conflict('PROMPT_CONTEXT_CONFLICT')
-    stamp = current
-  }
+  const speakers = people.flatMap(({ assistant }) => (assistant ? [assistant.characterId] : []))
+  const check = store.prompts.snapshot(worldId, chat, speakers)
+  const round = yield* readRound(store, worldId, chat, model, people, newInput, members, speakers, draftPreset)
   check()
   return { round, check }
 }

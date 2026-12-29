@@ -4,14 +4,13 @@ import type { ChatParticipant } from '../chats/participant.ts'
 import { DomainError } from '../i18n/index.ts'
 import type { MacroState } from '../macros/engine.ts'
 import { type PromptPolicy, requestParams, toolHeader } from '../providers/prompt.ts'
-import type { MacroRenderer } from '../regex/apply.ts'
 import type { SpeakerVariables } from '../variables/runtime.ts'
 import { buildBlocks, planPrompts } from './blocks.ts'
 import type { Round } from './context.ts'
 import { type Customization, customize, requirePrepared } from './customize.ts'
 import { draftPrompt } from './drafts.ts'
 import type { GenerationPlan } from './generation.ts'
-import { contextMessages, playerMessage, replaceLastReply, visibleHistory } from './history.ts'
+import { type HistoryInput, historyReport, playerMessage, visibleHistory } from './history.ts'
 import { layoutSteps } from './layout.ts'
 import { generationType, type Trigger } from './preset.ts'
 import type { LoreEffects } from './store.ts'
@@ -20,15 +19,10 @@ import type { TokenMeter } from './token-counter.ts'
 import type { Result } from './work.ts'
 import { prepareWorldInfo } from './world-info.ts'
 
-export interface PromptInput {
-  dialogue?: import('../../shared/generation.ts').Dialogue
+export interface PromptInput extends HistoryInput {
   state?: MacroState
   system: SystemMessage
-  previous: Message[]
-  scanMessages?: Message[]
-  historyTruncated?: boolean
   retryMode?: 'swipe' | 'regenerate'
-  text?: string
   images?: string[]
   operation: Trigger
   hint?: string
@@ -39,7 +33,6 @@ export interface PromptInput {
   meter?: TokenMeter
   hooks?: Customization
   variables?: SpeakerVariables
-  renderRegex?: MacroRenderer
   now?: number
   seed?: string
   locale?: 'zh' | 'en'
@@ -49,14 +42,7 @@ export interface PromptInput {
 export function* compilePrompt(round: Round, index: number, input: PromptInput) {
   const { system, operation, model, hooks } = input
   const { speakers, cooling } = round.participants[index]!
-  const rules = round.regex.filter((rule) => !('speakerId' in rule) || rule.speakerId === speakers.assistant?.id)
-  const { previous, text, scanMessages } = contextMessages(
-    rules,
-    input.previous,
-    input.text,
-    input.scanMessages,
-    input.renderRegex,
-  )
+  const { messages, text, scan, removed } = yield* input.dialogue.resolve(input)
   const preset = round.selected.preset
   const { generation, meter } = input
   const mode = generation.completion.processing
@@ -73,23 +59,17 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
         }
       : input.policy
   if (mode && !input.policy.structured) generation.unsupported.push('processing')
-  const names = !policy.structured && preset.names === 'completion' ? 'content' : preset.names
-  // Give plugins a projection for the context only. Lore and macros still scan the original input.
-  const projected = input.dialogue
-    ? contextMessages(
-        rules,
-        input.dialogue.previous ? replaceLastReply(input.previous.slice(-1), input.dialogue.previous.text) : [],
-        input.dialogue.text,
-        undefined,
-        input.renderRegex,
-      )
-    : undefined
-  const dialogueHistory = projected?.previous.length ? [...previous.slice(0, -1), ...projected.previous] : previous
-  const history = visibleHistory(dialogueHistory, names, speakers, round.actors.length > 1)
+  const { names, format } = input.dialogue
+  const { history, indices } = visibleHistory(messages, format)
+  const omitted = new Set<number>()
+  if (removed.size)
+    indices.forEach((original, index) => {
+      if (removed.has(original)) omitted.add(index)
+    })
   if (text !== undefined)
     history.push(
       playerMessage(
-        projected?.text ?? text,
+        policy.structured ? text.replaceAll('\r', '') : text,
         names === 'content' || names === 'completion' ? (speakers.user?.data.name ?? 'User') : undefined,
         input.images,
         names === 'completion',
@@ -110,8 +90,8 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
       model: model.id,
       ...budgetFields(budget),
     },
-    previous,
-    scanMessages,
+    previous: removed.size ? messages.filter((_, i) => !removed.has(i)) : messages,
+    scan,
     meter,
     hooks,
     text,
@@ -160,8 +140,16 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
   let pack: Result<ReturnType<typeof layoutSteps>> | undefined
   function* render(pending: Message[]) {
     requirePrepared(pendingHooks)
-    pack ??= yield* layoutSteps(draft?.system ?? system, history, result.blocks, budget, meter, policy)
+    pack ??= yield* layoutSteps(draft?.system ?? system, history, result.blocks, budget, meter, policy, omitted)
     const packed = yield* pack(pending)
+    const source = input.historySource
+    const coverage = source && historyReport(source, input.previous, indices, packed.omittedMessages, omitted)
+    const injected = new Set(packed.placements.filter((p) => p.id === 'lore').map((p) => p.source))
+    const labels = new Map(preset.prompts.map((p) => [p.identifier, p.name]))
+    const excluded = [...result.excluded, ...packed.excluded].map(
+      (entry): { id: string; reason: string; label?: string } =>
+        entry.reason === 'budget' || entry.reason === 'hook' ? { ...entry, label: labels.get(entry.id) } : entry,
+    )
     if (!model.input.includes('image') && packed.messages.some((m) => imageRefs(m)?.length))
       throw new DomainError('VISION_UNSUPPORTED')
     input.variables?.accept(packed.placements, [...result.excluded, ...packed.excluded], info.silent)
@@ -185,12 +173,14 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
       effects,
       report: {
         preset: round.selected.id,
+        presetName: preset.name,
         revision: round.selected.revision,
         operation,
         trigger,
         includedMessages:
           history.length -
-          packed.omittedMessages +
+          packed.omittedMessages -
+          packed.filteredMessages +
           Number(operation === 'continue' && completion.continuePrefill === true),
         // Save text only when requested. Never retain raw tool exchanges, headers, image bytes or reasoning.
         prompt:
@@ -209,11 +199,15 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
         budget,
         tokens: packed.tokens,
         omittedMessages: packed.omittedMessages,
-        ...(input.historyTruncated && { historyTruncated: true }),
-        placements: packed.placements,
+        coverage,
+        ...(coverage?.unloaded && { historyTruncated: true }),
+        placements: packed.placements.map((p) => ({ ...p, label: p.id === 'lore' ? undefined : labels.get(p.id) })),
         blockTokens: packed.blockTokens,
-        activated: info.activated,
-        excluded: [...result.excluded, ...packed.excluded],
+        activated: info.activated.map((item) => ({
+          ...item,
+          status: injected.has(item.key) ? 'included' : info.silent.has(item.key) ? 'variable' : 'omitted',
+        })),
+        excluded,
         unsupportedMacros: [...new Set([...(input.unresolved ?? []), ...result.unsupported])],
         unsupportedGeneration: unsupported,
       },

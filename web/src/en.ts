@@ -131,7 +131,6 @@ export const en = {
   最大回复: 'Max reply tokens',
   自动: 'Auto',
   温度: 'Temperature',
-  思考强度: 'Thinking level',
   '预设中的参数优先。历史条数不影响已保存的消息。': 'Presets take priority. This limit leaves stored messages intact.',
   保存默认值: 'Save defaults',
   '阅读设置只保存在此设备。': 'Reading preferences apply to this device only.',

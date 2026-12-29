@@ -18,6 +18,9 @@ export interface Block {
   priority: number
   lorePriority?: number
   required: boolean
+  // Ordered preset instructions reserve space, but remain editable by authorized block hooks.
+  reserve?: boolean
+  label?: string
   locked?: boolean
   example?: { marker: string; user: string; actors: string[]; grouped: boolean }
   lore?: Activated[]
@@ -226,7 +229,7 @@ export function buildBlocks(
           add(presetText(id, p.content), { required: true })
         break
       default:
-        add(presetText(id, p.content))
+        add(presetText(id, p.content), { reserve: p.depth === null, label: p.name })
     }
   }
   return { blocks, excluded, unsupported: [...unsupported] }

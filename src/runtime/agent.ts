@@ -33,7 +33,7 @@ export function configureGeneration(
   onInvalid: (error: DomainError, status: number) => void,
 ) {
   const alternatives: Alternative[] = []
-  agent.state.thinkingLevel = agent.state.model.reasoning ? plan.thinking : 'off'
+  agent.state.thinkingLevel = plan.thinking
   // NoBot already budgets compatible requests. Pi's simplified API would reserve another 4096 tokens.
   agent.streamFunction = (selected, context, options) => {
     const request = { ...options, ...plan.options, maxRetries: 0, ...(transport && { fetch: transport }) }

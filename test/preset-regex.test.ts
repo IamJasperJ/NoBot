@@ -63,7 +63,7 @@ test('An explicit empty list takes priority over bindings, and long rules have b
   assert.partialDeepStrictEqual(imported({ regex_scripts: [long(1126), long(4097)] }).regex, { count: 2, available: 1 })
 })
 
-test('Approval follows the active preset and script content, while pause and copies stay local', async (t) => {
+test('Preset defaults apply automatically and chat overrides respect changes to script content', async (t) => {
   const db = new DatabaseSync(':memory:')
   t.after(() => db.close())
   const store = new ChatStore(db)
@@ -77,13 +77,19 @@ test('Approval follows the active preset and script content, while pause and cop
   const context = () =>
     JSON.stringify(new ChatSession(store, chat).preview('compatible/demo', { type: 'ask', text: 'raw-2' }).messages)
   const { fingerprint } = store.regex.list(chat).preset!
-  const select = (indices: number[]) =>
+  const select = (indices: number[] | null) =>
     store.regex.selectPreset(chat, store.regex.list(chat).revision, saved.id, fingerprint, indices)
-  assert.equal(display(), undefined)
+  assert.equal(store.regex.list(chat).preset!.mode, 'default')
+  assert.equal(display(), '<div>visible-1</div>')
+  assert.match(context(), /model-2/)
   assert.throws(() => select([2]))
+  assert.equal(select([]).preset!.mode, 'custom')
+  assert.equal(display(), undefined)
+  assert.equal(display(other), '<div>visible-1</div>')
+  assert.equal(select(null).preset!.mode, 'default')
   const active = select([0, 1])
   assert.equal(display(), '<div>visible-1</div>')
-  assert.equal(display(other), undefined)
+  assert.equal(display(other), '<div>visible-1</div>')
   assert.match(context(), /model-2/)
   assert.doesNotMatch(context(), /visible-1|raw-2/)
   const paused = store.regex.setPaused(chat, active.revision, true)
@@ -102,6 +108,8 @@ test('Approval follows the active preset and script content, while pause and cop
   preset.regex!.scripts[0] = { ...rule, replaceString: 'other-$1' }
   store.prompts.update(saved.id, renamed.revision, preset)
   assert.equal(display(), undefined)
+  assert.equal(store.regex.list(chat).preset!.mode, 'stale')
+  assert.equal(display(other), 'other-1')
   assert.throws(() => select([0]))
   assert.equal(store.timeline.page(chat)[0]?.content, 'raw-1')
 })

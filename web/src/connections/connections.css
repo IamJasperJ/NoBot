@@ -84,3 +84,12 @@
   color: var(--accent);
   background: var(--active);
 }
+
+.model-limits {
+  margin-top: 10px;
+  overflow-wrap: anywhere;
+}
+.model-limits .model-pair input {
+  min-width: 0;
+  width: 100%;
+}

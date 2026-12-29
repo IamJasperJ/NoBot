@@ -16,7 +16,7 @@ import { compilePrompt, type PromptReport } from '../prompt/compile.ts'
 import { prepareRound } from '../prompt/context.ts'
 import { selectHistory } from '../prompt/customize.ts'
 import { generationSteps } from '../prompt/generation.ts'
-import { isDialogue, retainHistory } from '../prompt/history.ts'
+import { isDialogue, prepareDialogue, retainHistory } from '../prompt/history.ts'
 import { generationType, type Preset } from '../prompt/preset.ts'
 import { finish, type Result, runSteps } from '../prompt/work.ts'
 import { macroHistory } from '../prompt/world-info.ts'
@@ -392,7 +392,6 @@ export class ChatSession {
     const { store, historyLimit, historyMode, browser } = this
     const initial = [system]
     let loaded: Transcript | undefined
-    let window = 0
     const speakerContext = (index: number): SpeakerContext => {
       const pair = plan.speakers[index]!
       const speaker = input.type === 'impersonate' ? pair.user : pair.assistant
@@ -419,16 +418,8 @@ export class ChatSession {
       const { available } = generation.budget
       // Restore only the persisted prefix. Preserve the current group's uncommitted player and replies.
       const staged = previous.slice(1 + (loaded?.messages.length ?? 0))
-      if (chat && (!loaded || (loaded.truncated && historyLimit === null && available > window))) {
-        window = available
-        loaded = yield* store.promptHistory(chat, historyLimit, historyMode, {
-          available,
-          scanDepth: round.historyDepth,
-          meter: flow.has('history') || round.regex.length ? undefined : meter,
-        })
-        previous = [previous[0]!, ...loaded.messages, ...staged]
-      }
-      const variables = variableTurn?.speaker(context.characterId, round.selected.preset.temporaryVariables)
+      const filtered = !!flow.matching('history', context).length
+      const variables = variableTurn?.forPreset(context.characterId, round.selected.preset.temporaryVariables)
       const extensions = speakerTools(flow, context, system, variables?.tool)
       // Multiple completions are siblings. A tool result, multi-speaker turn or a linear world cannot fork.
       if (
@@ -449,16 +440,18 @@ export class ChatSession {
         preview,
         replies: chat && flow.has('blocks') ? store.timeline.replies(chat) : undefined,
       }
-      const visible = flow.has('history') ? selectHistory(hooks, previous) : previous
+      let visible = previous
+      const pendingInput = index === 0 && input.type === 'ask'
+      const stagedCount = staged.filter(isDialogue).length
       let text: string | undefined
       let originalQuestion: string | undefined
       const renderer = store.macros(chat, {
         browser,
         trigger: generationType(context.operation, input.type === 'retry' ? input.mode : undefined),
         swipeMessageId: input.type === 'retry' ? input.id : undefined,
-        pendingInput: index === 0 && input.type === 'ask',
-        useWindowRange: flow.has('history'),
-        stagedCount: staged.filter(isDialogue).length,
+        pendingInput,
+        useWindowRange: filtered,
+        stagedCount,
         speaker: context.participantId ?? undefined,
         speakers: plan.speakers[index],
         variables,
@@ -466,6 +459,20 @@ export class ChatSession {
         now,
         history: (role) => macroHistory(visible, now, role === 'assistant' ? text : undefined),
       })
+      const dialogue = prepareDialogue(round, index, renderer.regex, browser?.history)
+      if (chat && (!loaded || (loaded.truncated && historyLimit === null))) {
+        // Only a whole-history hook needs all rows up front. Such a hook can
+        // inspect ordering and must be invoked exactly once per speaker.
+        loaded = yield* store.promptHistory(chat, historyLimit, historyMode, {
+          available,
+          scanDepth: round.historyDepth,
+          meter,
+          whole: filtered,
+          project: (page, offset) => dialogue.measure(page, offset + stagedCount + Number(pendingInput)),
+        })
+        previous = [previous[0]!, ...loaded.messages, ...staged]
+      }
+      visible = filtered ? selectHistory(hooks, previous) : previous
       if (index === 0 && input.type === 'ask') {
         text =
           'expanded' in request && request.expanded
@@ -474,18 +481,16 @@ export class ChatSession {
         if (!text.trim() && !input.images?.length) throw new DomainError('EMPTY_MESSAGE')
         if (text !== input.text) originalQuestion = input.text
       }
-      if (index === 0 && browser?.dialogue?.previous && visible.at(-1) !== previous.at(-1))
-        throw new DomainError('PLUGIN_DATA_INVALID')
       const prompt = yield* compilePrompt(round, index, {
         state: renderer.state,
-        dialogue: index === 0 && input.type === 'ask' ? browser?.dialogue : undefined,
+        projectedInput: index === 0 && input.type === 'ask' ? browser?.input : undefined,
+        dialogue,
         policy,
         now,
         meter,
-        historyTruncated: loaded?.truncated,
+        historySource: loaded?.source,
         locale: preferences.language,
         seed: `${scope.worldId}/${scope.chatId ?? 0}/${chat?.leaf ?? 0}/${chat?.revision ?? 0}/${index}`,
-        renderRegex: renderer.regex,
         unresolved,
         system: extensions?.system ?? system,
         previous: visible,

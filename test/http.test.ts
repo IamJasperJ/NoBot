@@ -40,14 +40,20 @@ test('Settings use one strict schema and partial updates preserve model and pers
   const persona = store.characters.create({ name: '阿月' })
   const fields = { model: 'compatible/example', language: 'en', historyLimit: 40, defaultPersona: persona.id }
   const settings = 'http://localhost/api/app-settings'
-  const expected = { ...fields, temperature: null, maxTokens: null, thinking: 'off' }
+  const expected = { ...fields, temperature: null, maxTokens: null }
   const patch = (body: unknown) =>
     service.app.request(settings, {
       method: 'PATCH',
       headers: { 'x-nobot': '1', 'content-type': 'application/json' },
       body: JSON.stringify(body),
     })
+  db.prepare('INSERT OR REPLACE INTO preferences(id,settings) VALUES(1,?)').run(
+    JSON.stringify({ ...expected, thinking: 'high' }),
+  )
+  assert.deepEqual(await (await service.app.request(settings)).json(), expected)
+  assert.equal((await patch({ thinking: 'low' })).status, 400)
   assert.deepEqual(await (await patch(fields)).json(), expected)
+  assert.equal(db.prepare("SELECT json_type(settings,'$.thinking') AS old FROM preferences").get()?.old, null)
   assert.deepEqual(await (await service.app.request(settings)).json(), expected)
   assert.equal((await patch({ unknown: true })).status, 400)
   assert.deepEqual(await (await patch({ historyLimit: 64 })).json(), { ...expected, historyLimit: 64 })

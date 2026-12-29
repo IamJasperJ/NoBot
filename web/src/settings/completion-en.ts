@@ -3,17 +3,17 @@ export const completionEn = {
   默认勾选: 'Preset defaults',
   富文本模板: 'Rich text templates',
   不支持的交互脚本: 'Interactive templates blocked',
-  '在会话菜单的正则规则中确认启用，导入不会改变现有开关。':
-    'Enable rules explicitly in Chat menu → Regex. Importing does not grant access.',
+  '选用预设后自动应用支持的默认规则，可在会话菜单中单独调整。':
+    'Supported default rules apply when the preset is selected. Customize them in the chat menu.',
   '两份清单的开关不同，采用标准预设': 'Conflicting flags, using the native preset list',
   已随预设保存的助手脚本: 'Helper scripts saved with this preset',
   已跳过的助手脚本: 'Skipped helper scripts',
   '预设文件不能引用本地脚本。': 'Imported presets cannot reference local scripts.',
-  '含变量写入宏。可在补全请求中开启「仅本轮计算预设变量」，无需允许写入历史。':
-    'Variable macros detected. Turn on temporary preset variables in Completion request to evaluate them without saving to history.',
+  '已识别变量写入宏。未授权写入的会话会自动使用临时变量。':
+    'Variable writes detected. Chats without write permission automatically use temporary variables.',
   仅本轮计算预设变量: 'Use temporary variables for this generation',
-  '预设块按顺序读写临时变量，当前角色的提示词组装完即清除。不会开启会话写入或授权工具。':
-    'Blocks share temporary values in prompt order for this speaker only. This does not enable chat writes or tools.',
+  '开启后，预设变量只在本轮有效。关闭后，仅已授权的会话可保存变量，其余会话仍按临时变量处理。':
+    'When enabled, variables last for one generation. Otherwise, only chats with write permission can persist them.',
   文本偏置: 'Text bias',
   添加文本偏置: 'Add text bias',
   '文本使用本地分词器，实际模型的词表可能不同。': 'Text uses the local tokenizer. The endpoint vocabulary may differ.',
@@ -33,6 +33,14 @@ export const completionEn = {
   '多候选使用非流式请求，可能增加费用。仅对普通世界无工具的单聊生效。':
     'Multiple candidates use a non-streaming request and may cost more. Only available in tool-free direct chats in the default world.',
   推理强度: 'Reasoning effort',
+  极低: 'Minimal',
+  低: 'Low',
+  中: 'Medium',
+  高: 'High',
+  极高: 'Extra high',
+  最高: 'Maximum',
+  '当前模型不支持预设中的推理档位，Pi 会按模型能力调整。':
+    'This model does not support the preset’s reasoning level. Pi will adjust it to the model’s capabilities.',
   请求推理摘要: 'Request reasoning summary',
   开启: 'On',
   关闭: 'Off',

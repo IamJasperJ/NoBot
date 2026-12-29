@@ -51,6 +51,7 @@ export type CardRuleView = {
   problem?: 'invalid' | 'placement' | 'macro' | 'limit' | 'interactive'
   richText?: boolean
   partial?: boolean
+  worldSkipped?: boolean
 }
 export type CardRuleSet = {
   characterId: string

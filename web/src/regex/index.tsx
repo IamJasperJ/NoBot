@@ -139,7 +139,8 @@ function CardRules({
                     {rule.problem
                       ? t(problems[rule.problem])
                       : `${t(cardScopes[rule.scope])} · ${rule.sources.map((source) => t(roles[source])).join(' / ')}`}
-                    {rule.partial && ` · ${t('仅在支持的位置生效')}`}
+                    {rule.worldSkipped && ` · ${t('世界书只执行开启 promptOnly 的规则。')}`}
+                    {rule.partial && !rule.problem && !rule.worldSkipped && ` · ${t('仅在支持的位置生效')}`}
                     {!rule.defaultEnabled && !rule.problem && ` · ${t(preset ? '预设已停用' : '原卡已停用')}`}
                     {rule.richText &&
                       ` · ${t(messageDocuments(rule.replacement).some((p) => p.interactive) ? '交互消息' : '静态富文本')}`}

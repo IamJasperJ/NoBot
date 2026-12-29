@@ -41,6 +41,7 @@ export function speakerLore(entries: readonly StoredEntry[], speaker: ChatPartic
               ? 'character'
               : 'world',
       ...(entry.bookBudget && { bookBudget: entry.bookBudget }),
+      publicReference: entry.publicReference,
       key: `lore/${actor ?? 'none'}/${entry.id}/${entry.updatedAt}`,
       entry,
     })

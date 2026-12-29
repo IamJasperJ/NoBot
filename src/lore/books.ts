@@ -7,6 +7,7 @@ import { WorkerQueue } from '../runtime/worker-queue.ts'
 import { transaction } from '../storage/database.ts'
 import { DEFAULT_WORLD_ID } from '../worlds/world.ts'
 import { type BookMeta, type BookReport, type BookSource, decodeBook, encodeBook } from './book-format.ts'
+import { assignEntryIds, ensureEntryId } from './book-identity.ts'
 import { bookEntries, bookView, catalog, pageEntries, personaChoices } from './book-view.ts'
 import { entrySchema, type LoreEntry, type LoreStore } from './store.ts'
 import { encodeWorldInfo } from './world-info-format.ts'
@@ -112,6 +113,7 @@ export class BookLibrary {
 
   private write(world: number, view: View, entry: string, kind: Change, patch: object, time: number) {
     const { owner, info } = view
+    if (kind === 'add') ensureEntryId(this.db, info.id, entry)
     if (kind === 'edit' && !Object.keys(patch).length) {
       this.db
         .prepare('DELETE FROM lorebook_overrides WHERE book_id=? AND chat_id IS ? AND entry_id=?')
@@ -123,15 +125,21 @@ export class BookLibrary {
       VALUES(?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET kind=excluded.kind,patch=excluded.patch,updated_at=excluded.updated_at`)
       .run(world, owner, info.id, entry, kind, JSON.stringify(patch), time)
   }
-  private insertEntries(world: number, book: string, sources: BookSource[], defer = false) {
+  private insertEntries(world: number, book: string, sources: BookSource[], mode: 'create' | 'defer' | 'append') {
     const insert = this.db.prepare(
       'INSERT INTO book_entries(id,book_id,definition,original,updated_at) VALUES(?,?,?,?,?)',
     )
-    const restrict = defer
-      ? this.db.prepare('INSERT INTO card_entry_filters(entry_id,book_id,rules) VALUES(?,?,?)')
-      : null
-    for (const { entry, original } of sources) {
-      const id = randomUUID()
+    const restrict =
+      mode === 'defer' ? this.db.prepare('INSERT INTO card_entry_filters(entry_id,book_id,rules) VALUES(?,?,?)') : null
+    const rows = sources.map(({ entry, original }) => ({
+      entry,
+      original,
+      id: randomUUID(),
+      uid: original?.uid ?? original?.id,
+    }))
+    if (mode !== 'append') assignEntryIds(this.db, book, rows)
+    for (const { entry, original, id } of rows) {
+      if (mode === 'append') ensureEntryId(this.db, book, id)
       const rules = restrict && entry.visibility?.length ? entry.visibility : undefined
       const data = rules ? { ...entry, visibility: undefined } : entry
       insert.run(id, book, this.lore.encode(world, data), original ? JSON.stringify(original) : null, Date.now())
@@ -159,7 +167,7 @@ export class BookLibrary {
           `INSERT INTO lorebooks(id,world_id,name,description,metadata,revision,updated_at) VALUES(?,?,?,?,?,1,?)`,
         )
         .run(id, world, name, description, JSON.stringify(metadata), Date.now())
-      this.insertEntries(world, id, entries, bindings === 'defer')
+      this.insertEntries(world, id, entries, bindings === 'defer' ? 'defer' : 'create')
       this.lore.bookChanged(world, id)
       return { id, count: entries.length, skipped, ...(issues.length && { issues }) }
     })
@@ -184,11 +192,14 @@ export class BookLibrary {
         'INSERT INTO book_entries(id,book_id,definition,original,updated_at) VALUES(?,?,?,?,?)',
       )
       const rows = this.db.prepare(
-        `${bookEntries} SELECT definition,original,updated_at FROM resolved ORDER BY depth,seq`,
+        `${bookEntries} SELECT definition,original,updated_at,uid FROM resolved ORDER BY depth,seq`,
       )
+      const identities = this.db.prepare('INSERT INTO book_entry_ids(book_id,entry_id,uid) VALUES(?,?,?)')
       let count = 0
       for (const row of rows.iterate({ world, book: id, chat: chat ?? null })) {
-        insert.run(randomUUID(), copy, row.definition!, row.original!, row.updated_at!)
+        const entry = randomUUID()
+        insert.run(entry, copy, row.definition!, row.original!, row.updated_at!)
+        identities.run(copy, entry, row.uid!)
         count++
       }
       this.lore.bookChanged(world, copy)
@@ -376,10 +387,11 @@ export class BookLibrary {
 
   private *sources(world: number, id: string, chat?: number): Generator<BookSource> {
     const rows = this.db
-      .prepare(`${bookEntries} SELECT definition,original FROM resolved ORDER BY depth,seq`)
+      .prepare(`${bookEntries} SELECT definition,original,uid FROM resolved ORDER BY depth,seq`)
       .iterate({ world, book: id, chat: chat ?? null })
     for (const row of rows) {
       yield {
+        uid: Number(row.uid),
         entry: entrySchema.parse(JSON.parse(String(row.definition))),
         original: row.original ? JSON.parse(String(row.original)) : undefined,
       }
@@ -454,7 +466,7 @@ export class BookLibrary {
     if (!info.linked && !info.worldLinked) throw new DomainError('BOOK_NOT_FOUND')
     const rows = this.db
       .prepare(`${bookEntries}
-      SELECT id,definition FROM resolved
+      SELECT id,definition,uid FROM resolved
       WHERE json_extract(definition,'$.personaId') IS NULL
         AND coalesce(json_array_length(definition,'$.visibility'),0)=0
         AND coalesce(json_array_length(definition,'$.characterIds'),0)=0
@@ -465,7 +477,7 @@ export class BookLibrary {
       more: rows.length > 32,
       entries: rows.slice(0, 32).map((row) => {
         const entry = entrySchema.parse(JSON.parse(String(row.definition)))
-        return { id: String(row.id), ...entry }
+        return { id: String(row.id), uid: Number(row.uid), ...entry }
       }),
     }
   }
@@ -516,7 +528,7 @@ export class BookLibrary {
   change(world: number, book: string, revision: number, id: string | undefined, entry?: LoreEntry, chat?: number) {
     return this.modify(world, book, revision, chat, (view, time) => {
       if (!id && entry && view.info.scope === 'base') {
-        this.insertEntries(world, book, [{ entry }])
+        this.insertEntries(world, book, [{ entry }], 'append')
         return
       }
       // Imported rules belong to the card mapping. Neither a toggle nor a scope override may detach them.

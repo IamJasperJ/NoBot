@@ -248,3 +248,62 @@ test('A new runner grant controls the alternate texts and is revoked without rel
   await checkbox.click()
   await status('denied')
 })
+
+test('Hidden rows retain their positions through paging and grant changes without exposing content or branch events', async (t) => {
+  const history = Array.from({ length: 301 }, (_, i) =>
+    JSON.stringify({
+      role: 'assistant',
+      is_user: false,
+      name: i === 1 ? 'Hidden byline' : 'Guide',
+      mes: `text ${i}`,
+      is_system: [1, 43, 299, 300].includes(i),
+    }),
+  ).join('\n')
+  const { panel } = await setup(
+    t,
+    `
+ window.notifications=[]
+ for(const event of [tavern_events.MESSAGE_SWIPED,tavern_events.MESSAGE_DELETED])eventOn(event,id=>notifications.push([event,id]))
+ ${loaded}`,
+    history,
+  )
+  const result = await panel.locator('body').evaluate(async () => {
+    await NoBot.prefetchMessages(0)
+    const before = getChatMessages('0--1')
+    const hidden = before.filter((m) => m.is_hidden)
+    const count = getLastMessageId()
+    const current = NoBot.getContext().chat
+    const check = {
+      count,
+      hidden: hidden.map((m) => m.message_id),
+      last: current.at(-1).mes,
+      str: NoBot.substitudeMacros('{{lastMessageId}}/{{allChatRange}}/{{lastMessage}}'),
+      older: before[42].message,
+      hiddenIsBlank: hidden.every(
+        (m) =>
+          m.name === '' &&
+          m.message === '' &&
+          Object.keys(m.data).length === 0 &&
+          current[m.message_id].id === undefined,
+      ),
+    }
+    await setChatMessages([{ message_id: 297, is_hidden: true }])
+    return {
+      ...check,
+      after: getChatMessages(298)[0].message,
+      events: window.notifications,
+      afterLast: getLastMessageId(),
+    }
+  })
+  assert.deepEqual(result, {
+    count: 300,
+    hidden: [1, 43, 299, 300],
+    last: '',
+    str: '300/0-300/text 298',
+    older: 'text 42',
+    hiddenIsBlank: true,
+    after: 'text 298',
+    events: [],
+    afterLast: 300,
+  })
+})

@@ -1,13 +1,18 @@
-import { loadRows } from './context.js'
+import { hiddenFloor, loadRows } from './context.js'
 export function startDialogue(ctx, host, getContext, { tavern_events, eventEmit }) {
   function createTurn(rows, earlier = '', id, speaker) {
     const namespace = `nobot:message:${crypto.getRandomValues(new Uint32Array(4)).join('-')}:`
+    // 提示词中的不透明引用按可见顺序编号，脚本数组始终使用包含隐藏项的真实楼层。
+    let visible = 0
     for (let i = 0; i < earlier.length; i++) {
-      rows[i] = { is_user: earlier[i] === 'u', is_system: false, mes: namespace + i, reference: true }
+      rows[i] =
+        earlier[i] === 'h'
+          ? hiddenFloor
+          : { is_user: earlier[i] === 'u', is_system: false, mes: namespace + visible++, reference: true }
     }
-    const latest = (user) => rows.findLast((row) => row && !row.reference && row.is_user === user)
-    const player = rows.at(-1)
-    const preceding = rows.at(-2)
+    const latest = (user) => rows.findLast((row) => row && !row.reference && !row.is_system && row.is_user === user)
+    const player = rows.findLast((row) => row && !row.is_system)
+    const preceding = rows.findLast((row) => row && !row.is_system && row !== player)
     const originalUser = player?.mes
     const originalAssistant = preceding?.mes
     function changedDialogue() {
@@ -24,14 +29,18 @@ export function startDialogue(ctx, host, getContext, { tavern_events, eventEmit 
       if (player.extra && JSON.stringify(player.extra).includes(namespace)) throw Error('Invalid metadata reference')
       return { user: player.mes, assistant: preceding.mes, ...(player.extra && { extra: player.extra }) }
     }
-    async function context({ text, activated }) {
+    async function context({ text, activated }, { preview }) {
       const user = latest(true)
       const assistant = latest(false)
       const before = [user?.mes, assistant?.mes]
-      if (text !== undefined) await eventEmit(tavern_events.MESSAGE_SENT, rows.length - 1)
-      const entries = activated.map(({ position }, uid) => ({ uid, position }))
-      await eventEmit(tavern_events.WORLDINFO_SCAN_DONE, { activated: entries })
-      if (entries.length) await eventEmit(tavern_events.WORLD_INFO_ACTIVATED, entries)
+      if (!preview && text !== undefined) await eventEmit(tavern_events.MESSAGE_SENT, rows.length - 1)
+      const entries = activated.map((entry) => {
+        if (!('bookId' in entry)) return { position: entry.position }
+        const { bookId, entryId, uid, bookName, position } = entry
+        return { bookId, entryId, uid, world: bookName, position }
+      })
+      await eventEmit(tavern_events.WORLDINFO_SCAN_DONE, { activated: entries, dryRun: preview, preview })
+      if (!preview && entries.length) await eventEmit(tavern_events.WORLD_INFO_ACTIVATED, entries)
       if ([user, assistant].some((row) => row?.mes?.includes(namespace)))
         throw Error('An unread reference cannot become dialogue')
       return {
@@ -48,9 +57,13 @@ export function startDialogue(ctx, host, getContext, { tavern_events, eventEmit 
       }))
       const source = new Map(originals.map((m, i) => [m, i]))
       const chat = originals.slice()
-      await eventEmit(tavern_events.CHAT_COMPLETION_PROMPT_READY, { chat, dryRun: false, preview: meta.preview })
+      await eventEmit(tavern_events.CHAT_COMPLETION_PROMPT_READY, { chat, dryRun: meta.preview, preview: meta.preview })
       const settings = { ...structuredClone(params), messages: chat, chat_completion_source: 'custom' }
-      await eventEmit(tavern_events.CHAT_COMPLETION_SETTINGS_READY, settings, { customProviderId: undefined })
+      await eventEmit(tavern_events.CHAT_COMPLETION_SETTINGS_READY, settings, {
+        customProviderId: undefined,
+        dryRun: meta.preview,
+        preview: meta.preview,
+      })
       // Keep identity, order and role under host control. Never pass opaque references back as text.
       const kept = new Set()
       let last = -1
@@ -103,7 +116,7 @@ export function startDialogue(ctx, host, getContext, { tavern_events, eventEmit 
       id,
       speaker,
       rows,
-      process: (stage, meta) => (stage.stage === 'context' ? context(stage) : prompt(stage, meta)),
+      process: (stage, meta) => (stage.stage === 'context' ? context(stage, meta) : prompt(stage, meta)),
     }
   }
 
@@ -117,13 +130,17 @@ export function startDialogue(ctx, host, getContext, { tavern_events, eventEmit 
   async function begin(stage, meta) {
     const op = meta.operation
     let history = ctx.read('messages')
-    if (op.type === 'retry' && history.messages.at(-1)?.id !== op.id) history = await ctx.history(op.id)
+    const tail = history.messages.at(-1)
+    if (op.type === 'retry' && (tail?.id !== op.id || tail.index !== history.total - 1))
+      history = await ctx.history(op.id)
     const rows = []
     loadRows(rows, history)
     if (stage.restored) {
-      rows.at(-2).mes = stage.restored.user
-      if (stage.restored.extra) rows.at(-2).extra = stage.restored.extra
-      rows.at(-3).mes = stage.restored.assistant
+      const player = rows[history.messages.at(-2).index]
+      const assistant = rows[history.messages.at(-3).index]
+      player.mes = stage.restored.user
+      if (stage.restored.extra) player.extra = stage.restored.extra
+      assistant.mes = stage.restored.assistant
     }
     if (op.type === 'retry' && op.mode === 'regenerate') rows.pop()
     if (stage.text !== undefined)

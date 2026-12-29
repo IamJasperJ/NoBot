@@ -74,9 +74,9 @@ export function messageData(
       swipes: swipes && worldRules(chat.worldId).allowBranches,
     })
     let earlier: string | undefined
-    if (outline && window.messages.length < window.total) {
+    if (outline && window.start) {
       if (limit !== historyWindow) invalid()
-      const rows = store.timeline.earlierRows(chat, window.messages[0]!.id, window.total - window.messages.length)
+      const rows = store.timeline.earlierRows(chat, window.messages[0]!.id, window.start)
       earlier = Array.from(rows, (row) => row.role).join('')
     }
     return {

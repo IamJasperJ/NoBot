@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { GeneratedRound } from '../../shared/generated-images.ts'
 import { DomainError } from '../i18n/index.ts'
+import { ensureEntryId } from '../lore/book-identity.ts'
 import { remapActivation } from '../lore/copy.ts'
+import { copyDialogue } from '../prompt/dialogue-view.ts'
 import { builtins, defaultPreset } from '../prompt/preset.ts'
 import { transaction } from '../storage/database.ts'
 import { DEFAULT_WORLD_ID } from '../worlds/world.ts'
@@ -130,6 +132,7 @@ function copyTree(
   db.prepare(`INSERT INTO message_images(message_id,position,image_id)
     SELECT r.dest,i.position,i.image_id FROM restore_ids r CROSS JOIN message_images i ON i.message_id=r.source WHERE r.archived IS NULL
     UNION ALL SELECT r.dest,i.key,i.value ${archived} CROSS JOIN json_each(a.images) i`).run({ source })
+  copyDialogue(db, chat, { version })
   const ids = new Map(
     db
       .prepare('SELECT source,dest FROM restore_ids')
@@ -188,7 +191,11 @@ function restoreState(
   const bind = db.prepare('INSERT INTO lorebook_links SELECT world_id,?,id FROM lorebooks WHERE world_id=? AND id=?')
   const linked = new Set(state.books.filter((id) => bind.run(chat, world, id).changes))
   const override = db.prepare('INSERT INTO lorebook_overrides VALUES(?,?,?,?,?,?,?)')
-  for (const [book, ...rest] of state.patches) if (linked.has(book)) override.run(world, chat, book, ...rest)
+  for (const [book, entry, kind, patch, time] of state.patches) {
+    if (!linked.has(book)) continue
+    if (kind === 'add') ensureEntryId(db, book, entry)
+    override.run(world, chat, book, entry, kind, patch, time)
+  }
   const lore = db.prepare('INSERT INTO lore VALUES(?,?,?,?,?)')
   const entryIds = new Map<string, string>()
   for (const [old, entry, time] of state.lore) {

@@ -11,7 +11,7 @@ export interface ReadOnlyOutlets {
 export type Variables = Record<string, string | ((args: readonly string[]) => string | undefined)>
 
 export interface MacroState {
-  visibleCount?: () => number
+  floorCount?: () => number
   lastGenerationType?: string
   firstIncludedMessageId?: number
   firstDisplayedMessageId?: number
@@ -361,8 +361,8 @@ export function expandTemplate(
         return options?.history?.findLast((m) => m.role === role)?.text ?? ''
       }
       if (name === 'lastmessageid' || name === 'allchatrange') {
-        const length = options?.state?.visibleCount
-          ? options.state.visibleCount() + (options.pendingMessages ?? 0)
+        const length = options?.state?.floorCount
+          ? options.state.floorCount() + (options.pendingMessages ?? 0)
           : (options?.history?.length ?? 0)
         return length ? `${name === 'allchatrange' ? '0-' : ''}${length - 1}` : ''
       }

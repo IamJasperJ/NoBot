@@ -3,6 +3,7 @@ import { useId, useState } from 'react'
 import { promptBlockLimit } from '../../../shared/prompt-exchange.ts'
 import type { PromptReport } from '../../../src/prompt/compile.ts'
 import type { Definition, Preset, PromptTrigger as Trigger } from '../../../src/prompt/preset.ts'
+import type { PresetRef } from '../../../src/prompt/removal.ts'
 import type { PanelProps } from '../api.ts'
 import { useConfirm } from '../Confirm.tsx'
 import { Icon, IconButton } from '../IconButton.tsx'
@@ -55,9 +56,11 @@ export function PromptList({
   preset,
   update,
   props,
+  source,
 }: {
   props: PanelProps
   preset: Preset
+  source: PresetRef
   update: (patch: Partial<Preset>) => void
 }) {
   const t = useT()
@@ -214,6 +217,7 @@ export function PromptList({
     <Drawer title={t('提示词管理')}>
       <BlockBudget
         props={props}
+        source={source}
         preset={preset}
         measured={(report) => measure({ target: preset, revision: props.chat?.cursor.revision, report })}
       />

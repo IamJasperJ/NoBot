@@ -26,7 +26,7 @@ const book = metadata.extend({
   entries: z.union([z.array(z.unknown()), record]),
 })
 type Original = Record<string, unknown>
-export type BookSource = { entry: LoreEntry; original?: Original }
+export type BookSource = { entry: LoreEntry; original?: Original; uid?: number }
 export type BookReport = { issues: ExportIssue[]; notices: Set<ExportNotice> }
 
 function validPattern(key: string) {

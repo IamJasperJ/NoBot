@@ -165,7 +165,7 @@ const tips = [
   [/\{\{\s*(?:\$|(?:get|has)globalvar|globalvarexists)/i, '账号变量在本账号的会话间共享。模板只能读取，不能写入。'],
   [
     /\{\{\s*(?:isMobile|firstDisplayedMessageId)\b/i,
-    '使用当前浏览器的窄屏布局状态及已加载的首条可见消息序号。没有浏览器信息时保留原文。',
+    '使用当前浏览器的窄屏布局状态及已加载的首个非批注楼层。没有浏览器信息时保留原文。',
   ],
   [/\{\{\s*(?:currentSwipeId|lastSwipeId)\b/i, '备选序号从 1 开始。只统计当前分支末条回复中同一角色的可见备选。'],
   [
@@ -174,7 +174,7 @@ const tips = [
   ],
   [
     /\{\{\s*(?:last\w*Message|allChatRange|lastMessageId)\b/i,
-    '可见消息从 0 编号。发送前的提示词可包含本轮输入，预览只读取已保存的历史。',
+    '楼层从 0 编号，包含隐藏消息，不含私密批注。正文宏只读取可见内容。',
   ],
   [
     /\{\{\s*(?:set(?:var|private)|addvar|incvar|decvar|deletevar|flushvar|getprivate|\.\w+\s*(?:\+\+|--|=[^=]))/i,

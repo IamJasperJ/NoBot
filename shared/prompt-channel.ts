@@ -9,13 +9,15 @@ export type PromptRow = {
   position?: number
   readonly?: boolean
 }
+export type BookActivation =
+  { position: string } | { bookId: string; bookName: string; entryId: string; uid: number; position: string }
 export type PromptStage =
   | {
       stage: 'context'
       speaker: number
       text?: string
       restored?: DialogueView
-      activated: { position: string }[]
+      activated: BookActivation[]
     }
   | { stage: 'prompt'; speaker: number; final?: boolean; messages: PromptRow[]; params: Record<string, unknown> }
 

@@ -5,6 +5,7 @@ import { exportCompletion, promptBlockLimit } from '../shared/prompt-exchange.ts
 import { ChatStore } from '../src/chats/store.ts'
 import { importPreset } from '../src/prompt/import.ts'
 import { ChatSession } from '../src/runtime/session.ts'
+import { createWorkspace } from '../src/server/workspace.ts'
 
 const rule = {
   id: 'primary',
@@ -22,6 +23,96 @@ const extensions = {
   SPreset: { RegexBinding: { regexes: [{ ...rule, disabled: true }] } },
   tavern_helper: { scripts: [{ content: 'never-import-this-program' }] },
 }
+
+test('Draft estimates resolve only their own preset rules and never overwrite live state', async (t) => {
+  const store = new ChatStore(new DatabaseSync(':memory:'))
+  const workspace = createWorkspace(store)
+  t.after(() => workspace.close())
+  const profile = (value: string) =>
+    importPreset({
+      main_prompt: 'Main',
+      extensions: {
+        regex_scripts: [
+          {
+            placement: [1],
+            findRegex: 'source',
+            replaceString: value,
+            promptOnly: true,
+          },
+        ],
+      },
+    }).preset
+  const a = store.prompts.create(profile('first'))
+  const b = store.prompts.create(profile('second'))
+  const copy = store.prompts.create(a.preset)
+  const actor = store.characters.create({ name: 'Guide' })
+  let chat = store.start(1, { actors: [actor.id], muted: [] }, { model: 'compatible/demo', promptPreset: a.id })
+  const op = { type: 'ask', text: 'source' } as const
+  const preview = async (preset?: unknown, status = 200, browser?: unknown) => {
+    const response = await workspace.app.request(`http://localhost/api/worlds/1/chats/${chat.id}/prompt-preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-NoBot': '1' },
+      body: JSON.stringify({ revision: chat.revision, operation: op, preset, browser }),
+    })
+    assert.equal(response.status, status)
+    const result = (await response.json()) as { messages?: { content: string }[] }
+    return result.messages?.at(-1)?.content
+  }
+  const source = { id: a.id, revision: a.revision }
+  assert.match((await preview())!, /first/)
+  assert.match((await preview(b.preset))!, /second/)
+  assert.match((await preview({ ...b.preset, regex: undefined }))!, /source/)
+  assert.match((await preview())!, /first/)
+  const state = store.regex.list(chat)
+  const selected = store.regex.selectPreset(chat, state.revision, a.id, state.preset!.fingerprint, [])
+  assert.match((await preview({ ...a.preset, name: 'Renamed' }))!, /source/)
+  assert.match((await preview({ ...b.preset, source }))!, /source/)
+  assert.match((await preview(b.preset))!, /second/)
+  assert.match((await preview({ ...copy.preset, source: { id: copy.id, revision: copy.revision } }))!, /first/)
+  await preview({ ...b.preset, source: { ...source, revision: 999 } }, 409)
+  await preview(b.preset, 400, { isMobile: true, injections: [] })
+  assert.equal(store.regex.list(chat).revision, selected.revision)
+  assert.deepEqual(store.cursor(chat.id), chat)
+  assert.equal(store.options(chat).promptPreset, a.id)
+  chat = store.configure(chat, { promptPreset: b.id })
+  const bRules = store.regex.list(chat)
+  const bOff = store.regex.selectPreset(chat, bRules.revision, b.id, bRules.preset!.fingerprint, [])
+  chat = store.configure(chat, { promptPreset: a.id })
+  assert.match((await preview({ ...b.preset, source: { id: b.id, revision: b.revision } }))!, /source/)
+  assert.match((await preview(b.preset))!, /second/)
+  store.regex.setPaused(chat, bOff.revision, true)
+  assert.match((await preview(b.preset))!, /source/)
+})
+
+test('Static estimates ignore live panel effects and preserve the full preview path', async (t) => {
+  const store = new ChatStore(new DatabaseSync(':memory:'))
+  t.after(() => store.close())
+  const actor = store.characters.create({ name: 'Guide' })
+  const chat = store.start(1, { actors: [actor.id], muted: [] })
+  const draft = importPreset({ main_prompt: 'Mobile={{isMobile}}' }).preset
+  const ask = { type: 'ask' as const, text: 'raw' }
+  let invoked = 0
+  const session = new ChatSession(store, chat, null, 'visible', {
+    isMobile: true,
+    input: 'projected',
+    injections: [
+      { id: 'sample', position: 'in_chat', role: 'system', depth: 0, content: 'injected', should_scan: false },
+    ],
+    promptFilter: async (stage) => {
+      invoked++
+      return stage.stage === 'context' ? { stage: 'context' } : { stage: 'prompt', edits: [] }
+    },
+  })
+  const view = await session.previewAsync('compatible/demo', ask, undefined, draft)
+  assert.equal(invoked, 0)
+  assert.match(JSON.stringify(view.messages), /Mobile=true/)
+  assert.doesNotMatch(JSON.stringify(view.messages), /projected|injected/)
+  assert.match(view.messages.at(-1)!.content, /raw/)
+  const active = await session.previewAsync('compatible/demo', ask)
+  assert.ok(invoked > 0)
+  assert.match(JSON.stringify(active.messages), /injected/)
+  assert.equal(active.messages.findLast((m) => m.role === 'user')?.content, 'projected')
+})
 
 test('Large prompt orders retain native preset rules once and report incompatible extensions', () => {
   const prompts = Array.from({ length: 236 }, (_, i) => ({

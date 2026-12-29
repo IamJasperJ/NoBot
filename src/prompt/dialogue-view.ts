@@ -59,32 +59,50 @@ export function saveDialogue(db: DatabaseSync, chat: ChatCursor, reply: number, 
   )
 }
 
-// 复制后的 ID 连续递增。只在三个来源仍然是相邻的公开消息时，才将原差量绑定到新路径。
+// 按父链判断可见相邻关系。完整恢复时，两个相邻节点的 ID 之间可以夹着其他分支。
+function immediatelyAfter(child: string, parent: string) {
+  return `(${child}.parent_id=${parent}.id OR EXISTS(
+    WITH RECURSIVE path(id) AS (
+      SELECT ${child}.parent_id UNION ALL
+      SELECT m.parent_id FROM path CROSS JOIN messages m ON m.id=path.id
+        WHERE m.chat_id=$destination AND m.excluded=1 AND m.id>${parent}.id
+    ) SELECT 1 FROM path WHERE id=${parent}.id
+  ))`
+}
+
 const registered = new WeakSet<DatabaseSync>()
-export function copyDialogue(db: DatabaseSync, destination: number, base: number) {
+export function copyDialogue(db: DatabaseSync, destination: number, source: { base: number } | { version: number }) {
   if (!registered.has(db)) {
     db.function('dialogue_stamp', { deterministic: true, directOnly: true }, (id, text, previous, context) =>
       stamp({ id: Number(id), text: String(text) }, { id: Number(previous), text: String(context) }),
     )
     registered.add(db)
   }
-  db.prepare(`INSERT INTO prompt_dialogue(reply,input_id,previous_id,preset,plugin,revision,stamp,changes)
+  const restoring = 'version' in source
+  const ids = restoring
+    ? 'SELECT source,dest FROM temp.restore_ids'
+    : 'SELECT source, $base+ordinal AS dest FROM temp.fork_path'
+  // 只读取映射中的回复。当前差量与归档差量互斥，版本失效后的副本不能再引用归档。
+  const select = (
+    table: string,
+  ) => `SELECT f.dest AS target,d.reply,d.input_id,d.previous_id,d.preset,d.plugin,d.revision,d.stamp,d.changes
+    FROM ids f CROSS JOIN ${table} d ON d.reply=f.source`
+  const historical = restoring ? ` UNION ALL ${select('version_dialogue')} WHERE d.version>=$version` : ''
+  db.prepare(`WITH ids AS NOT MATERIALIZED (${ids}), records AS (${select('prompt_dialogue')}${historical})
+    INSERT INTO prompt_dialogue(reply,input_id,previous_id,preset,plugin,revision,stamp,changes)
     SELECT r.id,u.id,a.id,d.preset,d.plugin,d.revision,dialogue_stamp(u.id,u.content,a.id,a.content),d.changes
     FROM chats c JOIN worlds w ON w.id=c.world_id
     JOIN prompt_presets p ON p.id=coalesce(c.prompt_preset,w.prompt_preset)
-    CROSS JOIN temp.fork_path f
-    CROSS JOIN prompt_dialogue d ON d.reply=f.source AND d.preset=p.id AND d.revision=p.revision
-    CROSS JOIN messages r ON r.id=$base+f.ordinal AND r.chat_id=c.id
-    CROSS JOIN temp.fork_path i ON i.source=d.input_id AND i.ordinal<f.ordinal
-    CROSS JOIN temp.fork_path b ON b.source=d.previous_id AND b.ordinal<i.ordinal
-    CROSS JOIN messages u ON u.id=$base+i.ordinal AND u.chat_id=c.id
-    CROSS JOIN messages a ON a.id=$base+b.ordinal AND a.chat_id=c.id
+    CROSS JOIN records d ON d.preset=p.id AND d.revision=p.revision
+    CROSS JOIN ids i ON i.source=d.input_id
+    CROSS JOIN ids b ON b.source=d.previous_id
+    CROSS JOIN messages r ON r.id=d.target AND r.chat_id=c.id
+    CROSS JOIN messages u ON u.id=i.dest AND u.chat_id=c.id
+    CROSS JOIN messages a ON a.id=b.dest AND a.chat_id=c.id
     WHERE c.id=$destination AND r.role='assistant' AND u.role='user' AND a.role='assistant'
       AND r.excluded=0 AND u.excluded=0 AND a.excluded=0
-      AND r.kind<>'comment' AND u.kind<>'comment' AND a.kind<>'comment'
-      AND NOT EXISTS(SELECT 1 FROM messages x WHERE x.chat_id=c.id AND x.id>a.id AND x.id<r.id
-        AND x.id<>u.id AND x.excluded=0 AND x.kind<>'comment')
-      AND d.stamp=dialogue_stamp(i.source,u.content,b.source,a.content)`).run({ destination, base })
+      AND ${immediatelyAfter('r', 'u')} AND ${immediatelyAfter('u', 'a')}
+      AND d.stamp=dialogue_stamp(i.source,u.content,b.source,a.content)`).run({ destination, ...source })
 }
 
 // 调用者传入的窗口已限定在本账号、本世界、本次重试或续写所选的路径。

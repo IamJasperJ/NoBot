@@ -99,6 +99,42 @@ async function setup(
   return { page, read, button, bodies, draft, output }
 }
 
+test('Block estimates skip the live script and its injections while full previews keep both', async (t) => {
+  const { page, button, bodies, output } = await setup(
+    t,
+    `
+    if(stage.stage==='context')return {stage:'context'}
+    return {stage:'prompt',edits:[]}
+  `,
+    { early: true, inject: true },
+  )
+  await output.waitFor({ state: 'attached' })
+  await page.locator('nav').getByRole('button', { name: '生成设置' }).click()
+  const pane = page.locator('.panel.left')
+  await pane.getByText('提示词管理', { exact: true }).click()
+  await pane.getByLabel('试算输入').fill('Current')
+  const estimate = page.waitForResponse('**/prompt-preview')
+  await button('计算各块 Token').click()
+  const response = await estimate
+  const payload = response.request().postDataJSON()
+  assert.ok(payload.preset.source.id)
+  assert.equal(payload.browser.injections, undefined)
+  assert.equal(payload.browser.projection, undefined)
+  const result = await response.json()
+  assert.equal(result.messages.at(-1).content, 'Current')
+  assert.doesNotMatch(JSON.stringify(result.messages), /Temporary marker|FILTERED/)
+  assert.equal(await output.evaluate(() => window.calls.length), 0)
+  await button('关闭面板').click()
+  await button('写作工具').click()
+  const preview = page.waitForResponse('**/prompt-preview')
+  await button('预览提示词').click()
+  const full = await (await preview).json()
+  assert.match(JSON.stringify(full.messages), /Temporary marker/)
+  assert.equal(full.messages.at(-1).content, 'FILTERED Current')
+  assert.equal(await output.evaluate(() => window.calls.length), 2)
+  assert.equal(bodies.length, 0)
+})
+
 test('Each preview and send receives its own ordered, scoped context and compiled prompt callbacks', async (t) => {
   const { page, read, button, bodies, output } = await setup(
     t,

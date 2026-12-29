@@ -1,6 +1,6 @@
 export const macroEn = {
-  '使用当前浏览器的窄屏布局状态及已加载的首条可见消息序号。没有浏览器信息时保留原文。':
-    'Uses this browser’s compact layout and the first loaded visible message index. Macros stay literal without browser context.',
+  '使用当前浏览器的窄屏布局状态及已加载的首个非批注楼层。没有浏览器信息时保留原文。':
+    'Uses this browser’s compact layout and the first loaded non-note floor. Macros stay literal without browser context.',
   宏浏览器: 'Macro browser',
   搜索宏: 'Search macros',
   按宏名称或分类搜索: 'Search macro names or categories',
@@ -33,8 +33,8 @@ export const macroEn = {
     'Swipe numbers start at 1 and count the same speaker’s visible alternatives for the current branch tip.',
   '预览读取当前分支最近一次成功生成的记录。生成时使用本次触发类型。':
     'Preview reads the latest successful generation on this branch. A live request uses its own trigger.',
-  '可见消息从 0 编号。发送前的提示词可包含本轮输入，预览只读取已保存的历史。':
-    'Visible messages start at 0. Generation may include the current input. Preview reads saved history.',
+  '楼层从 0 编号，包含隐藏消息，不含私密批注。正文宏只读取可见内容。':
+    'Floors start at 0 and include hidden messages but exclude private notes. Text macros only read visible content.',
   '变量写入只在已授权的预设块中生效。这里不执行写入，不读取角色私有变量。':
     'Writes require authorized prompt blocks. Preview neither writes variables nor reads private ones.',
   'original 引用被角色卡覆盖的原提示词，outlet 插入已激活的同名世界书出口。请在提示词预览中检查。':

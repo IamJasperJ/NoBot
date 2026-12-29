@@ -18,7 +18,7 @@ export type Bindings = {
     lastGenerationType?: string
     firstIncludedMessageId?: number
     firstDisplayedMessageId?: number
-    visibleCount?: number
+    floorCount?: number
     currentSwipeId?: number
     lastSwipeId?: number
   }
@@ -45,7 +45,7 @@ export function restoreRenderer({ names, speakers, state, variables, ...options 
       ...state,
       currentSwipeId: () => state.currentSwipeId,
       lastSwipeId: () => state.lastSwipeId,
-      visibleCount: () => state.visibleCount ?? 0,
+      floorCount: () => state.floorCount ?? 0,
     },
     variables: {
       resolve: (name, args) => (isSharedRead(name) ? publicVariables.resolve(name, args, undefined, false) : undefined),

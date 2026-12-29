@@ -20,6 +20,27 @@ export function selection(range: string, name?: string, id?: string): Selection 
   return { start, end, name }
 }
 
+// 对外楼层中的隐藏消息只占位置。可见历史的长度和提示词深度由 transcript 独立计算。
+export function floorCount(db: DatabaseSync, chat: ChatCursor) {
+  if (chat.leaf === null) return 0
+  return Number(
+    db
+      .prepare(`${segments} SELECT count(*) n FROM selected s CROSS JOIN messages m
+    WHERE m.chat_id=$chat AND m.id BETWEEN s.first_id AND s.last_id AND m.kind<>'comment'`)
+      .get({ world: chat.worldId, chat: chat.id, leaf: chat.leaf })!.n,
+  )
+}
+
+export function floorOf(db: DatabaseSync, chat: ChatCursor, id: number) {
+  if (!chat.leaf) return
+  const row = db
+    .prepare(`${segments} SELECT count(*) n FROM selected s CROSS JOIN messages m
+    WHERE m.chat_id=$chat AND m.id BETWEEN s.first_id AND min(s.last_id,$first)
+      AND m.kind<>'comment' HAVING max(m.id)=$first`)
+    .get({ world: chat.worldId, chat: chat.id, leaf: chat.leaf, first: id })
+  if (row) return Number(row.n) - 1
+}
+
 // 按索引顺序读取片段，仅对整段跳过的记录计数，不对全部历史排序。
 function slice(db: DatabaseSync, chat: ChatCursor, start: number, count: number) {
   const from = `FROM messages WHERE chat_id=? AND id BETWEEN ? AND ? AND kind<>'comment'`

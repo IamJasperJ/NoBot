@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { type PresetRegex, type PresetRuleSet, presetRuleLimit } from '../../shared/regex.ts'
 import type { ChatCursor } from '../chats/store.ts'
+import type { PresetDraft } from '../prompt/store.ts'
 import type { ProjectionRule } from './apply.ts'
 import { parseImportedRules } from './card.ts'
 
@@ -67,54 +68,61 @@ export function summarizePresetRegex(regex: PresetRegex) {
 }
 
 type Batch = { view: PresetRuleSet; active: ProjectionRule[] }
-// Presets may be large. Look up the active ID and revision first, and avoid loading any inactive text.
-const latest = new WeakMap<
-  DatabaseSync,
-  {
-    id: string
-    revision: number
-    fingerprint: string
-    name: string
-    regex?: PresetRegex
-    parsed?: ReturnType<typeof parseImportedRules>
+function fingerprintOf(regex?: PresetRegex) {
+  return createHash('sha256')
+    .update(JSON.stringify(regex?.scripts ?? []))
+    .digest('hex')
+}
+function compile(id: string, revision: number, name: string, regex?: PresetRegex, fingerprint = fingerprintOf(regex)) {
+  return {
+    id,
+    revision,
+    name,
+    regex,
+    fingerprint,
+    parsed: regex && parseImportedRules(regex.scripts, { char: 'NoBot', user: 'User' }, 'preset'),
   }
->()
-export function presetRules(db: DatabaseSync, chat: ChatCursor): Batch | undefined {
+}
+const latest = new WeakMap<DatabaseSync, ReturnType<typeof compile>>()
+function stored(db: DatabaseSync, id: string, revision: number) {
+  const cached = latest.get(db)
+  if (cached?.id === id && cached.revision === revision && !db.isTransaction) return cached
+  const data = db
+    .prepare(
+      "SELECT definition->'$.regex' AS regex,json_extract(definition,'$.name') AS name FROM prompt_presets WHERE id=?",
+    )
+    .get(id)!
+  const regex: PresetRegex | undefined = typeof data.regex === 'string' ? JSON.parse(data.regex) : undefined
+  const value = compile(id, revision, String(data.name), regex)
+  if (!db.isTransaction) latest.set(db, value)
+  return value
+}
+export function presetRules(db: DatabaseSync, chat: ChatCursor, draft?: PresetDraft): Batch | undefined {
+  if (draft && !draft.regex?.scripts.length) return
   const row = db
     .prepare(`SELECT p.id,p.revision,r.enabled,r.fingerprint
-    FROM chats c JOIN worlds w ON w.id=c.world_id JOIN prompt_presets p ON p.id=coalesce(c.prompt_preset,w.prompt_preset)
+    FROM chats c JOIN worlds w ON w.id=c.world_id JOIN prompt_presets p ON p.id=coalesce(?,c.prompt_preset,w.prompt_preset)
     LEFT JOIN preset_regex r ON r.chat_id=c.id AND r.preset_id=p.id
     WHERE c.id=? AND c.world_id=?`)
-    .get(chat.id, chat.worldId)
-  if (!row) return
-  const id = String(row.id)
-  let cached = latest.get(db)
-  if (!cached || cached.id !== id || cached.revision !== row.revision || db.isTransaction) {
-    const data = db
-      .prepare(
-        "SELECT definition->'$.regex' AS regex,json_extract(definition,'$.name') AS name FROM prompt_presets WHERE id=?",
-      )
-      .get(id)!
-    const regex: PresetRegex | undefined = typeof data.regex === 'string' ? JSON.parse(data.regex) : undefined
-    cached = {
-      id,
-      revision: Number(row.revision),
-      name: String(data.name),
-      regex,
-      fingerprint: createHash('sha256')
-        .update(JSON.stringify(regex?.scripts ?? []))
-        .digest('hex'),
-      parsed: regex && parseImportedRules(regex.scripts, { char: 'NoBot', user: 'User' }, 'preset'),
-    }
-    if (!db.isTransaction) latest.set(db, cached)
-  }
-  const { parsed, regex, fingerprint, name } = cached
+    .get(draft?.source?.id ?? null, chat.id, chat.worldId)
+  // 仅复用同源预设的会话开关。匿名试算按规则指纹确认来源，不依据可重名的标题。
+  const bound = row ? stored(db, String(row.id), Number(row.revision)) : undefined
+  const digest = draft && fingerprintOf(draft.regex)
+  const sameRules = bound && bound.fingerprint === digest
+  const source = draft && !sameRules ? compile('preview', 0, draft.name, draft.regex, digest) : bound
+  if (!source) return
+  const { parsed, regex, fingerprint, name, id } = source
   if (!parsed || !regex || !parsed.rules.length) return
+  const selection = bound && (!draft || draft.source || sameRules) ? row : undefined
   // No row inherits the preset. An explicit empty selection stays off across revisions.
   // Index-based selections must not silently enable different rules after a reorder.
   const mode =
-    row.enabled === null ? 'default' : row.fingerprint === fingerprint || row.enabled === '[]' ? 'custom' : 'stale'
-  const enabled = mode === 'custom' ? new Set<number>(JSON.parse(String(row.enabled))) : undefined
+    selection?.enabled == null
+      ? 'default'
+      : selection.fingerprint === fingerprint || selection.enabled === '[]'
+        ? 'custom'
+        : 'stale'
+  const enabled = mode === 'custom' ? new Set<number>(JSON.parse(String(selection!.enabled))) : undefined
   const active: ProjectionRule[] = []
   const rules = parsed.rules.map(({ view, rule }) => {
     if (!rule || !(mode === 'default' ? view.defaultEnabled : enabled?.has(view.index))) return { ...view }

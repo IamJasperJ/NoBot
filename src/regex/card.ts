@@ -94,7 +94,11 @@ function parse(raw: unknown, index: number, names: Names, preset: boolean): Pars
   view.scope = markdownOnly === promptOnly ? 'both' : markdownOnly ? 'display' : 'context'
   for (const position of new Set(placement)) {
     const source = placements.get(position)
-    if (!source || (source === 'world' && view.scope === 'display')) view.partial = true
+    // 世界书只有入模阶段。普通消息的双向投影不能把未开启 promptOnly 的规则带入世界书。
+    if (source === 'world' && !promptOnly) {
+      view.worldSkipped = true
+      view.partial = true
+    } else if (!source) view.partial = true
     else view.sources.push(source)
   }
   if (!view.sources.length) return skip('placement')

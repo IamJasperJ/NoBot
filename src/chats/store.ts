@@ -7,6 +7,7 @@ import { type NewRoster, PersonaStore } from '../characters/persona.ts'
 import { CharacterStore } from '../characters/store.ts'
 import { type ChatChange, HookBus } from '../hooks/bus.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
+import { initializeBookIds } from '../lore/book-identity.ts'
 import { BookLibrary } from '../lore/books.ts'
 import { CardBooks } from '../lore/card-books.ts'
 import { LoreStore } from '../lore/store.ts'
@@ -94,6 +95,7 @@ export class ChatStore {
     // Long branch copies run on a second connection. WAL lets readers keep their previous snapshot.
     if (db.location()) db.exec('PRAGMA journal_mode=WAL')
     initializeChatDatabase(db)
+    initializeBookIds(db)
     this.modelLibrary = new ModelLibrary(db)
     this.hooks = new HookBus(db)
     this.files = new ChatFiles(this, db)

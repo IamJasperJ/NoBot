@@ -82,8 +82,8 @@ export const completionEn = {
   '打开会话后可计算分块用量。': 'Open a chat to measure block costs.',
   试算输入: 'Preview input',
   '计算各块 Token': 'Count tokens by block',
-  '使用当前草稿与选中分支试算，不保存、不调用模型。':
-    'Uses this draft and the current branch without saving changes or contacting a model.',
+  '按草稿和当前分支静态试算，不执行预设脚本或浏览器动态注入，不保存、不调用模型。':
+    'Estimates this draft on the current branch without running preset scripts or browser injections, saving changes, or contacting the model.',
   选择提示词顺序: 'Select prompt order',
   选择后导入: 'Select to import',
   导出时包含助手脚本: 'Include helper scripts in this export',

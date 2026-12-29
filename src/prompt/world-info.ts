@@ -1,7 +1,7 @@
 import { contentText, type Message } from '@earendil-works/pi-ai'
 import { z } from 'zod'
 import type { PromptInjection } from '../../shared/generation.ts'
-import type { DialogueView, PromptFilter } from '../../shared/prompt-channel.ts'
+import type { BookActivation, DialogueView, PromptFilter } from '../../shared/prompt-channel.ts'
 import { DomainError } from '../i18n/index.ts'
 import { type Activated, activationSteps, insertionOrder } from '../lore/activation.ts'
 import type { LoreEntry } from '../lore/store.ts'
@@ -129,6 +129,7 @@ export function* prepareWorldInfo(
   const silentTimers: string[] = []
   const positions = new Map<string, Activated[]>()
   const activated: { key: string; title: string; reason: Activated['reason']; position: LoreEntry['position'] }[] = []
+  const sharedEntries: BookActivation[] = []
   const books = hooks?.flow.has('lore') ? selectLore(hooks, person.books) : person.books
   if (books.length) {
     const { accepted, excluded: unused } = yield* activationSteps(books, {
@@ -163,8 +164,10 @@ export function* prepareWorldInfo(
           .join('\n'),
       },
     })
-    for (const { key, entry, reason } of accepted)
+    for (const { key, entry, reason, publicReference } of accepted) {
       activated.push({ key, title: entry.title, reason, position: entry.position })
+      if (promptFilter && publicReference) sharedEntries.push(publicReference)
+    }
     if (unused.length) {
       const titles = new Map(books.map(({ key, entry }) => [key, entry.title]))
       for (const item of unused)
@@ -213,7 +216,7 @@ export function* prepareWorldInfo(
             speaker: index,
             text,
             restored,
-            activated: activated.map(({ position }) => ({ position })),
+            activated: sharedEntries,
           },
           signal,
         ),

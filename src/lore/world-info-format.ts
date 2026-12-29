@@ -1,5 +1,6 @@
 import { externalFilter, type FilterItem, filterKey } from '../../shared/lorebook.ts'
 import type { BookMeta, BookReport, BookSource } from './book-format.ts'
+import { sourceUid } from './book-identity.ts'
 import { patternFor } from './match.ts'
 import { type LoreEntry, logics, mappingIndex, positions, restricted, roles } from './store.ts'
 
@@ -116,9 +117,11 @@ export function encodeWorldInfo(meta: BookMeta, sources: Iterable<BookSource>, r
     if (filters.length) report.notices.add('filters')
     if (entry.insertionOrder !== undefined && entry.insertionOrder !== entry.priority) report.notices.add('order')
     const id = original?.uid ?? original?.id
-    const uid = typeof id === 'string' && /^(0|[1-9]\d*)$/.test(id) ? Number(id) : id
+    const originalUid = sourceUid(id)
+    const uid = source.uid ?? originalUid
+    if (id !== undefined && source.uid !== undefined && originalUid !== source.uid) report.notices.add('uid')
     const data = { uid: 0, ...worldEntry(source, key, filters, index++) }
-    if (typeof uid === 'number' && Number.isSafeInteger(uid) && uid >= 0 && !Object.hasOwn(entries, uid)) {
+    if (uid !== undefined && !Object.hasOwn(entries, uid)) {
       data.uid = uid
       entries[uid] = data
     } else {

@@ -79,8 +79,9 @@ const definitions = (source = 'visible') => `, inherited AS (
     max(i.parent_time,ifnull(c.updated_at,0)) AS updated_at
   FROM inherited i LEFT JOIN lorebook_overrides c ON c.rowid=i.crow
 ), resolved AS (
-  SELECT e.*,CASE WHEN required_visibility IS NULL THEN draft
+  SELECT e.*,u.uid,CASE WHEN required_visibility IS NULL THEN draft
     ELSE json_set(draft,'$.visibility',json(required_visibility)) END AS definition FROM edited e
+    JOIN book_entry_ids u ON u.book_id=e.book_id AND u.entry_id=e.id
 )`
 
 const single = layers('single') + entryKeys()
@@ -98,17 +99,18 @@ export const promptEntries =
   )` +
   definitions('ordered') +
   `
-  , budgets AS MATERIALIZED (
-    SELECT l.book_id,CASE
+  , books AS MATERIALIZED (
+    SELECT l.book_id,coalesce(c.patch->>'name',w.patch->>'name',b.name) AS book_name,CASE
+      WHEN a.book_id IS NULL THEN NULL
       WHEN json_type(c.patch,'$.cardBudget') IS NOT NULL THEN json_extract(c.patch,'$.cardBudget')
       WHEN json_type(w.patch,'$.cardBudget') IS NOT NULL THEN json_extract(w.patch,'$.cardBudget')
       ELSE json_extract(b.metadata,'$.token_budget') END AS card_budget
-    FROM layers l JOIN card_lorebooks a ON a.book_id=l.book_id JOIN lorebooks b ON b.id=l.book_id
+    FROM layers l JOIN lorebooks b ON b.id=l.book_id LEFT JOIN card_lorebooks a ON a.book_id=l.book_id
     LEFT JOIN lorebook_overrides w ON w.book_id=l.world_book AND w.entry_id='' AND w.chat_id IS NULL
     LEFT JOIN lorebook_overrides c ON c.book_id=l.book_id AND c.entry_id='' AND c.chat_id=l.chat_id
   )
-  SELECT ordinal,id,definition,updated_at,chat_id,actors,persona,book_id,card_budget
-    FROM resolved LEFT JOIN budgets USING(book_id)`
+  SELECT ordinal,id,uid,definition,updated_at,chat_id,actors,persona,book_id,book_name,card_budget
+    FROM resolved JOIN books USING(book_id)`
 
 const audience = `(SELECT json_group_array(character_id) FROM character_lorebooks WHERE book_id=b.id) AS actors,
   (SELECT json_group_array(character_id) FROM persona_lorebooks WHERE book_id=b.id) AS personas`

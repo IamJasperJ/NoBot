@@ -40,7 +40,7 @@ test('Card script order, default state and supported projections remain distinct
 })
 
 test('Mixed placements run once per matching source, with optional world depth and no implicit player match', () => {
-  const rule = parse({ placement: [3, 5, 6, 99], minDepth: 2, maxDepth: 2 })
+  const rule = parse({ placement: [3, 5, 6, 99], promptOnly: true, minDepth: 2, maxDepth: 2 })
   assert.deepEqual(rule.sources, ['command', 'world', 'reasoning'])
   applyRules([rule], (project) => {
     for (const source of ['command', 'world', 'reasoning'] as const) {

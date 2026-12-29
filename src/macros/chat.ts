@@ -1,11 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { GenerationContext } from '../../shared/generation.ts'
 import { sameSpeaker } from '../chats/alternatives.ts'
-import { ancestors, segments, visiblePathCount } from '../chats/branch-path.ts'
+import { ancestors } from '../chats/branch-path.ts'
 import type { Speakers } from '../chats/participant.ts'
 import { joinMembers, memberFace } from '../chats/participant-store.ts'
 import type { ChatCursor } from '../chats/store.ts'
 import { DomainError } from '../i18n/index.ts'
+import { floorCount, floorOf } from '../play/floors.ts'
 import { lastPromptState } from '../prompt/receipts.ts'
 import { macroRenderer } from '../regex/bindings.ts'
 import { cacheFor } from '../regex/cache.ts'
@@ -144,27 +145,20 @@ export function chatMacros(db: DatabaseSync, chat?: ChatCursor, settings: Settin
     return previous
   }
   let count: number | undefined
-  function visibleCount() {
+  function messageCount() {
     if (count !== undefined) return count
-    count = (chat ? visiblePathCount(db, chat) : 0) + (settings.stagedCount ?? 0)
+    count = (chat ? floorCount(db, chat) : 0) + (settings.stagedCount ?? 0)
     return count
   }
   let displayed: number | null | undefined
   function firstDisplayed() {
     const id = settings.browser?.firstDisplayed
     if (!id || !chat?.leaf || settings.useWindowRange) return
-    if (displayed === undefined) {
-      const row = db
-        .prepare(`${segments} SELECT count(*) AS n FROM selected s CROSS JOIN messages m
-        WHERE m.chat_id=$chat AND m.excluded=0 AND m.id BETWEEN s.first_id AND min(s.last_id,$first)
-        HAVING max(m.id)=$first`)
-        .get({ world: chat.worldId, chat: chat.id, leaf: chat.leaf, first: id })
-      displayed = row ? Number(row.n) - 1 : null
-    }
+    if (displayed === undefined) displayed = floorOf(db, chat, id) ?? null
     return displayed ?? undefined
   }
   const state: MacroState = {
-    visibleCount: settings.useWindowRange ? undefined : visibleCount,
+    floorCount: settings.useWindowRange ? undefined : messageCount,
     get lastGenerationType() {
       return settings.trigger ?? receipt()?.lastGenerationType
     },
@@ -228,7 +222,7 @@ export function chatMacros(db: DatabaseSync, chat?: ChatCursor, settings: Settin
         isMobile: state.isMobile,
         currentSwipeId: state.currentSwipeId?.(),
         lastSwipeId: state.lastSwipeId?.(),
-        visibleCount: state.visibleCount?.(),
+        floorCount: state.floorCount?.(),
       },
     }
   }

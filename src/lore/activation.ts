@@ -1,3 +1,4 @@
+import type { BookActivation } from '../../shared/prompt-channel.ts'
 import { countText, estimateBytes } from '../prompt/budget.ts'
 import type { TokenMeter } from '../prompt/token-counter.ts'
 import { finish } from '../prompt/work.ts'
@@ -8,6 +9,7 @@ import { type LoreSettings, loreBudget, loreSettings } from './settings.ts'
 import type { LoreEntry } from './store.ts'
 
 export interface Candidate {
+  publicReference?: BookActivation
   key: string
   entry: LoreEntry
   bookBudget?: Readonly<{ id: string; tokens: number }>

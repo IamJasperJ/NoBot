@@ -17,7 +17,8 @@ import { prepareRound } from '../prompt/context.ts'
 import { selectHistory } from '../prompt/customize.ts'
 import { generationSteps } from '../prompt/generation.ts'
 import { isDialogue, prepareDialogue, retainHistory } from '../prompt/history.ts'
-import { generationType, type Preset } from '../prompt/preset.ts'
+import { generationType } from '../prompt/preset.ts'
+import type { PresetDraft } from '../prompt/store.ts'
 import { finish, type Result, runSteps } from '../prompt/work.ts'
 import { macroHistory } from '../prompt/world-info.ts'
 import { worldRules } from '../worlds/world.ts'
@@ -356,7 +357,7 @@ export class ChatSession {
     model: string,
     preview = false,
     flow: HookFlow = this.store.hooks.snapshot(),
-    draftPreset?: Preset,
+    draftPreset?: PresetDraft,
     selected = this.store.catalog.resolveModel(model),
   ) {
     const scope = { worldId: this.worldId, chatId: this.chat?.id ?? null }
@@ -394,7 +395,12 @@ export class ChatSession {
     )
     const variableTurn = chat && !isDraft(input) ? this.store.variables.begin(chat) : undefined
     const { counter, policy } = round
-    const { store, historyLimit, historyMode, browser } = this
+    const { store, historyLimit, historyMode } = this
+    // 试算仅参考设备信息。完整预览和正式生成才可使用已授权的浏览器投影。
+    const browser: GenerationContext | undefined =
+      draftPreset && this.browser
+        ? { isMobile: this.browser.isMobile, firstDisplayed: this.browser.firstDisplayed }
+        : this.browser
     const initial = [system]
     let loaded: Transcript | undefined
     const speakerContext = (index: number): SpeakerContext => {
@@ -536,7 +542,7 @@ export class ChatSession {
 
   // Preview only the next request because later speakers depend on replies that do not exist yet.
   // This path neither reads credentials nor calls the model.
-  private *previewPlan(model: string, op: Operation, draftPreset?: Preset) {
+  private *previewPlan(model: string, op: Operation, draftPreset?: PresetDraft) {
     if (this.busy) throw new DomainError('SESSION_BUSY')
     const { plan, initial, compile, check, modelLabel } = yield* this.prepare(op, model, true, undefined, draftPreset)
     return {
@@ -552,7 +558,7 @@ export class ChatSession {
     return { ...metadata, ...finish(prompt.preview()) }
   }
 
-  async previewAsync(model: string, op: Operation, signal = AbortSignal.timeout(60000), draftPreset?: Preset) {
+  async previewAsync(model: string, op: Operation, signal = AbortSignal.timeout(60000), draftPreset?: PresetDraft) {
     signal.throwIfAborted()
     const { pages, check, metadata } = await runSteps(this.previewPlan(model, op, draftPreset), signal)
     const { prompt } = await runSteps(pages, signal, check)

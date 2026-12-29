@@ -33,6 +33,7 @@ export const regexEn = {
   原卡已停用: 'Off by default',
   显示和模型上下文: 'Display and model context',
   仅在支持的位置生效: 'Supported placements only',
+  '世界书只执行开启 promptOnly 的规则。': 'Worldbook entries require promptOnly to be enabled.',
   '超出上限，未加载的规则': 'Rules above the limit',
   '规则格式或表达式无效。': 'Invalid rule format or pattern.',
   '该规则没有可用的执行位置。': 'No supported placement for this rule.',

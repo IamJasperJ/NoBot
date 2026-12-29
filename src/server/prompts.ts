@@ -9,6 +9,11 @@ import { ChatSession } from '../runtime/session.ts'
 import { cursor, id, input, operation, rev, type Services, uuid, worldId } from './input.ts'
 
 const presetRef = z.strictObject({ id: z.string().min(1).max(64), revision: rev })
+const preview = z.strictObject({ revision: rev, operation, browser: browserContext.optional() })
+const draftPreview = preview.extend({
+  preset: presetSchema.safeExtend({ source: presetRef.optional() }),
+  browser: browserContext.pick({ isMobile: true, firstDisplayed: true }).optional(),
+})
 const createPreset = presetSchema.safeExtend({ copyFrom: presetRef.optional() })
 const deletion = z.strictObject({ revision: id })
 const removePreset = z.union([
@@ -82,18 +87,16 @@ export function promptRoutes(app: Hono, services: Services) {
   })
   const base = '/api/worlds/:world/chats/:chat'
   app.post(`${base}/prompt-preview`, async (c) => {
-    const body = await input(
-      c,
-      z.strictObject({ revision: rev, operation, preset: presetSchema.optional(), browser: browserContext.optional() }),
-    )
+    const body = await input(c, z.union([preview, draftPreview]))
     const chat = cursor(c, services, body.revision)
+    const draft = 'preset' in body ? body.preset : undefined
     const context = services.panels.context(chat, body.operation, body.browser)
     try {
       const preferences = store.preferences.read()
       const model = store.options(chat).model || preferences.model || defaultModel
       const session = new ChatSession(store, chat, preferences.historyLimit, 'visible', context)
       c.header('Cache-Control', 'no-store')
-      return c.json(await session.previewAsync(model, body.operation, c.req.raw.signal, body.preset))
+      return c.json(await session.previewAsync(model, body.operation, c.req.raw.signal, draft))
     } finally {
       services.panels.finish(context)
     }

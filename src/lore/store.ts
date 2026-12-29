@@ -11,6 +11,7 @@ import {
   maxEffectDuration,
   maxEntryLength,
 } from '../../shared/lorebook.ts'
+import type { BookActivation } from '../../shared/prompt-channel.ts'
 import type { ChatCursor } from '../chats/store.ts'
 import type { HookBus } from '../hooks/bus.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
@@ -81,7 +82,9 @@ export const entrySchema = z.strictObject({
   delay: duration,
 })
 export type LoreEntry = z.infer<typeof entrySchema>
+export const publicEntry = (e: LoreEntry) => !e.personaId && !e.characterIds.length && !e.visibility?.length
 export interface StoredEntry extends LoreEntry {
+  publicReference?: Readonly<BookActivation>
   bookActors?: readonly string[]
   bookPersona?: string
   bookBudget?: Readonly<{ id: string; tokens: number }>
@@ -251,6 +254,21 @@ export class LoreStore {
         ...entrySchema.parse(JSON.parse(String(row.definition))),
       }
       if (actors !== undefined) {
+        // 只在缓存载入时构造公开标识，复用到多轮和多个发言人。独享书和限制条目不对脚本暴露。
+        if (!entry.bookActors && !entry.bookPersona && publicEntry(entry)) {
+          const position = entry.position
+          entry.publicReference = Object.freeze(
+            row.book_id
+              ? {
+                  bookId: String(row.book_id),
+                  bookName: String(row.book_name),
+                  entryId: entry.id,
+                  uid: Number(row.uid),
+                  position,
+                }
+              : { position },
+          )
+        }
         for (const value of Object.values(entry)) if (Array.isArray(value)) Object.freeze(value)
         Object.freeze(entry)
       }

@@ -20,6 +20,39 @@ function setup(t: TestContext, rules: unknown[], budget = 0) {
 const request = { type: 'ask' as const, text: 'Next' }
 const model = 'compatible/demo'
 
+test('Imported world rules require promptOnly while mixed dialogue sources and native rules remain usable', async (t) => {
+  const plain = { placement: [5], findRegex: 'seed', replaceString: 'forbidden' }
+  const { store, chat } = setup(t, [
+    plain,
+    { ...plain, markdownOnly: true },
+    { ...plain, placement: [1, 5], replaceString: 'chat' },
+    { ...plain, findRegex: 'sky', replaceString: 'cloud', promptOnly: true, markdownOnly: true },
+  ])
+  const { rules } = store.regex.list(chat).preset!
+  assert.deepEqual(
+    rules.map((r) => r.sources),
+    [[], [], ['user'], ['world']],
+  )
+  assert.equal(rules[0]!.problem, 'placement')
+  assert.equal(rules[1]!.worldSkipped, true)
+  assert.equal(rules[2]!.partial, true)
+  store.lore.add(1, [{ constant: true, content: 'seed sky river' }], chat)
+  store.regex.change(chat, 0, undefined, {
+    name: 'Native',
+    scope: 'context',
+    role: 'world',
+    pattern: 'river',
+    replacement: 'water',
+    priority: 1,
+    flags: '',
+    enabled: true,
+  })
+  const view = await new ChatSession(store, chat).previewAsync(model, { type: 'ask', text: 'seed' })
+  assert.match(JSON.stringify(view.messages), /seed cloud water/)
+  assert.match(view.messages.at(-1)!.content, /chat/)
+  assert.equal(store.lore.list(1, chat)[0]!.content, 'seed sky river')
+})
+
 test('Hidden lines share visible depth across pages and the incremental refresh window', (t) => {
   const { store, chat } = setup(t, [])
   const first = store.play.append(chat, { kind: 'player', text: 'first' }).cursor

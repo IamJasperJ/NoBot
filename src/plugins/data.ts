@@ -4,7 +4,7 @@ import type { DataPermission } from '../../shared/plugins.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { loreSettings } from '../lore/settings.ts'
-import type { LoreEntry } from '../lore/store.ts'
+import { publicEntry } from '../lore/store.ts'
 import { executeProgram, programRequest } from '../play/program.ts'
 import { generationSchema } from '../prompt/generation.ts'
 import { builtins, definitionSchema } from '../prompt/preset.ts'
@@ -46,7 +46,6 @@ const selection = z.strictObject({
   fingerprint: z.string().length(64),
   enabled: z.array(revision).max(128),
 })
-const publicEntry = (e: LoreEntry) => !e.personaId && !e.characterIds.length && !e.visibility?.length
 function invalid(): never {
   throw new DomainError('PLUGIN_DATA_INVALID')
 }

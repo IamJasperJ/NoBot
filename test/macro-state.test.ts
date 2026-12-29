@@ -48,6 +48,50 @@ test('Swipe ranks and history counts use the selected visible path across regex,
   )
 })
 
+test('Hidden rows retain macro and SDK floors across actor switches, comments and branch changes', async (t) => {
+  const { store, a, mock } = setup(t)
+  const first = store.start(1, { actors: [a.id], muted: [] }, {}, 'A')
+  const note = store.play.append(first, { kind: 'comment', text: 'private' }).cursor
+  const second = store.play.append(note, { kind: 'player', text: 'B' }).cursor
+  const third = store.play.append(second, { kind: 'narrator', text: 'C' }).cursor
+  const hidden = store.play.visibility(third, second.leaf!, true)
+  const vars = '{{lastMessageId}}/{{allChatRange}}/{{firstDisplayedMessageId}}/{{lastMessage}}'
+  const macros = store.macros(hidden, { browser: { isMobile: false, firstDisplayed: third.leaf! } })
+  assert.equal(macros.message(vars, 'user'), '2/0-2/2/C')
+  assert.equal(macros.regex('{{lastMessageId}}/{{allChatRange}}'), '2/0-2')
+  const rows = store.timeline.pluginHistory(hidden, 256)
+  assert.deepEqual(
+    rows.messages.map((row) => [row.text, row.index]),
+    [
+      ['A', 0],
+      ['C', 2],
+    ],
+  )
+  assert.equal(rows.total, 3)
+  assert.equal(rows.start, 0)
+  const last = store.play.visibility(hidden, { start: 2, end: 2 }, true)
+  assert.deepEqual(
+    store.timeline.page(last).map((m) => m.excluded),
+    [false, true, true, true],
+  )
+  assert.equal(store.macros(last).message('{{lastMessageId}}/{{lastMessage}}', 'user'), '2/A')
+  const back = store.play.visibility(last, { start: 0, end: 2 }, false)
+  assert.deepEqual(
+    store.timeline.page(back).map((m) => m.excluded),
+    [false, true, false, false],
+  )
+  const other = store.switchTo(back, first.leaf!, false).cursor
+  assert.equal(store.macros(other).message('{{lastMessageId}}/{{allChatRange}}', 'user'), '0/0-0')
+  const head = store.play.visibility(other, first.leaf!, true)
+  const session = new ChatSession(store, head)
+  mock.setResponses([say('Reply')])
+  await session.ask(model, 'Question')
+  const cursor = session.currentChat!
+  assert.equal(store.macros(cursor).message('{{firstIncludedMessageId}}', 'user'), '1')
+  const view = session.preview(model, { type: 'ask', text: 'Next' })
+  assert.equal(view.coverage?.total, 2)
+})
+
 test('Saved receipts report the most recent generation in the active branch', async (t) => {
   const { store, a, mock } = setup(t)
   const session = new ChatSession(store, store.start(1, { actors: [a.id], muted: [] }))

@@ -136,7 +136,11 @@ export class PanelSessions {
     )
       denied()
     if (call.revision !== chat.revision) throw new Conflict('CHAT_REVISION_CONFLICT')
-    if (call.op.endsWith('.write')) this.assertIdle(chat)
+    if (call.op.endsWith('.write')) {
+      // 预览没有生成任务，仍需阻止提示回调直接通过低层数据接口写入。
+      for (const channel of this.channels.values()) if (channel.token === call.token && channel.preparing) denied()
+      this.assertIdle(chat)
+    }
     const result = pluginData(this.store, chat, id, grant.signal, call.op, call.args, grant.preset, grant.permissions)
     if (
       call.op === 'messages.read' &&
@@ -238,8 +242,8 @@ export class PanelSessions {
       )
         denied()
       const target = operation.type === 'retry' ? operation.id : undefined
-      const { messages, total } = this.store.timeline.pluginHistory(chat, historyWindow, target)
-      if (total > messages.length) context.windowStart = messages[0]?.id
+      const { messages, start } = this.store.timeline.pluginHistory(chat, historyWindow, target)
+      if (start) context.windowStart = messages[0]?.id
       if (channel) {
         const { grant, binding } = this.authorize(chat, channel.token, 'messages.read')
         if (!binding) denied()
@@ -256,10 +260,10 @@ export class PanelSessions {
         }
       }
       if (omitEarlier) {
-        if (!context.windowStart || omitEarlier.length !== total - messages.length) denied()
+        if (!context.windowStart || omitEarlier.length !== start) denied()
         let index = 0
         for (const row of this.store.timeline.earlierRows(chat, context.windowStart, omitEarlier.length))
-          if (omitEarlier[index++] === '1') edits.set(row.id, null)
+          if (omitEarlier[index++] === '1' && row.role !== 'h') edits.set(row.id, null)
       }
       if (retain) {
         if (retain.assistant === 0 && (operation.type === 'continue' || dialogue?.previous)) denied()
@@ -281,8 +285,8 @@ export class PanelSessions {
         context.afterCommit = (revision) => {
           channel.afterCommit(revision)
           const current = this.store.cursor(chat.id, chat.worldId)
-          const { messages, total } = this.store.timeline.pluginHistory(current, historyWindow)
-          context.windowStart = total > messages.length ? messages[0]?.id : undefined
+          const { messages, start } = this.store.timeline.pluginHistory(current, historyWindow)
+          context.windowStart = start ? messages[0]?.id : undefined
         }
     }
     return context

@@ -263,3 +263,38 @@ test('Only history grants can request retention and continuations keep the curre
   assert.ok(view.messages.some((m) => m.content.includes('keyword retained')))
   assert.ok(!view.messages.some((m) => m.content === 'second'))
 })
+
+test('The public projection masks hidden floors without moving earlier references or changing model depth', async (t) => {
+  const data = Array.from({ length: 261 }, (_, i) => ({
+    role: i % 2 ? ('assistant' as const) : ('user' as const),
+    text: `item-${i}.`,
+    timestamp: i + 1,
+    excluded: i === 0 || i === 2 || i === 260,
+  }))
+  const { store, chat, panels, token } = await setup(t, data)
+  const window = store.timeline.pluginHistory(chat, 256)
+  assert.equal(window.total, 261)
+  assert.equal(window.start, 4)
+  assert.equal(window.messages[0]?.index, 4)
+  assert.equal(window.messages.at(-1)?.index, 259)
+  const raw = panels.execute(chat, 'history-editor', {
+    token,
+    op: 'messages.read',
+    revision: chat.revision,
+    args: { limit: 256, outline: true },
+  }).result
+  assert.partialDeepStrictEqual(raw, { earlier: 'haha', start: 4, total: 261 })
+  const scope = panels.context(
+    chat,
+    ask,
+    browserContext.parse({ isMobile: false, projection: { tokens: [token], omitEarlier: '1110' } }),
+  )
+  assert.ok(scope)
+  assert.equal(scope.history?.size, 1)
+  assert.deepEqual([...scope.history!.keys()], [store.timeline.pluginHistory(chat, 261).messages[0]!.id])
+  const view = await new ChatSession(store, chat, null, 'visible', scope).previewAsync(model, ask)
+  assert.equal(view.coverage?.total, 258)
+  assert.equal(view.coverage?.removed, 1)
+  assert.ok(view.messages.some((m) => m.content === 'item-3.'))
+  assert.doesNotMatch(JSON.stringify(view.messages), /item-(?:0|1|2|260)\./)
+})

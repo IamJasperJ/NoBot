@@ -103,7 +103,7 @@ function copyStory(db: DatabaseSync, chat: ChatCursor, to: number, target: numbe
     SELECT ?+f.ordinal,s.transcript,s.info FROM temp.fork_path f CROSS JOIN reply_steps s ON s.message_id=f.source`).run(
     base,
   )
-  copyDialogue(db, to, base)
+  copyDialogue(db, to, { base })
   db.prepare(`INSERT INTO story_summaries(chat_id,message_id,text,updated_at)
     SELECT ?,?+f.ordinal,s.text,s.updated_at FROM story_summaries s JOIN temp.fork_path f ON f.source=s.message_id
     WHERE s.chat_id=?`).run(to, base, chat.id)

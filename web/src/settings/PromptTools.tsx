@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import { exportBlocks, type ImportReport } from '../../../shared/prompt-exchange.ts'
 import type { PromptReport } from '../../../src/prompt/compile.ts'
 import type { Preset } from '../../../src/prompt/preset.ts'
+import type { PresetRef } from '../../../src/prompt/removal.ts'
 import { chatPath, type PanelProps, request } from '../api.ts'
 import { useT } from '../i18n.ts'
-import { generationContext } from '../macro-view.ts'
+import { browserContext } from '../macro-view.ts'
 import { readJSON, saveJSON } from './controls.tsx'
 
 export function Report({ data }: { data: ImportReport & { scripts?: number } }) {
@@ -187,10 +188,12 @@ export function BlockExchange({ preset, update, props, selected }: ToolsProps) {
 export function BlockBudget({
   props,
   preset,
+  source,
   measured,
 }: {
   props: PanelProps
   preset: Preset
+  source: PresetRef
   measured: (data: PromptReport) => void
 }) {
   const t = useT()
@@ -211,9 +214,9 @@ export function BlockBudget({
         `${chatPath(chat)}/prompt-preview`,
         'POST',
         {
-          browser: await generationContext(chat, { type: 'ask', text: draft }, signal),
+          browser: browserContext(chat),
           revision: chat.cursor.revision,
-          preset,
+          preset: { ...preset, source },
           operation: { type: 'ask', text: draft },
         },
         signal,
@@ -236,7 +239,7 @@ export function BlockBudget({
       <button type="button" disabled={busy || props.busy || !draft.trim()} onClick={() => void preview()}>
         {t('计算各块 Token')}
       </button>
-      <small>{t('使用当前草稿与选中分支试算，不保存、不调用模型。')}</small>
+      <small>{t('按草稿和当前分支静态试算，不执行预设脚本或浏览器动态注入，不保存、不调用模型。')}</small>
     </div>
   )
 }

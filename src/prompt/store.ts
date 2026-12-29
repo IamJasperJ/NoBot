@@ -27,6 +27,7 @@ export interface PresetRecord {
   scripts: number
   preset: Preset
 }
+export type PresetDraft = Preset & { source?: PresetRef }
 
 type Attachments = { scripts: PresetScript[] } | { copyFrom: PresetRef }
 
@@ -47,6 +48,11 @@ export class PromptStore {
     this.binding = db.prepare(`SELECT p.id,p.revision,${scriptCount}
       FROM chats c JOIN worlds w ON w.id=c.world_id JOIN prompt_presets p ON p.id=coalesce(c.prompt_preset,w.prompt_preset)
       WHERE c.id=? AND c.world_id=?`)
+  }
+
+  draft({ source, ...preset }: PresetDraft) {
+    if (source) verifyPreset(this.db, source)
+    return { preset, id: 'preview', revision: 0, builtin: !!source && builtins.has(source.id) }
   }
 
   // Only the compiler shares the latest validated preset. Editors always get an independent value.

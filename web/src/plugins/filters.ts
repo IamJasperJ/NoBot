@@ -52,6 +52,7 @@ type Binding = {
   prepare: boolean
   injections: boolean
   prompt: boolean
+  previews: number
 }
 const active = new Map<MessagePort, Binding>()
 const listeners = new Set<() => void>()
@@ -71,8 +72,11 @@ function subscribe(fn: () => void) {
 export function useDisplay(chat: number) {
   return useSyncExternalStore(subscribe, () => rules.get(chat))
 }
-export function attach(binding: Omit<Binding, 'prepare' | 'prompt' | 'injections'>) {
-  active.set(binding.port, { ...binding, prepare: false, prompt: false, injections: false })
+export function previewing(port: MessagePort) {
+  return !!active.get(port)?.previews
+}
+export function attach(binding: Omit<Binding, 'prepare' | 'prompt' | 'injections' | 'previews'>) {
+  active.set(binding.port, { ...binding, prepare: false, prompt: false, injections: false, previews: 0 })
   return () => {
     const previous = active.get(binding.port)
     active.delete(binding.port)
@@ -103,10 +107,12 @@ function invoke(
   signal: AbortSignal,
   name: 'dialogue' | 'prompt' | 'injections',
   value: unknown,
-  meta: object,
+  meta: { preview: boolean; [key: string]: unknown },
 ) {
   const { port, t } = binding
   signal.throwIfAborted()
+  // 预览回调可能重叠。按面板计数，不影响其他会话和插件。
+  if (meta.preview) binding.previews++
   return new Promise<unknown>((resolve, reject) => {
     const { port1, port2 } = new MessageChannel()
     const cleanup = () => {
@@ -133,10 +139,17 @@ function invoke(
       resolve(data?.value)
     }
     port.postMessage({ type: 'filter', name, value, meta }, [port2])
+  }).finally(() => {
+    if (meta.preview) binding.previews--
   })
 }
 
-async function transform(binding: Binding, value: TurnProjection, meta: object, signal: AbortSignal) {
+async function transform(
+  binding: Binding,
+  value: TurnProjection,
+  meta: { preview: boolean; [key: string]: unknown },
+  signal: AbortSignal,
+) {
   const { dialogue: input, ...context } = value
   const raw = await invoke(binding, signal, 'dialogue', input ?? {}, binding.history ? { ...meta, ...context } : meta)
   const invalid = () => new Error(binding.t('插件返回的对话格式无效。'))

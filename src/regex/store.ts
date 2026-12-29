@@ -11,6 +11,7 @@ import {
 import { joinMembers, memberFace } from '../chats/participant-store.ts'
 import type { ChatCursor } from '../chats/store.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
+import type { PresetDraft } from '../prompt/store.ts'
 import { transaction } from '../storage/database.ts'
 import { PreferenceStore } from '../storage/preferences.ts'
 import { type ProjectionRule, usesRegexMacros, validateRule } from './apply.ts'
@@ -68,14 +69,14 @@ function cardRules(db: DatabaseSync, chat: ChatCursor, activeOnly: boolean) {
   return result
 }
 
-export function projections(db: DatabaseSync, chat: ChatCursor, scope: RegexRule['scope']) {
+export function projections(db: DatabaseSync, chat: ChatCursor, scope: RegexRule['scope'], draft?: PresetDraft) {
   const { revision, rules, paused } = readRules(db, chat)
   if (paused) return { revision, active: [], depthLimit: 0, dynamic: false }
   const active: (RegexRule | ProjectionRule)[] = rules.filter((r) => r.enabled && r.scope === scope)
   const cards = revision ? cardRules(db, chat, true) : []
   for (const card of cards)
     for (const rule of card.active) if (rule.scope === scope || rule.scope === 'both') active.push(rule)
-  const preset = presetRules(db, chat)
+  const preset = presetRules(db, chat, draft)
   for (const rule of preset?.active ?? []) if (rule.scope === scope || rule.scope === 'both') active.push(rule)
   // Names, personas and rules affect earlier pages. Only depth-sensitive rules depend on new messages.
   const depthLimit = active.reduce((max, r) => Math.max(max, r.minDepth ?? 0, (r.maxDepth ?? -1) + 1), 0)
@@ -112,8 +113,8 @@ export class RegexStore {
     return { ...local, ...(cards.length ? { cards } : {}), ...(preset && { preset }) }
   }
 
-  context(chat: ChatCursor) {
-    return projections(this.db, chat, 'context').active
+  context(chat: ChatCursor, draft?: PresetDraft) {
+    return projections(this.db, chat, 'context', draft).active
   }
 
   display(chat: ChatCursor) {

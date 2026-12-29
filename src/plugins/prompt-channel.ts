@@ -68,6 +68,10 @@ export class PromptChannel {
     return this.filter
   }
 
+  get preparing() {
+    return this.claimed && !this.closed
+  }
+
   // Only the owning job can advance the channel to its own committed revision.
   readonly afterCommit = (revision: number) => {
     if (!this.awaitingCommit || revision <= this.revision) this.fail()

@@ -12,9 +12,11 @@ export function worldbookApi({ read, write }, host) {
     exampleAfter: 'after_example_messages',
     outlet: 'outlet',
   }
-  function entry(e, uid) {
+  function entry(e, bookId) {
     return {
-      uid,
+      uid: e.uid,
+      bookId,
+      entryId: e.id,
       name: e.title,
       content: e.content,
       enabled: e.enabled,
@@ -50,7 +52,7 @@ export function worldbookApi({ read, write }, host) {
       if (result.revision !== book.revision) throw Error('Worldbook changed')
       for (const e of result.entries) {
         ids.push(e.id)
-        entries.push(entry(e, entries.length))
+        entries.push(entry(e, book.id))
       }
       if (entries.length > 2048) throw Error('Worldbook exceeds the 2048 entry limit')
       if (!result.more) break

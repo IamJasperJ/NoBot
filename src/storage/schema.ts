@@ -5,7 +5,8 @@ import { generatedImageSchema } from '../chats/generated-images.ts'
 import { groupSchema } from '../chats/group-schema.ts'
 import { illustrationSchema } from '../chats/illustrations.ts'
 import { versionSchema } from '../chats/version-schema.ts'
-import { bookSchema } from '../lore/book-schema.ts'
+import { bookIdentitySchema } from '../lore/book-identity.ts'
+import { bookSchema, personaBookSchema } from '../lore/book-schema.ts'
 import { receiptSchema } from '../prompt/receipts.ts'
 import { regexSchema } from '../regex/schema.ts'
 import { variableSchema } from '../variables/schema.ts'
@@ -53,14 +54,15 @@ export function initializeChatDatabase(db: DatabaseSync) {
 
 // Lookup metadata by ID without reading overflow pages of large embedded books.
 // Read indexes are derived from existing values and are safe to rebuild on a private snapshot.
-export const readIndexes = `
+const readIndexes = `
+  CREATE INDEX IF NOT EXISTS addressable_messages_by_chat ON messages(chat_id,id) WHERE kind<>'comment';
   CREATE INDEX IF NOT EXISTS character_profile ON characters(
     id,updated_at,name,avatar,json_extract(definition,'$.v3.nickname')
   );
 `
 
 // 旧快照没有开场模板关联。仅补充空表，不按正文推断来源。
-export const greetingSchema = `
+const greetingSchema = `
   CREATE TABLE IF NOT EXISTS message_greetings (
     message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
     source TEXT NOT NULL,
@@ -68,11 +70,11 @@ export const greetingSchema = `
   ) STRICT;
 `
 
+// 快照副本只补充可重建的索引和独立附表。已有表的定义仍须与新库逐一匹配。
+const auxiliarySchema = readIndexes + greetingSchema + commandInputSchema + versionSchema + bookIdentitySchema
+export const snapshotAdditions = auxiliarySchema + personaBookSchema
+
 const additionalSchema = `
-  ${readIndexes}
-  ${greetingSchema}
-  ${commandInputSchema}
-  ${versionSchema}
   ${modelLibrarySchema}
   ${illustrationSchema}
   ${generatedImageSchema}
@@ -107,6 +109,7 @@ const additionalSchema = `
   ${groupSchema}
   ${bookSchema}
   ${receiptSchema}
+  ${auxiliarySchema}
   ${assetSchema}
   ${variableSchema}
   ${regexSchema}

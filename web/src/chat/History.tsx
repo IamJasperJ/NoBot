@@ -53,7 +53,7 @@ export function History({
   const { reading, bottom, preserve, track, restore } = useReadingPosition(box, follow)
   const [pending, loading] = useState(false)
   const first = lines[0]
-  const displayed = lines.find((line) => !line.excluded)?.id
+  const displayed = lines.find((line) => line.kind !== 'comment')?.id
   useLayoutEffect(() => trackHistory(chat, displayed), [chat, displayed])
   const hasOutgoing = !!outgoing
   const replacement = retryId !== undefined ? drafts?.[0]?.text || drafts?.[0]?.tool || status : undefined

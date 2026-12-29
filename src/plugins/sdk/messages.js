@@ -1,21 +1,30 @@
+import { hiddenFloor, windowStart } from './context.js'
+
 export function messageApi(ctx) {
-  // The sandbox sees public branch offsets. Persist only stable IDs from the corresponding host snapshot.
+  const windows = new WeakMap()
+  // 用公开快照的绝对楼层定位，跳过隐藏项时也不压缩后面的楼层。
+
   function view() {
     const draft = ctx.draft()
     const snapshot = ctx.read('messages')
     const { messages } = snapshot
     const length = draft?.length ?? snapshot.total
-    const start = snapshot.total - messages.length
+    const start = windowStart(snapshot)
+    let byFloor = windows.get(snapshot)
+    if (!draft && !byFloor) {
+      byFloor = new Map(messages.map((item) => [item.index, item]))
+      windows.set(snapshot, byFloor)
+    }
     function at(index) {
       if (!Number.isSafeInteger(index)) throw RangeError('Invalid message index')
       const offset = index < 0 ? length + index : index
-      const current = draft ? draft[offset] : messages[offset - start]
+      const current = draft ? draft[offset] : (byFloor.get(offset) ?? (offset >= start ? hiddenFloor : undefined))
       if (!current || offset < 0 || offset >= length) throw RangeError('Message is outside the shared history window')
       const role = current.system ? 'system' : draft ? (current.is_user ? 'user' : 'assistant') : current.role
       const byline = snapshot.members.find((m) => m.role === role)?.name
       const name = current.name ?? byline ?? (role === 'user' ? 'User' : 'NoBot')
       const header = { message_id: offset, role, name, is_hidden: current.is_system === true }
-      const text = draft ? current.mes : current.text
+      const text = draft || header.is_hidden ? current.mes : current.text
       return { current, header, text }
     }
     return { at, length, draft, snapshot }
@@ -75,6 +84,7 @@ export function messageApi(ctx) {
     const updates = new Map()
     for (const patch of rows) {
       const { header } = at(patch.message_id)
+      if (header.is_hidden) throw Error('Hidden floors are read-only')
       updates.set(header.message_id, { ...updates.get(header.message_id), ...patch })
     }
     const edits = []
@@ -145,7 +155,15 @@ export function messageApi(ctx) {
     if (ctx.draft()) throw Error('Cannot delete messages during generation')
     if (!ctx.can('messages.delete')) throw Error('Missing messages.delete permission')
     const { at } = view()
-    const remove = [...new Set(ids.map((index) => at(index).current.id))]
+    const remove = [
+      ...new Set(
+        ids.map((index) => {
+          const { current, header } = at(index)
+          if (header.is_hidden) throw Error('Hidden floors are read-only')
+          return current.id
+        }),
+      ),
+    ]
     if (remove.length) await ctx.write('messages', { delete: remove }, refreshMode(options))
   }
 

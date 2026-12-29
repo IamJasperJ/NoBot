@@ -307,3 +307,73 @@ test('Script state follows the public branch across comments and hidden dialogue
   assert.equal(count(), 2)
   assert.equal((await turn('continue')).restored, undefined)
 })
+
+test('Versions preserve each swipe across edits and deletion without duplicating the live dialogue', async (t) => {
+  const { store, db, turn, cursor, rows, sent } = await fixture(t)
+  store.play.append(cursor(), { kind: 'comment', text: 'private note' })
+  await turn('ask', 'run', view)
+  await turn('swipe', 'run', other)
+  const source = cursor()
+  const saved = store.saveVersion(source)
+  const archiveCount = () => db.prepare('SELECT count(*) n FROM version_dialogue').get()!.n
+  assert.equal(archiveCount(), 0)
+  const restore = async (version: number) => store.files.restore({ version, world: 1, title: 'Revisit' })
+  const verifyBoth = async () => {
+    assert.deepEqual((await turn('continue')).restored, other)
+    const copy = cursor()
+    const sibling = store.alternatives(copy, copy.leaf!)[0]!
+    store.switchTo(copy, sibling.id, false)
+    assert.deepEqual((await turn('regenerate')).restored, view)
+  }
+  await restore(saved)
+  await verifyBoth()
+  const user = store.timeline.page(source).find((row) => row.role === 'user')!
+  const edited = store.edit(source, user.id, 'replacement', false).cursor
+  assert.equal(archiveCount(), 2)
+  const without = store.saveVersion(edited)
+  store.remove(edited)
+  await restore(without)
+  assert.equal((await turn('continue')).restored, undefined)
+  await restore(saved)
+  await verifyBoth()
+  await turn('continue', 'run')
+  assert.match(sent.at(-1)!, /provisional user/)
+  assert.doesNotMatch(sent.at(-1)!, /private note|alternate user|draft-only/)
+  assert.ok(rows().some((row) => row.content === input))
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
+})
+
+test('Version history recovers deleted prompt dialogue only for the original preset revision', async (t) => {
+  const { store, db, turn, cursor, preset } = await fixture(t)
+  await turn('ask', 'run', view)
+  const source = cursor()
+  store.remove(source)
+  const version = store.versions(1, source.id)[0]!.id
+  const restore = () => store.files.restore({ version, world: 1, title: 'Recovered' })
+  await restore()
+  assert.deepEqual((await turn('continue')).restored, view)
+  store.prompts.update(preset.id, preset.revision, { ...preset.preset, name: 'New revision' })
+  await restore()
+  assert.equal((await turn('continue')).restored, undefined)
+  store.forgetVersions(1, source.id, version)
+  assert.equal(db.prepare('SELECT count(*) n FROM version_dialogue').get()!.n, 0)
+})
+
+test('Copies never reuse an invalid stamp or a dialogue separated by a newly visible message', async (t) => {
+  const { store, db, turn, cursor } = await fixture(t)
+  const hidden = store.play.append(cursor(), { kind: 'player', text: 'excluded' }).cursor
+  store.play.visibility(hidden, hidden.leaf!, true)
+  await turn('ask', 'run', view)
+  const chat = cursor()
+  const capture = (id: number) => store.files.restore({ world: 1, version: id, title: 'Copy' })
+  const valid = store.saveVersion(chat)
+  const visible = store.play.visibility(chat, hidden.leaf!, false)
+  await capture(store.saveVersion(visible))
+  assert.equal((await turn('continue')).restored, undefined)
+  await capture(valid)
+  assert.deepEqual((await turn('continue')).restored, view)
+  const copy = cursor()
+  db.prepare("UPDATE prompt_dialogue SET stamp='invalid' WHERE reply=?").run(copy.leaf)
+  await capture(store.saveVersion(copy))
+  assert.equal((await turn('continue')).restored, undefined)
+})

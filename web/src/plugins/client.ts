@@ -6,7 +6,7 @@ import type { Delivery } from '../../../src/plugins/prompt-channel.ts'
 import { type Chat, chatPath, type PanelSession, request } from '../api.ts'
 import type { useT } from '../i18n.ts'
 import { deviceStorage } from './device.ts'
-import { attach, type OpenPrompt, register } from './filters.ts'
+import { attach, type OpenPrompt, previewing, register } from './filters.ts'
 
 const id = z.number().int().positive()
 const incoming = z.discriminatedUnion('type', [
@@ -143,7 +143,7 @@ export function connectPanel(
       return
     }
     if (data.type === 'device') {
-      if (!device) return reply(data.id, { error: t('插件数据访问被拒绝。') })
+      if (!device || previewing(port)) return reply(data.id, { error: t('插件数据访问被拒绝。') })
       try {
         reply(data.id, { value: await device(data.args) })
       } catch {
@@ -153,7 +153,12 @@ export function connectPanel(
     }
     const { id, op, args, revision } = data
     const write = op.endsWith('.write')
-    if (!session.permissions.includes(op) || !isJsonValue(args) || JSON.stringify(args).length > 1024000)
+    if (
+      (write && previewing(port)) ||
+      !session.permissions.includes(op) ||
+      !isJsonValue(args) ||
+      JSON.stringify(args).length > 1024000
+    )
       return reply(id, { error: t('插件数据访问被拒绝。') })
     if (pending >= 12 || (write && writing)) return reply(id, { error: t('请刷新后重试。') })
     pending++

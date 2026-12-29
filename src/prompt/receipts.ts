@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
-import { segments } from '../chats/branch-path.ts'
+import { ancestors, segments } from '../chats/branch-path.ts'
 import type { ChatCursor } from '../chats/store.ts'
+import { floorOf } from '../play/floors.ts'
 import type { PromptReport } from './compile.ts'
 
 export const receiptSchema = `
@@ -46,17 +47,16 @@ export function lastPromptState(db: DatabaseSync, chat: ChatCursor) {
     ORDER BY r.message_id DESC,r.request DESC LIMIT 1`)
     .get(args)
   if (!row) return
-  // A filter can remove messages in the middle. Count visible ancestors before the
-  // recorded first ID. Receipts predating coverage only recorded a contiguous length.
-  const first = typeof row.first === 'number' ? row.first : undefined
-  const total = db
-    .prepare(`${segments} SELECT count(*) AS n FROM selected s CROSS JOIN messages m
-    WHERE m.chat_id=$chat AND m.id BETWEEN s.first_id AND min(s.last_id,$until) AND m.excluded=0`)
-    .get({ ...args, until: (first ?? Number(row.message_id)) - 1 })
-  return {
-    lastGenerationType: String(row.trigger),
-    firstIncludedMessageId: Math.max(0, Number(total?.n) - (first === undefined ? Number(row.included) : 0)),
+  // 无首条 ID 的旧回执仅记录可见历史长度，沿父指针定位后再折算楼层。
+  let first = typeof row.first === 'number' ? row.first : Number(row.message_id)
+  if (typeof row.first !== 'number' && Number(row.included) > 0) {
+    const start = db
+      .prepare(`${ancestors()} SELECT m.id FROM path p CROSS JOIN messages m ON m.id=p.id
+      WHERE m.chat_id=$chat AND m.excluded=0 LIMIT 1 OFFSET $offset`)
+      .get({ ...args, leaf: first, offset: Number(row.included) })
+    if (start) first = Number(start.id)
   }
+  return { lastGenerationType: String(row.trigger), firstIncludedMessageId: floorOf(db, chat, first) }
 }
 
 export function saveReports(db: DatabaseSync, chat: number, id: number, reports: PromptReport[] | undefined) {

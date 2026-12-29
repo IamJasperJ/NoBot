@@ -473,7 +473,7 @@ function PresetEditor({
               {toggle('useGroupScoring', '分组评分')}
             </Drawer>
             <Completion {...editor} />
-            <PromptList {...editor} props={props} />
+            <PromptList {...editor} props={props} source={{ id, revision }} />
             <MacroBrowser chat={props.chat} />
           </>
         ) : (

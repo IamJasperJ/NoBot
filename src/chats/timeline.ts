@@ -79,6 +79,7 @@ export interface VisibleMessage {
 }
 
 interface PublicMessage {
+  index: number
   id: number
   role: string
   name: string | null
@@ -370,18 +371,18 @@ export class Timeline {
     })
   }
 
-  // A positional selector cannot expose old bodies or move a row between
-  // branches. Read only public IDs and roles, in the same order as the window.
+  // 对较早的消息只提供位置与公开角色。隐藏楼层只能占位，不提供作者或正文。
   *earlierRows(chat: ChatCursor, before: number, count: number) {
     if (count > historyOutlineLimit) throw new DomainError('PLUGIN_HISTORY_LIMIT')
-    const read = this.db.prepare(`SELECT id,role FROM messages WHERE chat_id=? AND id BETWEEN ? AND ?
-      AND excluded=0 AND kind<>'comment' ORDER BY id`)
+    const read =
+      this.db.prepare(`SELECT id,CASE WHEN excluded=0 THEN role END AS role FROM messages WHERE chat_id=? AND id BETWEEN ? AND ?
+      AND kind<>'comment' ORDER BY id`)
     let seen = 0
     for (const { first, last } of branchRanges(this.db, chat)) {
       if (first >= before) break
       for (const row of read.iterate(chat.id, first, Math.min(last, before - 1))) {
         if (++seen > count) throw new Conflict('CHAT_REVISION_CONFLICT')
-        yield { id: Number(row.id), role: row.role === 'user' ? 'u' : 'a' }
+        yield { id: Number(row.id), role: row.role === null ? 'h' : row.role === 'user' ? 'u' : 'a' }
       }
     }
     if (seen !== count) throw new Conflict('CHAT_REVISION_CONFLICT')
@@ -405,7 +406,7 @@ export class Timeline {
     return { ...chat, leaf }
   }
 
-  // Number only public messages. Alternative text requires an explicit, separately granted read.
+  // 窗口大小按可读正文计，序号按所有可寻址楼层计。批注不产生楼层，隐藏行只通过计数留下空位。
   pluginHistory(
     chat: ChatCursor,
     limit: number,
@@ -416,7 +417,7 @@ export class Timeline {
     const list: PublicMessage[] = []
     const ranges = branchRanges(this.db, chat)
     const count = this.db.prepare(
-      "SELECT count(*) AS n FROM messages WHERE chat_id=? AND id BETWEEN ? AND ? AND excluded=0 AND kind<>'comment'",
+      "SELECT count(*) AS n FROM messages WHERE chat_id=? AND id BETWEEN ? AND ? AND kind<>'comment'",
     )
     const read = this.db.prepare(
       `SELECT m.id,m.role,m.kind,m.speaker_name,m.content,
@@ -429,35 +430,36 @@ export class Timeline {
     let size = 0
     let full = false
     for (const range of ranges.reverse()) {
-      const args = [chat.id, range.first, range.last]
+      let end = range.last
       if (!full) {
-        let seen = 0
-        for (const row of read.iterate(...args, limit - list.length + 1)) {
+        for (const row of read.iterate(chat.id, range.first, range.last, limit - list.length + 1)) {
           const text = String(row.content)
           if (list.length === limit || size + text.length > 512000) {
             full = true
             break
           }
           size += text.length
+          const id = Number(row.id)
+          if (end > id) total += Number(count.get(chat.id, id + 1, end)!.n)
+          end = id - 1
           list.push({
-            id: Number(row.id),
+            index: total++,
+            id,
             role: String(row.role),
             name: stringOrNull(row.speaker_name),
             text,
             ...(row.kind === 'narrator' && { system: true as const }),
             ...(row.swipe !== null && { swipe: Number(row.swipe) }),
           })
-          seen++
-        }
-        if (!full) {
-          total += seen
-          continue
         }
       }
-      total += Number(count.get(...args)!.n)
+      if (end >= range.first) total += Number(count.get(chat.id, range.first, end)!.n)
     }
     if (options.swipes) this.populateSwipes(list)
-    return { total, messages: list.reverse().map((m, i) => ({ ...m, index: total - list.length + i })) }
+    list.reverse()
+    for (const item of list) item.index = total - item.index - 1
+    const start = full ? list[0]!.index : 0
+    return { total, start, messages: list }
   }
 
   private populateSwipes(rows: PublicMessage[]) {

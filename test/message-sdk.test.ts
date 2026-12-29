@@ -58,14 +58,24 @@ test('Native SDK maps public floors to stable message IDs and keeps documents an
   assert.equal(row.message, 'revised')
   assert.deepEqual(row.data, { score: 5 })
   await api.setChatMessages([{ message_id: 1, is_hidden: true }])
-  assert.equal(api.getLastMessageId(), 2)
+  assert.equal(api.getLastMessageId(), 3)
+  assert.deepEqual(api.getChatMessages('0--1', { hide_state: 'hidden' }), [
+    { message_id: 1, role: 'system', name: '', is_hidden: true, message: '', data: {}, extra: {} },
+  ])
+  assert.deepEqual(
+    api.getChatMessages('0--1', { hide_state: 'unhidden' }).map((row) => row.message_id),
+    [0, 2, 3],
+  )
+  await assert.rejects(api.setChatMessage('bad', 1), /Hidden floors/)
   assert.doesNotMatch(JSON.stringify(read()), /private|scene/)
   assert.throws(() => write({ delete: [privateId] }), denied)
   permissions.add('messages.delete')
   assert.throws(() => write({ delete: [privateId] }), { code: 'MESSAGE_NOT_FOUND' })
-  await api.deleteChatMessages([-2, 1])
+  await assert.rejects(api.deleteChatMessages([-2, 1]), /Hidden floors/)
+  assert.equal(api.getChatMessages(-2)[0]!.message, 'request')
+  await api.deleteChatMessages([-2])
   assert.deepEqual(
-    api.getChatMessages('0--1').map((row) => row.message),
+    api.getChatMessages('0--1', { hide_state: 'unhidden' }).map((row) => row.message),
     ['welcome', 'revised'],
   )
 })
@@ -169,4 +179,21 @@ test('Draft edits are atomic and cannot turn a missing history row into a persis
   await api.setChatMessage('new', -1)
   assert.equal(rows[1]!.mes, 'new')
   await assert.rejects(api.createChatMessages([{ role: 'user', message: 'new' }]))
+})
+
+test('An entirely hidden chat still has addressable floors and no readable message bodies or documents', async (t) => {
+  const { store, current, read, api } = setup(t)
+  const first = store.timeline.page(current())[0]!.id
+  const second = store.play.append(current(), { kind: 'player', text: 'second' }).cursor
+  store.play.visibility(second, { start: 0, end: 1 }, true)
+  assert.partialDeepStrictEqual(read({ outline: true, limit: 256 }), { start: 0, total: 2, messages: [] })
+  assert.deepEqual(api.getChatMessages('0--1', { hide_state: 'unhidden' }), [])
+  assert.equal(api.getLastMessageId(), 1)
+  assert.deepEqual(
+    api.getChatMessages('0--1', { hide_state: 'hidden' }).map((row) => row.message_id),
+    [0, 1],
+  )
+  assert.throws(() => read({ through: first }), { code: 'MESSAGE_NOT_FOUND' })
+  const text = store.macros(current()).message('{{lastMessage}}/{{allChatRange}}', 'user')
+  assert.equal(text, '/0-1')
 })

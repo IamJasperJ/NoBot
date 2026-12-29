@@ -57,6 +57,8 @@ export type Preset = {
 }
 export type WorldbookEntry = {
   uid: number
+  readonly bookId?: string
+  readonly entryId?: string
   name: string
   enabled: boolean
   content: string

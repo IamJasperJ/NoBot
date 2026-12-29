@@ -1,3 +1,4 @@
+import { windowStart } from './context.js'
 // 同一面板只有一份当前会话。读取按资源版本合并，写入按调用顺序串行提交。
 export function createSession(host) {
   const snapshots = new Map()
@@ -213,15 +214,15 @@ export function createSession(host) {
         const docs = can('documents.read') ? read('documents') : undefined
         const chunks = [current.messages]
         const older = {}
-        let row = current.messages[0]
-        if (!row || row.index <= first) return
+        let start = windowStart(current)
+        if (start <= first) return
         let size = 0
-        while (row.index > first) {
-          const before = row.id
+        while (start > first) {
+          const before = chunks.at(-1)[0].id
           const [page, variables] = await Promise.all([
             host.data(
               'messages.read',
-              { before, limit: Math.min(row.index - first, 256), swipes: can('messages.swipes') },
+              { before, limit: Math.min(start - first, 256), swipes: can('messages.swipes') },
               revision,
             ),
             docs && host.data('documents.read', { before }, revision),
@@ -229,7 +230,7 @@ export function createSession(host) {
           const { messages, total } = page.result
           if (
             page.revision !== revision ||
-            total !== row.index ||
+            total !== start ||
             !messages.length ||
             (variables && variables.revision !== revision)
           )
@@ -238,12 +239,15 @@ export function createSession(host) {
           if (size > 8 * 1024 * 1024) throw Error('Requested history exceeds the script memory limit')
           chunks.push(messages)
           if (variables) Object.assign(older, variables.result.messages)
-          row = messages[0]
+          const olderStart = windowStart(page.result)
+          if (olderStart >= start) throw Error('Invalid history window')
+          start = olderStart
         }
         snapshots.set('messages', {
           ...current,
           messages: chunks.reverse().flat(),
-          earlier: current.earlier?.slice(0, row.index),
+          start,
+          earlier: current.earlier?.slice(0, start),
         })
         if (docs) snapshots.set('documents', { ...docs, messages: { ...older, ...docs.messages } })
         for (const fn of observers) fn(['messages'])

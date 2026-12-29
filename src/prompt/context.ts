@@ -6,7 +6,7 @@ import type { ResolvedModel } from '../providers/models.ts'
 import { promptPolicy } from '../providers/prompt.ts'
 import { worldRules } from '../worlds/world.ts'
 import { completionCounter } from './encoding.ts'
-import type { Preset } from './preset.ts'
+import type { PresetDraft } from './store.ts'
 import type { Result } from './work.ts'
 
 // Pass only public fields across speakers so macros and lorebooks never see another character's private data.
@@ -25,11 +25,11 @@ function* readRound(
   newInput: boolean,
   members: ChatParticipant[],
   speakers: string[],
-  draftPreset?: Preset,
+  draftPreset?: PresetDraft,
 ) {
   const options = chat ? store.options(chat) : undefined
   const selected = draftPreset
-    ? { preset: draftPreset, id: 'preview', revision: 0, builtin: false }
+    ? store.prompts.draft(draftPreset)
     : { ...store.prompts.forPrompt(options?.promptPreset ?? store.prompts.worldPreset(worldId)) }
   const shared = !worldRules(worldId).isDefault
   const policy = promptPolicy(model, shared, selected.preset)
@@ -109,7 +109,7 @@ function* readRound(
     world,
     location,
     scene: options?.scene,
-    regex: chat ? store.regex.context(chat) : [],
+    regex: chat ? store.regex.context(chat, draftPreset) : [],
     summary: chat ? store.play.summary(chat) : null,
     authorNote: options?.authorNote,
     selected,
@@ -129,7 +129,7 @@ export function* prepareRound(
   people: Speakers[],
   newInput: boolean,
   members: ChatParticipant[],
-  draftPreset?: Preset,
+  draftPreset?: PresetDraft,
 ) {
   const speakers = people.flatMap(({ assistant }) => (assistant ? [assistant.characterId] : []))
   const check = store.prompts.snapshot(worldId, chat, speakers)

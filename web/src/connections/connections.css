@@ -1,0 +1,95 @@
+.connection-form {
+  gap: 14px;
+}
+.connection-form h3 {
+  font-size: 1.17em;
+}
+.connection-form > :is(h3, .model-selection, .model-summary) {
+  border-block-start: 1px solid var(--line);
+  padding-block-start: 10px;
+}
+.connection-form .field {
+  gap: 6px;
+}
+.connection-form label.field {
+  font-weight: 520;
+}
+.connection-form :is(input, select) {
+  font-weight: 400;
+}
+.connection-tools,
+.connection-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.connection-tools > :is(select, .connection-value) {
+  flex: 1;
+}
+.connection-tools .icon {
+  width: 29px;
+  height: 31px;
+  color: var(--ui-muted);
+}
+.connection-value {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 8px;
+  min-width: 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.key-steps {
+  margin: 10px 0;
+  padding-inline-start: 2.5em;
+}
+.key-ok {
+  color: #74a849;
+}
+.key-missing {
+  color: #d70c05;
+}
+.model-summary {
+  display: grid;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.model-pair,
+.model-discovery {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.model-discovery {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+.model-choices {
+  max-height: 24vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  gap: 2px;
+}
+.model-choices .list-item {
+  justify-content: space-between;
+  min-height: 33px;
+  border: 0;
+  overflow-wrap: anywhere;
+}
+
+.model-choices .list-item[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--active);
+}
+
+.model-limits {
+  margin-top: 10px;
+  overflow-wrap: anywhere;
+}
+.model-limits .model-pair input {
+  min-width: 0;
+  width: 100%;
+}

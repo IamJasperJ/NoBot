@@ -1,0 +1,43 @@
+.book-library {
+  overflow-wrap: anywhere;
+}
+
+.book-library .book-description {
+  white-space: pre-wrap;
+  max-height: 12em;
+  overflow: auto;
+}
+
+.book-library .book-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.book-library .setting-entries .linked {
+  color: var(--quote);
+  border-color: currentColor;
+}
+
+.book-library .book-controls button[aria-pressed="true"] {
+  border-color: var(--quote);
+  font-weight: 600;
+}
+
+.book-library .book-budget-row {
+  display: grid;
+  grid-template-columns: auto minmax(4.5rem, 1fr) auto;
+  gap: 5px;
+  align-items: center;
+}
+.book-budget-row label small {
+  display: block;
+}
+.book-budget-row input {
+  width: 100%;
+  min-width: 0;
+}
+
+.book-library .setting-entries .linked small {
+  white-space: normal;
+}

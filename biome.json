@@ -1,7 +1,7 @@
 {
   "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
   "files": {
-    "includes": ["**", "!**/dist", "!**/drizzle", "!**/drizzle-system/meta", "!**/node_modules"]
+    "includes": ["**", "!**/data", "!**/node_modules"]
   },
   "formatter": {
     "indentStyle": "space",
@@ -22,11 +22,6 @@
       "style": {
         "noNonNullAssertion": "off"
       }
-    }
-  },
-  "css": {
-    "parser": {
-      "tailwindDirectives": true
     }
   }
 }

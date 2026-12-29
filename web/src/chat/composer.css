@@ -1,0 +1,232 @@
+.sync-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+  padding: 6px 10px;
+  border-top: 1px solid var(--line);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+  background: var(--panel);
+}
+.sync-notice button {
+  flex: none;
+}
+
+.composer-area > .toast {
+  position: static;
+  z-index: auto;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) repeat(3, auto);
+  grid-auto-rows: max-content;
+  width: auto;
+  max-width: none;
+  max-height: 42dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: 6px;
+  box-shadow: none;
+  pointer-events: auto;
+  user-select: text;
+  flex: none;
+}
+.composer-area > .toast .toast-message {
+  max-height: none;
+  overflow: visible;
+}
+.composer-area > .toast[data-expanded="true"] {
+  grid-template-rows: max-content minmax(0, auto);
+}
+.composer-area > .toast .toast-details {
+  grid-column: 1 / -1;
+  align-self: stretch;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-top: 1px solid var(--line);
+  padding-block: 6px 2px;
+}
+.generation-diagnostics {
+  display: grid;
+  grid-template-columns: fit-content(45%) minmax(0, 1fr);
+  gap: 4px 14px;
+  font-size: 0.92em;
+  font-variant-numeric: tabular-nums;
+  margin: 0;
+}
+.generation-diagnostics dt {
+  color: var(--muted);
+}
+.generation-diagnostics dd {
+  margin: 0;
+}
+.generation-retry {
+  min-height: 28px;
+  padding-inline: 8px;
+}
+.composer {
+  position: relative;
+  flex: none;
+  --popup-space: calc(100dvh - 100% - var(--bar-h) - var(--composer-bottom) - 14px);
+  margin: 8px var(--gutter) var(--composer-bottom);
+  padding: 10px;
+  background: light-dark(var(--panel), color-mix(in srgb, var(--text) 5%, var(--panel)));
+  border: 1px solid var(--line);
+  border-radius: 19px;
+  transition: border-color 0.16s;
+}
+.composer > :is(output, .spread) {
+  padding-inline: 7px;
+  color: var(--ui-muted);
+  font-size: 13px;
+}
+.draft-form {
+  min-width: 0;
+  margin-block-end: 6px;
+}
+.composer .draft {
+  display: block;
+  min-height: 33px;
+  max-height: min(38dvh, 340px);
+  padding: 5px 7px;
+  border: 0;
+  background: transparent;
+  font-size: 15px;
+  line-height: 1.5;
+  resize: none;
+}
+.composer .draft::placeholder {
+  color: var(--ui-muted);
+  white-space: nowrap;
+}
+.composer .draft:focus-visible {
+  outline: none;
+}
+.composer:has(.draft:focus-visible) {
+  border-color: color-mix(in srgb, var(--text) 30%, var(--panel));
+}
+.writing-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.writing-bar > button,
+.composer-list > button {
+  width: 32px;
+  height: 32px;
+  color: var(--ui-muted);
+  border-radius: 9px;
+}
+.writing-bar .icon:enabled:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  color: var(--text);
+  background: var(--hover);
+}
+.writing-bar .reading-toggle {
+  margin-inline-start: auto;
+}
+.writing-bar .send-message {
+  width: 33px;
+  height: 33px;
+  color: var(--panel);
+  background: var(--text);
+  border-radius: 50%;
+  margin-inline-start: 5px;
+}
+.writing-bar .send-message:enabled:is(:hover, :focus-visible) {
+  background: var(--ui-strong);
+  color: var(--panel);
+}
+.composer-choices {
+  position: absolute;
+  z-index: 1;
+  left: 0;
+  bottom: calc(100% + 4px);
+  width: max-content;
+  max-width: min(18rem, 90%);
+  max-height: min(50dvh, var(--popup-space));
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: 0 5px 25px var(--shadow);
+  padding: 5px;
+  border-radius: 13px;
+}
+.composer-list + .composer-list .composer-choices {
+  left: 34px;
+}
+.composer-list:nth-of-type(3) .composer-choices {
+  left: 69px;
+  max-width: min(18rem, 100% - 70px);
+  max-height: min(68dvh, var(--popup-space));
+}
+.composer-choices :is(small, strong) {
+  display: block;
+  padding: 5px;
+  font-size: 0.85em;
+}
+.composer-choices small,
+.composer-choices .separate {
+  border-top: 1px solid var(--line);
+}
+.composer-choices .list-item {
+  min-height: 34px;
+  font-size: 14px;
+  padding: 6px 10px;
+  gap: 10px;
+  border: none;
+  background: transparent;
+  color: var(--ui-strong);
+}
+.composer-choices .list-item:disabled {
+  opacity: 0.3;
+}
+.composer-choices .list-item:enabled:is(:hover, :focus-visible) {
+  background: var(--soft);
+  color: var(--text);
+}
+.composer-choices svg {
+  flex: none;
+  width: 18px;
+  color: var(--ui-muted);
+}
+@media (pointer: coarse) {
+  .composer-choices .list-item {
+    min-height: 40px;
+  }
+  .composer .draft {
+    font-size: 16px;
+    resize: none;
+  }
+}
+.removal-bar {
+  padding: 4px 8px max(4px, env(safe-area-inset-bottom));
+  font-size: 0.9rem;
+}
+@container reader (max-width: 580px) {
+  .composer {
+    padding: 7px;
+  }
+  .composer .draft {
+    font-size: 16px;
+  }
+  .draft-form {
+    margin-block-end: 3px;
+  }
+  .writing-bar .model-trigger span {
+    display: none;
+  }
+}
+@container reader (max-width: 450px) {
+  .writing-bar > button,
+  .composer-list > button {
+    width: 30px;
+    height: 31px;
+  }
+  .writing-bar {
+    gap: 0;
+  }
+  .writing-bar .send-message {
+    margin-inline-start: 3px;
+  }
+}

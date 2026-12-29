@@ -1,0 +1,64 @@
+.theme-tools {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 4px;
+}
+.theme-tools .icon {
+  border: 1px solid var(--line);
+}
+.theme-editor textarea {
+  font:
+    13px / 1.5 ui-monospace,
+    monospace;
+  tab-size: 2;
+}
+.theme-editor {
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.theme-recovery {
+  position: fixed;
+  inset: auto 0 12px;
+  margin: auto;
+  z-index: 5;
+  max-width: 95%;
+  width: fit-content;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px;
+}
+.theme-recovery button {
+  margin-inline-start: 6px;
+}
+.prefs-grid > section:has(.theme-editor) {
+  grid-column: 1 / -1;
+}
+.theme-editor textarea {
+  display: block;
+  min-height: 12em;
+  max-height: 48dvh;
+}
+.theme-editor pre {
+  white-space: pre-wrap;
+}
+.theme-editor details {
+  font-size: 0.9em;
+}
+.theme-editor .primary {
+  margin-inline-start: auto;
+}
+.panel[hidden] {
+  display: none;
+}
+.return-editor {
+  position: fixed;
+  z-index: 6;
+  top: 46px;
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 4px 16px var(--shadow);
+}

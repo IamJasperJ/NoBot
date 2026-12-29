@@ -1,17 +1,7 @@
 node_modules/
-dist/
-data/
-data-old-*/
-*.log
+/web/dist/
+/data/
+/plugins/
+.env
+.env.*
 .DS_Store
-
-# 本地外置扩展，不进公开仓库
-/external-extension/
-
-# 本地协作与设计文档，不进公开仓库
-AGENTS.md
-docs/
-.claude/
-
-# 个人服务器的部署配置（域名、内网地址），不进公开仓库
-deploy/

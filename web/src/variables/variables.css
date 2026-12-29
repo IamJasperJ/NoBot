@@ -1,0 +1,36 @@
+.variable-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+  border-bottom: 1px solid var(--divider);
+}
+.variable-row .list-item {
+  display: flex;
+  gap: 10px;
+  border: 0;
+  background: none;
+  padding: 6px 3px;
+  justify-content: space-between;
+  font-size: 13px;
+  min-height: 34px;
+}
+.variable-row strong {
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.variable-row small {
+  text-align: end;
+  overflow-wrap: anywhere;
+  max-width: 60%;
+  line-height: 1.45;
+}
+.variable-delete {
+  color: var(--ui-muted);
+  opacity: 0.65;
+}
+.variable-delete:is(:focus-visible, :hover) {
+  color: var(--danger);
+  opacity: 1;
+}

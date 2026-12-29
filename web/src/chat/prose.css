@@ -1,0 +1,143 @@
+.timeline .prose {
+  padding: 5px 0;
+  line-break: strict;
+}
+[data-excluded="true"] .prose {
+  opacity: 0.65;
+}
+.prose > *,
+.rich-message > * {
+  margin: 0;
+}
+.prose > * + *,
+.rich-message > * + * {
+  margin-top: var(--reading-gap);
+}
+.prose :is(ul, ol) {
+  padding-inline-start: 1.5em;
+}
+.prose blockquote {
+  padding-inline-start: 10px;
+  border-inline-start: 3px solid var(--quote);
+  background: var(--field);
+}
+.prose pre {
+  padding: 1em;
+  overflow-x: auto;
+  background: var(--field);
+}
+.prose p,
+.stream .prose,
+.chat-sheet p {
+  white-space: pre-wrap;
+}
+
+.message-choices,
+.message-fold {
+  margin-block: 0.6em;
+  padding: 0.6em 0;
+  border-block: 1px solid var(--line);
+}
+.message-choices {
+  display: grid;
+  gap: 0.4em;
+}
+.prose .message-choices button {
+  justify-content: flex-start;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 0.5em 0.8em;
+}
+.message-fold summary,
+.message-choices strong {
+  color: var(--quote);
+  font-size: 0.94em;
+}
+
+.message-fold[data-tone] {
+  --ink: #854265;
+  --edge: #eacbda;
+  --paper: #fff9fc;
+  --copy: #5b394a;
+  color: var(--copy);
+  background: var(--paper);
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  overflow: hidden;
+  margin-block: 10px 14px;
+  padding: 0;
+}
+.message-fold[data-tone="violet"] {
+  --ink: #d3bcfa;
+  --edge: #48375c;
+  --paper: #211c2b;
+  --copy: #e3dced;
+}
+.message-fold[data-tone] > summary {
+  display: flex;
+  align-items: center;
+  color: var(--ink);
+  gap: 0.55em;
+  padding: 9px 14px;
+  font-weight: 600;
+  margin: 0;
+  justify-content: flex-start;
+}
+.message-fold[data-tone] > summary::before {
+  content: "♡";
+  font-size: 1.18em;
+}
+.message-fold[data-tone][open] > summary::before {
+  content: "♥";
+}
+.message-fold[data-tone] > summary > span {
+  margin-inline-start: auto;
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
+  border-radius: 9px;
+  padding: 1px 9px;
+  font-size: 0.81em;
+  font-weight: 400;
+}
+.message-fold[data-tone][open] > summary > span > :first-child,
+.message-fold[data-tone]:not([open]) > summary > span > :last-child {
+  display: none;
+}
+.message-fold[data-tone] > div {
+  border-top: 1px dashed var(--edge);
+  padding: 10px 14px;
+  max-height: min(55dvh, 460px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  font-size: 0.94em;
+  line-height: 1.68;
+  --quote: var(--ink);
+}
+
+.rich-message {
+  contain: layout paint;
+  overflow-wrap: anywhere;
+  overflow: auto;
+}
+.rich-message table {
+  border-collapse: collapse;
+}
+.rich-message :is(td, th) {
+  padding: 0.25em 0.6em;
+  border: 1px solid var(--line);
+}
+.message-frame iframe {
+  display: block;
+  width: 100%;
+  max-height: 80dvh;
+  border: 0;
+}
+.prose .message-frame button {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  padding: 0.4em 0.65em;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}

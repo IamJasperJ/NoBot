@@ -1,11 +1,18 @@
 import { randomUUID } from 'node:crypto'
-import { type BrowserContext, type GenerationContext, historyWindow, type Operation } from '../../shared/generation.ts'
-import type { DataPermission } from '../../shared/plugins.ts'
+import {
+  type BrowserContext,
+  type GenerationContext,
+  historyWindow,
+  type Operation,
+  projectsDialogue,
+} from '../../shared/generation.ts'
+import { type DataPermission, type PluginPanel, promptPermissions } from '../../shared/plugins.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { pluginData } from './data.ts'
 import type { PluginHost } from './host.ts'
 import { encodeHistory, type HistoryReceipt } from './panel-history.ts'
+import { PromptChannel } from './prompt-channel.ts'
 
 type Grant = {
   id: string
@@ -23,9 +30,20 @@ function denied(): never {
   throw new DomainError('PLUGIN_ACCESS_DENIED')
 }
 
+// Only a direct preset panel can obtain a grant bound to a preset.
+function canPrompt(panel: PluginPanel, grant: Grant) {
+  return (
+    !!grant.preset &&
+    panel.start === 'preset' &&
+    panel.filters?.includes('prompt') &&
+    promptPermissions.every((k) => grant.permissions.has(k))
+  )
+}
+
 // A panel is tied to one selected chat and one installed instance, even if its ID is reused.
 export class PanelSessions {
   private readonly grants = new Map<string, Grant>()
+  private readonly channels = new Map<string, PromptChannel>()
   private readonly host: PluginHost
   private readonly store: ChatStore
   private readonly assertIdle: (chat: ChatCursor) => void
@@ -35,11 +53,12 @@ export class PanelSessions {
     this.store = store
     this.assertIdle = assertIdle
     this.unsubscribe = store.hooks.on('chat.selected', ({ worldId, chatId }) => {
-      for (const [key, g] of this.grants) if (g.world !== worldId || g.chat !== chatId) this.grants.delete(key)
+      for (const [key, g] of this.grants) if (g.world !== worldId || g.chat !== chatId) this.drop(key)
     })
   }
   close() {
     this.unsubscribe()
+    for (const channel of this.channels.values()) channel.close()
     this.grants.clear()
   }
   private selected(chat: ChatCursor) {
@@ -51,11 +70,12 @@ export class PanelSessions {
   open(chat: ChatCursor, id: string, version: number, permissions: DataPermission[], preset?: string) {
     this.selected(chat)
     const { panel, signal, direct } = this.host.surface(id, version)
+    if (panel.filters?.includes('prompt') && !direct) denied()
     if (direct && panel.start === 'preset') {
       if (!preset || preset !== this.activePreset(chat)) denied()
     } else if (preset !== undefined) denied()
     const now = Date.now()
-    for (const [key, g] of this.grants) if (g.signal.aborted || g.expires <= now) this.grants.delete(key)
+    for (const [key, g] of this.grants) if (g.signal.aborted || g.expires <= now) this.drop(key)
     if (!permissions.length || permissions.some((op) => !panel.permissions?.includes(op)) || this.grants.size >= 128)
       denied()
     const token = randomUUID()
@@ -74,6 +94,10 @@ export class PanelSessions {
   revoke(token: string, world: number, chat: number, id: string) {
     const g = this.grants.get(token)
     if (g && (g.id !== id || g.world !== world || g.chat !== chat)) denied()
+    this.drop(token)
+  }
+  private drop(token: string) {
+    for (const channel of this.channels.values()) if (channel.token === token) channel.close()
     this.grants.delete(token)
   }
   private authorize(chat: ChatCursor, token: string, permission: DataPermission, id?: string) {
@@ -90,25 +114,37 @@ export class PanelSessions {
       denied()
     this.selected(chat)
     const { panel, signal } = this.host.surface(g.id, g.version)
-    if (signal !== g.signal || (g.preset && g.preset !== this.activePreset(chat))) denied()
+    const binding = g.preset ? this.store.prompts.scriptBinding(chat) : undefined
+    if (signal !== g.signal || g.preset !== binding?.id) denied()
     g.expires = Date.now() + ttl
-    return { panel, grant: g }
+    return { panel, grant: g, binding }
   }
   execute(
     chat: ChatCursor,
     id: string,
     call: { token: string; op: DataPermission; args: unknown; revision: number; history?: string | null },
   ) {
-    const { grant } = this.authorize(chat, call.token, call.op, id)
+    const { grant, panel } = this.authorize(chat, call.token, call.op, id)
+    if (
+      call.op === 'messages.read' &&
+      call.args &&
+      typeof call.args === 'object' &&
+      'outline' in call.args &&
+      call.args.outline &&
+      !panel.filters?.includes('history') &&
+      !canPrompt(panel, grant)
+    )
+      denied()
     if (call.revision !== chat.revision) throw new Conflict('CHAT_REVISION_CONFLICT')
     if (call.op.endsWith('.write')) this.assertIdle(chat)
-    const result = pluginData(this.store, chat, id, grant.signal, call.op, call.args, grant.preset)
+    const result = pluginData(this.store, chat, id, grant.signal, call.op, call.args, grant.preset, grant.permissions)
     if (
       call.op === 'messages.read' &&
       call.history !== undefined &&
       result &&
       typeof result === 'object' &&
-      'messages' in result
+      'messages' in result &&
+      Array.isArray(result.messages)
     ) {
       const previous = grant.history?.id === call.history ? grant.history : undefined
       const { next, messages } = encodeHistory(result.messages, previous)
@@ -122,14 +158,69 @@ export class PanelSessions {
     if (!panel.filters?.includes('dialogue')) denied()
     return panel.filters
   }
+  openPrompt(chat: ChatCursor, id: string, token: string) {
+    const { panel, grant, binding } = this.authorize(chat, token, 'messages.read', id)
+    if (!binding || !canPrompt(panel, grant)) denied()
+    if (this.channels.size >= 8) throw new Conflict('PLUGIN_PROMPT_BUSY')
+    const check = (revision: number) => {
+      const current = this.store.cursor(chat.id, chat.worldId)
+      if (current.revision !== revision) throw new Conflict('CHAT_REVISION_CONFLICT')
+      if (this.authorize(current, token, 'messages.read', id).binding?.revision !== binding.revision) denied()
+    }
+    const channel = new PromptChannel(token, chat.revision, grant.signal, check, () => this.channels.delete(channel.id))
+    this.channels.set(channel.id, channel)
+    return { id: channel.id }
+  }
+  pollPrompt(
+    chat: ChatCursor,
+    id: string,
+    ticket: string,
+    token: string,
+    revision: number,
+    reply: unknown,
+    signal: AbortSignal,
+  ) {
+    const channel = this.channels.get(ticket)
+    if (!channel || channel.token !== token) denied()
+    try {
+      this.authorize(chat, token, 'messages.read', id)
+      if (revision !== channel.origin) throw new Conflict('CHAT_REVISION_CONFLICT')
+    } catch (error) {
+      channel.close()
+      throw error
+    }
+    return channel.poll(reply, signal)
+  }
+  finish(context?: GenerationContext) {
+    if (!context?.promptFilter) return
+    for (const channel of this.channels.values()) if (channel.filter === context.promptFilter) channel.close()
+  }
   // Strip the bearer tokens at the HTTP boundary. The generation pipeline sees only a checked text projection.
   context(chat: ChatCursor, operation: Operation, browser?: BrowserContext): GenerationContext | undefined {
-    if (!browser?.projection) return browser && { isMobile: browser.isMobile, firstDisplayed: browser.firstDisplayed }
-    const { tokens, dialogue, history } = browser.projection
-    const filters = tokens.map((token) => this.checkDialogue(chat, token))
+    if (!browser) return
     const context: GenerationContext = { isMobile: browser.isMobile, firstDisplayed: browser.firstDisplayed }
+    if (browser.injections?.length) {
+      if (!projectsDialogue(operation)) denied()
+      const owners = new Set<string>()
+      context.injections = browser.injections.flatMap(({ token, prompts }) => {
+        const { grant, panel } = this.authorize(chat, token, 'prompt.inject')
+        if (owners.has(grant.id) || !panel.filters?.includes('injections')) denied()
+        owners.add(grant.id)
+        return prompts.map((p) => ({ ...p, id: `injection/${grant.id}/${p.id}` }))
+      })
+    }
+    if (!browser.projection) return context
+    const { tokens, dialogue, history, retain, omitEarlier, channel: ticket } = browser.projection
+    const channel = ticket && this.channels.get(ticket)
+    if (ticket && (!channel || !tokens.includes(channel.token))) denied()
+    const filters = tokens.map((token) =>
+      channel && token === channel.token
+        ? (this.authorize(chat, token, 'messages.read').panel.filters ?? [])
+        : this.checkDialogue(chat, token),
+    )
     const edits = new Map<number, string | null>()
     if (dialogue) {
+      if (!filters.some((f) => f.includes('dialogue'))) denied()
       if (operation.type !== 'ask' || !operation.text.trim() || !dialogue.text.trim()) denied()
       if (dialogue.text !== operation.text) context.input = dialogue.text
     }
@@ -139,23 +230,61 @@ export class PanelSessions {
       if (row.role !== 'assistant' || row.kind === 'narrator') denied()
       edits.set(row.id, dialogue.previous.text)
     }
-    if (history?.length) {
+    if (channel || history || retain || omitEarlier) {
       if (
-        !filters.some((f) => f.includes('history')) ||
-        !['ask', 'follow', 'continue', 'retry'].includes(operation.type)
+        ((history || retain || omitEarlier) && !filters.some((f) => f.includes('history'))) ||
+        ((history || retain || omitEarlier) && operation.type === 'auto' && operation.count > 1) ||
+        !projectsDialogue(operation)
       )
         denied()
       const target = operation.type === 'retry' ? operation.id : undefined
-      const { messages } = this.store.timeline.pluginHistory(chat, historyWindow, target)
+      const { messages, total } = this.store.timeline.pluginHistory(chat, historyWindow, target)
+      if (total > messages.length) context.windowStart = messages[0]?.id
+      if (channel) {
+        const { grant, binding } = this.authorize(chat, channel.token, 'messages.read')
+        if (!binding) denied()
+        const state = { plugin: grant.id, preset: binding.id, revision: binding.revision }
+        context.promptState = state
+        context.promptVariables = grant.permissions.has('variables.read')
+        if (operation.type === 'retry' || operation.type === 'continue') {
+          const view = this.store.restoreDialogue(messages, state)
+          if (view) {
+            context.promptState.dialogue = view.dialogue
+            edits.set(view.user, view.dialogue.user)
+            edits.set(view.assistant, view.dialogue.assistant)
+          }
+        }
+      }
+      if (omitEarlier) {
+        if (!context.windowStart || omitEarlier.length !== total - messages.length) denied()
+        let index = 0
+        for (const row of this.store.timeline.earlierRows(chat, context.windowStart, omitEarlier.length))
+          if (omitEarlier[index++] === '1') edits.set(row.id, null)
+      }
+      if (retain) {
+        if (retain.assistant === 0 && (operation.type === 'continue' || dialogue?.previous)) denied()
+        context.retain = retain
+      }
       const allowed = new Set(messages.map((m) => m.id))
       if (target) allowed.delete(target)
-      for (const { id, text } of history) {
+      for (const { id, text } of history ?? []) {
         if (!allowed.has(id) || edits.has(id) || (operation.type === 'continue' && id === chat.leaf && text === null))
           denied()
         edits.set(id, text)
       }
     }
     if (edits.size) context.history = edits
+    if (channel) {
+      const steps = operation.type === 'auto' ? operation.count : 1
+      context.promptFilter = channel.claim(steps)
+      if (steps > 1)
+        context.afterCommit = (revision) => {
+          channel.afterCommit(revision)
+          const current = this.store.cursor(chat.id, chat.worldId)
+          const { messages, total } = this.store.timeline.pluginHistory(current, historyWindow)
+          context.windowStart = total > messages.length ? messages[0]?.id : undefined
+        }
+    }
     return context
   }
 }

@@ -327,8 +327,8 @@ export class BookLibrary {
       revision: info.revision,
       more: rows.length > 32,
       entries: rows.slice(0, 32).map((row) => {
-        const { title, content, keys, enabled, constant } = entrySchema.parse(JSON.parse(String(row.definition)))
-        return { id: String(row.id), title, content, keys, enabled, constant }
+        const entry = entrySchema.parse(JSON.parse(String(row.definition)))
+        return { id: String(row.id), ...entry }
       }),
     }
   }

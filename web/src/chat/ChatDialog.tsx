@@ -27,7 +27,7 @@ type Props = Pick<PanelProps, 'onError' | 'notify' | 'busy'> & {
   autoBlocked?: string
   close: () => void
   generate: (op: Operation) => void
-  follow: (run: unknown, command?: Draft) => void
+  generateCommand: (op: Operation, source?: Draft) => void
   refresh: () => Promise<void>
   invalidateHistory: () => void
   choose: (next: number | { target: string; index: number }) => void
@@ -161,7 +161,7 @@ export default function ChatDialog(props: Props) {
           allowBranches={allowBranches}
           source={view.source}
           buffer={buffer}
-          follow={props.follow}
+          generate={props.generateCommand}
           invalidateHistory={props.invalidateHistory}
           literal={() => generate({ type: 'ask', text: buffer.visible().text })}
         />,

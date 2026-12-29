@@ -2,11 +2,41 @@ export const connectionDefaults = { contextWindow: 65536, maxTokens: 8192 } as c
 export const tokenEncodings = ['cl100k_base', 'o200k_base'] as const
 export type TokenEncoding = (typeof tokenEncodings)[number]
 export type ModelLimits = { contextWindow: number; maxTokens: number; encoding?: TokenEncoding }
-export type ModelInfo = { manual?: Partial<ModelLimits>; reported?: Partial<ModelLimits> }
+export const protocols = ['compatible', 'openai', 'openrouter', 'deepseek'] as const
+export type Protocol = (typeof protocols)[number]
+export const tokenFields = ['max_tokens', 'max_completion_tokens'] as const
+export const inputModes = ['text', 'image'] as const
+export const assistantEndings = ['preserve', 'user'] as const
+export const samplingPolicies = ['preserve', 'limited', 'omit'] as const
+export const effortLevels = ['none', 'min', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+export type Effort = (typeof effortLevels)[number]
+export interface ModelCompatibility {
+  protocol: Protocol | 'native'
+  tokenField: (typeof tokenFields)[number]
+  input?: (typeof inputModes)[number]
+  userWhileThinking?: boolean
+  samplingWhileThinking?: boolean
+  omit?: string[]
+  lastAssistant: (typeof assistantEndings)[number]
+  sampling: (typeof samplingPolicies)[number]
+  efforts?: Effort[]
+  singleChoice?: boolean
+}
+export type ModelSettings = Partial<ModelLimits> & {
+  protocol?: Protocol
+  tokenField?: ModelCompatibility['tokenField']
+  input?: ModelCompatibility['input']
+  lastAssistant?: ModelCompatibility['lastAssistant']
+  sampling?: ModelCompatibility['sampling']
+  efforts?: Effort[] | 'preserve'
+}
+export type ModelInfo = { manual?: ModelSettings; reported?: ModelSettings }
+export type RequestAdjustment = { field: string; from: string | number | boolean; to: string | number | boolean | null }
 export type LimitSource = 'catalog' | 'provider' | 'model' | 'connection' | 'shared'
 export interface ModelCapacity extends ModelLimits {
   windowSource?: LimitSource
   outputSource?: LimitSource
+  outputCaps?: { stream: number; buffered: number }
 }
 
 export type BudgetSource = LimitSource | 'preset' | 'preferences' | 'automatic'
@@ -15,6 +45,7 @@ export function effectiveBudget(
   requestedWindow?: number,
   requestedOutput?: number | null,
   outputOrigin: 'preset' | 'preferences' = 'preset',
+  stream = true,
 ) {
   function resolve(
     limit: number,
@@ -27,11 +58,20 @@ export function effectiveBudget(
   }
   const [window, windowSource] = resolve(model.contextWindow, model.windowSource, requestedWindow)
   // Leave space for input in small windows when no reply length was requested.
-  const [output, outputSource] =
+  const [desired, origin] =
     requestedOutput == null && Math.ceil(window / 4) < model.maxTokens
       ? [Math.ceil(window / 4), 'automatic' as const]
       : resolve(model.maxTokens, model.outputSource, requestedOutput, outputOrigin)
-  return { window, output, windowSource, outputSource, requestedWindow, requestedOutput: requestedOutput ?? undefined }
+  const cap = model.outputCaps?.[stream ? 'stream' : 'buffered']
+  const limited = cap !== undefined && cap < desired
+  return {
+    window,
+    output: limited ? cap : desired,
+    windowSource,
+    outputSource: limited ? ('catalog' as const) : origin,
+    requestedWindow,
+    requestedOutput: requestedOutput ?? undefined,
+  }
 }
 
 export function modelEncoding(name: string): TokenEncoding {
@@ -50,6 +90,7 @@ export interface Endpoint extends RequestFields {
   auth?: 'bearer' | 'none'
   headerNames?: string[]
   reasoning?: boolean
+  protocol?: Protocol | 'auto'
   id: string
   name: string
   baseUrl: string

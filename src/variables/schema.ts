@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { variableName } from '../../shared/variables.ts'
+import { jsonValue, variableName } from '../../shared/variables.ts'
 
 export { variableName }
 
@@ -38,6 +38,22 @@ export const variableSchema = `
     chat_id,coalesce(message_id,0),coalesce(character_id,''),name
   );
   CREATE INDEX IF NOT EXISTS variable_path ON variable_changes(chat_id,message_id);
+  -- Plain text must remain distinct from structured values even when the text itself looks like JSON.
+  CREATE TABLE IF NOT EXISTS variable_json (
+    chat_id INTEGER NOT NULL,
+    anchor INTEGER NOT NULL,
+    actor TEXT NOT NULL,
+    name TEXT NOT NULL,
+    PRIMARY KEY(chat_id,anchor,actor,name)
+  ) STRICT, WITHOUT ROWID;
+  CREATE TRIGGER IF NOT EXISTS clear_variable_json AFTER DELETE ON variable_changes BEGIN
+    DELETE FROM variable_json WHERE chat_id=OLD.chat_id AND anchor=coalesce(OLD.message_id,0)
+      AND actor=coalesce(OLD.character_id,'') AND name=OLD.name;
+  END;
+  CREATE TRIGGER IF NOT EXISTS reset_variable_json AFTER UPDATE OF value ON variable_changes BEGIN
+    DELETE FROM variable_json WHERE chat_id=OLD.chat_id AND anchor=coalesce(OLD.message_id,0)
+      AND actor=coalesce(OLD.character_id,'') AND name=OLD.name;
+  END;
   -- Editing or hiding text invalidates dependent automatic writes. Continuing a reply does not count as an edit.
   CREATE TRIGGER IF NOT EXISTS reset_variable_writes AFTER UPDATE OF edited_at,excluded ON messages
   WHEN (OLD.content<>NEW.content OR OLD.excluded<>NEW.excluded) AND EXISTS (
@@ -53,6 +69,14 @@ export const variableSchema = `
 `
 
 export const variableValue = z.string().max(4000)
+// Reject keys that would collapse when trimmed, rather than replacing a different key in a batch.
+const exactName = z
+  .string()
+  .refine((name) => name === name.trim())
+  .pipe(variableName)
+export const variableTable = z
+  .record(exactName, jsonValue)
+  .refine((values) => Object.keys(values).length <= 256 && JSON.stringify(values).length <= 64000)
 export const variableChange = z.strictObject({
   characterId: z.string().uuid().nullable(),
   name: variableName,

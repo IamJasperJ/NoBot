@@ -93,3 +93,27 @@
   min-width: 0;
   width: 100%;
 }
+
+.model-efforts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));
+  gap: 6px;
+}
+
+.model-efforts label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.model-limits select {
+  max-width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+.connection-probe {
+  border-block-start: 1px solid var(--line);
+  padding-block-start: 10px;
+  overflow-wrap: anywhere;
+}

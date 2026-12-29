@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { exportBlocks, type ImportReport } from '../../../shared/prompt-exchange.ts'
 import type { PromptReport } from '../../../src/prompt/compile.ts'
 import type { Preset } from '../../../src/prompt/preset.ts'
@@ -197,21 +197,33 @@ export function BlockBudget({
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
   const { chat } = props
+  const active = useRef<AbortController | null>(null)
+  useEffect(() => () => active.current?.abort(), [chat?.cursor.id])
   if (!chat) return <small>{t('打开会话后可计算分块用量。')}</small>
   async function preview() {
     if (!chat || busy) return
+    const controller = new AbortController()
+    active.current = controller
+    const { signal } = controller
     setBusy(true)
     try {
-      const result = await request<PromptReport>(`${chatPath(chat)}/prompt-preview`, 'POST', {
-        browser: await generationContext(chat, { type: 'ask', text: draft }),
-        revision: chat.cursor.revision,
-        preset,
-        operation: { type: 'ask', text: draft },
-      })
-      measured(result)
+      const result = await request<PromptReport>(
+        `${chatPath(chat)}/prompt-preview`,
+        'POST',
+        {
+          browser: await generationContext(chat, { type: 'ask', text: draft }, signal),
+          revision: chat.cursor.revision,
+          preset,
+          operation: { type: 'ask', text: draft },
+        },
+        signal,
+      )
+      if (!signal.aborted) measured(result)
     } catch (e) {
-      props.onError(e)
+      if (!signal.aborted) props.onError(e)
     } finally {
+      controller.abort()
+      active.current = null
       setBusy(false)
     }
   }

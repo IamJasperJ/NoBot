@@ -132,10 +132,13 @@ export class PlayStore {
         .prepare(`SELECT r.transcript,s.original,m.content FROM reply_steps r JOIN messages m ON m.id=r.message_id
         LEFT JOIN message_sources s ON s.message_id=m.id WHERE m.id=?`)
         .get(chat.leaf)
-      const packed = extendReply(readSteps(old?.transcript), reply.steps)
+      const packed = extendReply(readSteps(old?.transcript), reply.steps, reply.separator)
       if (old && (old.original != null || reply.original !== undefined)) {
         const source =
-          String(old.original ?? old.content) + (reply.original ?? packed.text.slice(String(old.content).length))
+          String(old.original ?? old.content) +
+          (reply.original === undefined
+            ? packed.text.slice(String(old.content).length)
+            : (String(old.content).endsWith(' ') ? '' : (reply.separator ?? '')) + reply.original)
         if (source.length > 80000) throw new DomainError('CONTINUATION_TOO_LONG')
         this.writer.updateSource(chat.leaf!, source)
       }

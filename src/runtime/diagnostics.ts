@@ -1,7 +1,9 @@
 import type { AssistantMessage } from '@earendil-works/pi-ai'
-import type { GenerationDiagnostic } from '../../shared/generation.ts'
+import { effortLevels } from '../../shared/endpoints.ts'
+import type { GenerationDiagnostic, WireRequest, WireResponse } from '../../shared/generation.ts'
 import { DomainError, type Translator } from '../i18n/index.ts'
 import type { PromptReport } from '../prompt/compile.ts'
+import { newResponse, observeEvent } from '../providers/wire.ts'
 
 type Metrics = Omit<GenerationDiagnostic, 'code' | 'elapsedMs' | 'model'>
 
@@ -28,6 +30,24 @@ export class GenerationTrace {
     this.values = { stage: 'request', request: number }
   }
 
+  sent(request: WireRequest) {
+    this.values.sent = request
+  }
+
+  receiving(response: WireResponse) {
+    this.values.received = response
+  }
+
+  event(payload: unknown, api: string) {
+    this.values.received ??= newResponse(api === 'openai-completions' ? 'sse' : 'events')
+    observeEvent(this.values.received, payload, api)
+  }
+
+  delta(type: string) {
+    if (type === 'text_delta') this.values.textDeltas = (this.values.textDeltas ?? 0) + 1
+    if (type === 'thinking_delta') this.values.thinkingDeltas = (this.values.thinkingDeltas ?? 0) + 1
+  }
+
   response(status: number) {
     if (!Number.isInteger(status) || status < 100 || status >= 600) return
     this.values.providerStatus = status
@@ -45,6 +65,12 @@ export class GenerationTrace {
       if (block.type === 'text') text += block.text.length
       if (block.type === 'thinking') thinking += block.thinking.length
     }
+    if (
+      stopReason === 'error' &&
+      this.values.received &&
+      message.errorMessage?.includes('malformed server-sent event JSON')
+    )
+      this.values.received.invalidEvents++
     this.values.textChars = text
     this.values.thinkingChars = thinking
     // Pi initializes usage to zero even when an HTTP error has no usage record.
@@ -73,8 +99,39 @@ export class GenerationTrace {
   }
 
   snapshot(): Metrics {
-    return { ...this.values }
+    const { received } = this.values
+    return { ...this.values, ...(received && { received: { ...received } }) }
   }
+}
+
+// Never surface provider text. A response can echo a prompt, a credential
+// or an unrelated customer's error, even when the HTTP status is 400.
+export function requestRejection(status: number | undefined, error?: string) {
+  if ((status !== 400 && status !== 422) || !error) return
+  const reason = error.slice(0, 4096).toLowerCase()
+  if (
+    /does not support (?:assistant (?:message )?)?prefill|must end with (?:a )?["']?user["']? (?:message|turn)|last message.{0,48}must be.{0,12}user/.test(
+      reason,
+    )
+  )
+    return new DomainError('MODEL_ASSISTANT_END')
+  if (/temperature.{0,32}(?:range|between).{0,12}0(?:\.\.| to | and |,\s*)1/.test(reason))
+    return new DomainError('MODEL_TEMPERATURE_RANGE')
+  const list =
+    /(?:level|effort).{0,80}(?:not supported|unsupported).{0,24}valid levels:\s*([a-z]+(?:\s*,\s*[a-z]+)*)/.exec(
+      reason,
+    )?.[1]
+  if (list) {
+    const given = new Set(list.split(/\s*,\s*/))
+    const levels = effortLevels.filter((v) => given.has(v))
+    if (levels.length && levels.length === given.size)
+      return new DomainError('MODEL_REASONING_LEVELS', { levels: levels.join(', ') })
+  }
+  const field =
+    /(?:^|[^\w])(temperature|top_p|top_k|reasoning_effort|include_reasoning|frequency_penalty|presence_penalty|seed|stream_options|max_tokens|max_completion_tokens|prefix|reasoning|thinking)\b.{0,25}(?:deprecated|not supported|unsupported|not allowed)/.exec(
+      reason,
+    )?.[1]
+  if (field) return new DomainError('MODEL_PARAMETER_UNSUPPORTED', { parameter: field })
 }
 
 function providerMessage(status: number | undefined, t: Translator) {
@@ -112,7 +169,10 @@ export function failureMessage(
 ) {
   if (error instanceof DomainError) {
     if (error.code === 'MODEL_REQUEST_FAILED') return providerMessage(details.providerStatus, t)
-    if (error.code === 'MODEL_TOOL_MARKUP' && report?.placements.some((p) => p.id === 'continuePrefill'))
+    if (
+      error.code === 'MODEL_TOOL_MARKUP' &&
+      report?.placements.some((p) => p.id === 'continuePrefill' && p.role === 'assistant')
+    )
       return t(
         '模型把工具调用写进了续写正文，原回复未修改。可在「生成设置 → 补全请求」中关闭「续写时使用上一条回复预填」后重试。',
       )

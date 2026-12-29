@@ -1,0 +1,35 @@
+import { chatContext } from './context.js'
+import { eventApi } from './events.js'
+import { injectionApi } from './injections.js'
+import { messageApi } from './messages.js'
+import { presetApi } from './presets.js'
+import { presetRunner } from './runner.js'
+import { createSession } from './session.js'
+import { variableApi } from './variables.js'
+import { worldbookApi } from './worldbooks.js'
+
+function install(host) {
+  const events = eventApi(host)
+  const ctx = createSession(host)
+  const context = chatContext(ctx, host, events)
+  const api = Object.freeze({
+    ...events,
+    ...injectionApi(ctx, host),
+    ...messageApi(ctx),
+    ...variableApi(ctx),
+    ...presetApi(ctx),
+    ...worldbookApi(ctx, host),
+    substitudeMacros: context.substitudeMacros,
+  })
+  const sdk = Object.freeze({
+    ...host,
+    ...context,
+    ...api,
+    prefetchMessages: ctx.prefetchMessages,
+    initialize: ctx.initialize,
+    flush: ctx.flush,
+    runPreset: presetRunner(ctx, host, events, context.getContext),
+  })
+  Object.assign(window, api, { TavernHelper: api, NoBot: sdk })
+}
+install(window.NoBot)

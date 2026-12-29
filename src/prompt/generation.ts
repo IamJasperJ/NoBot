@@ -7,8 +7,10 @@ import {
   type SimpleStreamOptions,
 } from '@earendil-works/pi-ai'
 import { z } from 'zod'
+import { effortLevels, type RequestAdjustment } from '../../shared/endpoints.ts'
 import { generationKeys } from '../../shared/prompt-exchange.ts'
 import { DomainError } from '../i18n/index.ts'
+import { applyControls, modelCompatibility, usesCompletionControls } from '../providers/compatibility.ts'
 import type { ResolvedModel } from '../providers/models.ts'
 import type { Preferences } from '../storage/preferences.ts'
 import { limits } from './budget.ts'
@@ -53,11 +55,12 @@ export const completionSchema = z
     ]),
     stream: z.boolean(),
     n: z.number().int().min(1).max(8),
-    reasoningEffort: z.enum(['auto', 'none', 'min', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']),
+    reasoningEffort: z.enum(['auto', ...effortLevels]),
     showThoughts: z.boolean(),
     biasName: z.string().max(160),
     biasTerms: z.array(z.object({ text: z.string().min(1).max(512), value: z.number().min(-100).max(100) })).max(256),
     logitBias: z.record(z.string().regex(/^\d+$/), z.number().min(-100).max(100)),
+    prefillScope: z.enum(['anthropic', 'all']),
     prefill: z.string().max(40000),
     impersonationPrefill: z.string().max(40000),
     continuePrefill: z.boolean(),
@@ -101,17 +104,20 @@ function accepts(model: Model<Api>, field: keyof typeof samplingFields, mode: Sa
   return field === 'topP' || field === 'frequencyPenalty' || field === 'presencePenalty' || field === 'stop'
 }
 
-// Pi maps native levels to each provider. Compatible endpoints receive the preset's
-// wire value directly, including an explicit 'none' when reasoning is turned off.
+// Pi maps native levels. Compatible endpoints apply their own declared levels to the final payload.
 function nativeThinking(
   model: ResolvedModel,
   effort: CompletionSettings['reasoningEffort'],
   unsupported: string[],
+  adjustments: RequestAdjustment[],
 ): ModelThinkingLevel {
   if (model.provider === 'compatible' || !effort || effort === 'auto') return 'off'
   const requested = effort === 'none' ? 'off' : effort === 'min' ? 'minimal' : effort
   const level = clampThinkingLevel(model, requested)
-  if (level !== requested) unsupported.push('reasoningEffort')
+  if (level !== requested) {
+    unsupported.push('reasoningEffort')
+    adjustments.push({ field: 'reasoning_effort', from: effort, to: level === 'off' ? 'none' : level })
+  }
   return level
 }
 
@@ -119,15 +125,27 @@ export function generationCapabilities(model: ResolvedModel) {
   const optional = (Object.keys(samplingFields) as (keyof typeof samplingFields)[]).filter((key) =>
     accepts(model, key, 'extended'),
   )
+  const compatibility = model.compatibility ?? modelCompatibility(model.id)
+  const samplers =
+    compatibility.sampling === 'omit' ? optional.filter((k) => k === 'stop') : ['temperature', ...optional]
   return {
-    supported: ['contextWindow', 'maxTokens', 'temperature', ...optional],
-    extendedSampling: optional.some((key) => extendedFields.has(key)),
+    supported: ['contextWindow', 'maxTokens', ...samplers],
+    compatibility,
+    supportsReasoningSummary:
+      (compatibility.protocol === 'compatible' || compatibility.protocol === 'openrouter') &&
+      compatibility.efforts?.length !== 0,
+    input: model.provider === 'compatible' ? compatibility.input : model.input.includes('image') ? 'image' : 'text',
+    outputCaps: model.outputCaps,
+    ...(model.capacityInfo && {
+      automatic: modelCompatibility(model.id, { reported: model.capacityInfo.reported }, model.connectionProtocol),
+    }),
+    extendedSampling: compatibility.sampling !== 'omit' && optional.some((key) => extendedFields.has(key)),
     contextWindow: model.contextWindow,
     maxTokens: model.maxTokens,
     reasoning: model.reasoning,
     reasoningLevels:
       model.provider === 'compatible'
-        ? undefined
+        ? compatibility.efforts
         : getSupportedThinkingLevels(model).map((level) => (level === 'off' ? 'none' : level)),
     windowSource: model.windowSource,
     outputSource: model.outputSource,
@@ -151,20 +169,39 @@ export function* generationSteps(
   completion: CompletionSettings = {},
 ) {
   const output = settings.maxTokens ?? preferences.maxTokens
+  if (completion.prefillScope === 'anthropic' && model.api !== 'anthropic-messages')
+    completion = { ...completion, prefill: undefined, impersonationPrefill: undefined }
+  const unsupported: string[] = []
+  const adjustments: RequestAdjustment[] = []
+  const chatCompletions = usesCompletionControls(model)
+  if (model.compatibility?.singleChoice && (completion.n ?? 1) > 1) {
+    adjustments.push({ field: 'n', from: completion.n!, to: null })
+    completion = { ...completion, n: undefined }
+  }
+  const stream = !chatCompletions || (completion.stream !== false && (completion.n ?? 1) === 1)
   const budget = limits(
     model,
     output,
     settings.contextWindow,
     structured,
     settings.maxTokens === undefined ? 'preferences' : 'preset',
+    stream,
   )
   if (budget.available <= 0) throw new DomainError('INVALID_GENERATION_BUDGET')
   const options: Pick<SimpleStreamOptions, 'temperature' | 'maxTokens' | 'samplingParams'> = {}
   const temperature = settings.temperature ?? preferences.temperature
   if (temperature != null) options.temperature = temperature
   if (output != null || settings.contextWindow != null) options.maxTokens = budget.output
-  const unsupported: string[] = []
-  const thinking = nativeThinking(model, completion.reasoningEffort, unsupported)
+  if (output != null && budget.output !== output)
+    adjustments.push({ field: 'maxTokens', from: output, to: budget.output })
+  const thinking = nativeThinking(model, completion.reasoningEffort, unsupported, adjustments)
+  // Pi's budget-based Anthropic adapter adds reasoning to the requested length.
+  // The preset reserves a single ceiling for reasoning and visible text together.
+  const budgetedThinking =
+    model.api === 'anthropic-messages' &&
+    thinking !== 'off' &&
+    !(model.compat && 'forceAdaptiveThinking' in model.compat && model.compat.forceAdaptiveThinking)
+  if (budgetedThinking && budget.output < 2048) throw new DomainError('MODEL_THINKING_BUDGET')
   for (const field of Object.keys(samplingFields) as (keyof typeof samplingFields)[]) {
     const value = settings[field]
     if (value === undefined || (Array.isArray(value) && !value.length)) continue
@@ -174,6 +211,16 @@ export function* generationSteps(
     }
     options.samplingParams ??= {}
     options.samplingParams[samplingFields[field]] = value
+  }
+  // Native adapters take controls directly. Compatible endpoints apply the
+  // same constraints after merging the connection's explicit request fields.
+  if (!chatCompletions && model.compatibility) {
+    const { temperature, samplingParams } = options
+    const controls = applyControls({ ...samplingParams, temperature }, model.compatibility, adjustments)
+    if (typeof controls.temperature === 'number') options.temperature = controls.temperature
+    else delete options.temperature
+    if (samplingParams)
+      for (const k of Object.keys(samplingParams)) if (!Object.hasOwn(controls, k)) delete samplingParams[k]
   }
   const createMeter = () =>
     counter
@@ -191,10 +238,27 @@ export function* generationSteps(
     completion = { ...completion, logitBias: { ...bias, ...completion.logitBias } }
   }
   if (model.provider !== 'compatible') {
+    if (chatCompletions) {
+      completion = {
+        ...completion,
+        reasoningEffort: thinking === 'off' ? 'none' : thinking,
+        logitBias: undefined,
+        n: undefined,
+      }
+    }
     for (const k of ['stream', 'n', 'showThoughts', 'logitBias', 'biasTerms'] as const)
-      if (completion[k] !== undefined) unsupported.push(k)
+      if (completion[k] !== undefined && !(chatCompletions && k === 'stream')) unsupported.push(k)
   }
-  return { budget, options, unsupported, completion: { ...completion }, thinking, createMeter }
+  return {
+    budget,
+    options,
+    unsupported,
+    adjustments,
+    completion: { ...completion },
+    thinking,
+    thinkingCeiling: budgetedThinking ? budget.output : undefined,
+    createMeter,
+  }
 }
 
 export type GenerationPlan = ReturnType<typeof planGeneration>

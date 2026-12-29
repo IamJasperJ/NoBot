@@ -42,14 +42,21 @@ export function invalidate(cache: QueryClient, targets?: readonly Resource[], hi
 // Open plugin panels also depend on books and rules that can change without advancing the chat.
 export function useRefresh() {
   const cache = useQueryClient()
-  const [changes, setChanges] = useState({ books: 0, regex: 0 })
+  const [changes, setChanges] = useState({ books: 0, regex: 0, presets: 0, variables: 0 })
   const refresh = useCallback<Refresh>(
     async (targets) => {
       await invalidate(cache, targets)
       const books = !targets || targets.includes('books')
       const regex = !targets || targets.includes('regex')
-      if (books || regex)
-        setChanges((current) => ({ books: current.books + Number(books), regex: current.regex + Number(regex) }))
+      const presets = !targets || targets.includes('presets')
+      const variables = !targets || targets.includes('variables')
+      if (books || regex || presets || variables)
+        setChanges((current) => ({
+          books: current.books + Number(books),
+          regex: current.regex + Number(regex),
+          presets: current.presets + Number(presets),
+          variables: current.variables + Number(variables),
+        }))
     },
     [cache],
   )

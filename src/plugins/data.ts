@@ -1,18 +1,16 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { historyWindow } from '../../shared/generation.ts'
 import type { DataPermission } from '../../shared/plugins.ts'
-import { documentPatch } from '../../shared/variables.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { loreSettings } from '../lore/settings.ts'
 import type { LoreEntry } from '../lore/store.ts'
 import { generationSchema } from '../prompt/generation.ts'
 import { builtins, definitionSchema } from '../prompt/preset.ts'
-import { variableChange } from '../variables/schema.ts'
+import { messageData } from './message-data.ts'
+import { variableData } from './variable-data.ts'
 
 const revision = z.number().int().nonnegative()
-const message = z.strictObject({ id: z.number().int().positive(), text: z.string().min(1).max(80000) })
 // An omitted field must never receive a definition's creation default during a partial update.
 const shape = definitionSchema.shape
 const promptEdit = z.strictObject({
@@ -73,60 +71,30 @@ export function pluginData(
   op: DataPermission,
   args: unknown,
   scriptPreset?: string,
+  permissions: ReadonlySet<DataPermission> = new Set([op]),
 ) {
   const { worldId, id } = chat
   const activePreset = () => store.options(chat).promptPreset ?? store.prompts.worldPreset(worldId)
-  const storage = () => store.variables.documents.plugin(pluginId, signal)
   const books = () => store.books.list(worldId, id).filter((book) => book.linked || book.worldLinked)
   switch (op) {
-    case 'messages.read': {
-      const { limit, through } = z
-        .strictObject({
-          limit: z.number().int().min(1).max(historyWindow).default(128),
-          through: z.number().int().positive().optional(),
-        })
-        .parse(args)
-      const names = store.participants.summary(chat)
-      return {
-        chatId: id,
-        ...store.timeline.pluginHistory(chat, limit, through),
-        members: names.map((m) => ({ name: m.data.name, role: m.controller === 'human' ? 'user' : 'assistant' })),
-      }
-    }
-    case 'messages.write': {
-      const edits = z.array(message).min(1).max(12).parse(args)
-      if (new Set(edits.map((e) => e.id)).size !== edits.length) invalid()
-      return store.transaction(() => {
-        let current = chat
-        for (const change of edits) {
-          store.timeline.actionMessage(current, change.id)
-          current = store.edit(current, change.id, change.text, false).cursor
-        }
-        return current.revision
-      })
-    }
+    case 'messages.read':
+    case 'messages.write':
+      return messageData(store, chat, op, args, permissions)
     case 'variables.read':
-      return store.variables
-        .read(chat)
-        .entries.filter((v) => v.characterId === null)
-        .map(({ name, value }) => ({ name, value }))
-    case 'variables.write': {
-      const changes = z
-        .array(variableChange.omit({ characterId: true }))
-        .min(1)
-        .max(64)
-        .parse(args)
-      return store.variables.updateMany(
-        chat,
-        changes.map((change) => ({ ...change, characterId: null })),
-      ).revision
-    }
+    case 'variables.write':
+    case 'documents.read':
+    case 'documents.write':
+    case 'characterVariables.read':
+    case 'characterVariables.write':
+    case 'global.read':
+    case 'global.write':
     case 'storage.read':
-      return storage().read(worldId)
-    case 'storage.write': {
-      const { token, patch } = z.strictObject({ token: z.string().max(256), patch: documentPatch }).parse(args)
-      return storage().update(worldId, token, patch).token
-    }
+    case 'storage.write':
+      return variableData(store, chat, op, args, permissions, pluginId, signal)
+    case 'prompt.inject':
+    case 'messages.swipes':
+    case 'messages.delete':
+      return invalid()
     case 'preset.read': {
       const { scripts: include } = z.strictObject({ scripts: z.boolean().optional() }).parse(args)
       const { id, revision, builtin, preset } = store.prompts.get(activePreset())
@@ -209,12 +177,17 @@ export function pluginData(
       return result
     }
     case 'books.write': {
-      const item = z.strictObject({ entry: z.string().uuid(), content: z.string().trim().min(1).max(12000) })
+      const item = z.strictObject({
+        entry: z.string().uuid(),
+        content: z.string().trim().min(1).max(65536),
+        enabled: z.boolean().optional(),
+        title: z.string().trim().max(120).optional(),
+      })
       const target = z.strictObject({ book: z.string().uuid(), revision })
       const patch = z
         .union([target.extend(item.shape), target.extend({ changes: z.array(item).min(1).max(64) })])
         .parse(args)
-      const changes = 'changes' in patch ? patch.changes : [{ entry: patch.entry, content: patch.content }]
+      const changes = 'changes' in patch ? patch.changes : [patch]
       if (new Set(changes.map((c) => c.entry)).size !== changes.length) invalid()
       return store.transaction(() => {
         if (!books().some((i) => i.id === patch.book && i.linked)) invalid()
@@ -227,7 +200,12 @@ export function pluginData(
             patch.book,
             version,
             change.entry,
-            { ...entry, content: change.content },
+            {
+              ...entry,
+              content: change.content,
+              enabled: change.enabled ?? entry.enabled,
+              title: change.title ?? entry.title,
+            },
             id,
           ).revision
         }

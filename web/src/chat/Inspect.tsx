@@ -221,14 +221,14 @@ type PreviewData = ReturnType<ChatSession['preview']>
 
 // Build the JSON view only when opened. It shares the same prompt snapshot and never loads image bytes.
 function requestJSON(data: PreviewData) {
-  const messages = data.messages.map(({ role, name, content, images, parts, ordered }) => {
+  const messages = data.messages.map(({ role, name, content, images, parts, ordered, prefix }) => {
     if (ordered)
       return {
         role,
         name,
         content: ordered.map((p) => (p.type === 'text' ? p : { type: 'image_url', image_url: { url: p.url } })),
       }
-    if (!parts && !images?.length) return { role, name, content }
+    if (!parts && !images?.length) return { role, name, content, prefix }
     const text = parts ?? (content ? [content] : [])
     return {
       role,
@@ -327,7 +327,7 @@ function RequestPreview({ chat, operation }: { chat: Chat; operation: Operation 
       `${chatPath(chat)}/prompt-preview`,
       'POST',
       {
-        browser: await generationContext(chat, operation),
+        browser: await generationContext(chat, operation, s),
         revision: chat.cursor.revision,
         operation,
       },

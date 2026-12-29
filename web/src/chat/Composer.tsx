@@ -250,6 +250,7 @@ export function Composer({
         />
         {running ? (
           <IconButton
+            key="stop"
             className="send-message"
             label={t('停止')}
             icon={faCircleStop}
@@ -259,6 +260,7 @@ export function Composer({
           />
         ) : (
           <IconButton
+            key="send"
             type="submit"
             form={formId}
             className="send-message"

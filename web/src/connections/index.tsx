@@ -11,6 +11,7 @@ import {
 import { useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import type { Endpoint } from '../../../shared/endpoints.ts'
+import type { ProbeResult } from '../../../src/runtime/probe.ts'
 import { currentSession } from '../accounts/session.ts'
 import { hasDisplayProjection, type PanelProps, request, useAction, useData } from '../api.ts'
 import { useConfirm } from '../Confirm.tsx'
@@ -20,6 +21,7 @@ import { Credentials, type Editing, Login } from './Credentials.tsx'
 import { type Catalog, describe, split, useCatalog, useDiscovery, useModelBinding } from './catalog.ts'
 import { ModelLimits } from './ModelLimits.tsx'
 import { Sharing } from './Sharing.tsx'
+import { Adjustments, WireDetails } from './WireDetails.tsx'
 import './connections.css'
 
 export function Connections(props: PanelProps) {
@@ -43,6 +45,7 @@ function ConnectionsPanel({ props, catalog }: { props: PanelProps; catalog: Cata
   const [choice, select] = useState(active)
   const [editing, edit] = useState<Editing>()
   const [details, showDetails] = useState(false)
+  const [probe, setProbe] = useState<{ key: string; value: ProbeResult }>()
   const [started, start] = useState<string>()
   const login = started ?? catalog.pending
   const cache = useQueryClient()
@@ -53,6 +56,25 @@ function ConnectionsPanel({ props, catalog }: { props: PanelProps; catalog: Cata
   const publicModel = id === 'shared'
   const configured = publicModel ? shared.some((p) => p.id === name) : !!(endpoint || provider?.configured)
   const model = `${id}/${name.trim()}`
+  const probeKey = [
+    model,
+    endpoint?.revision,
+    chat?.options.promptPreset ?? props.world.promptPreset,
+    props.world.world.id,
+  ].join('|')
+  const checked = probe?.key === probeKey ? probe.value : undefined
+  function test(mode: ProbeResult['mode']) {
+    setProbe(undefined)
+    const body = { model, mode, ...(mode !== 'connect' && { worldId: props.world.world.id, chatId: chat?.cursor.id }) }
+    run(
+      () => request<ProbeResult>('/providers/test', 'POST', body),
+      (value) => {
+        if (mode === 'connect' && value.ok) props.notify(t('连接正常'))
+        setProbe({ key: probeKey, value })
+      },
+      [],
+    )
+  }
   const valid = configured && !!name.trim() && !/\s/.test(name.trim()) && model.length <= 200
   const limits = useData<Pick<Endpoint, 'contextWindow' | 'maxTokens'>>(
     (provider || publicModel) && !compatible && name && !editing
@@ -306,7 +328,8 @@ function ConnectionsPanel({ props, catalog }: { props: PanelProps; catalog: Cata
       </section>
       {endpoint && valid && (
         <ModelLimits
-          key={`${model}/${endpoint.revision}/${discover.dataUpdatedAt}`}
+          key={`${model}/${endpoint.revision}`}
+          discovering={discover.isFetching}
           endpoint={endpoint}
           model={name.trim()}
           props={props}
@@ -326,11 +349,7 @@ function ConnectionsPanel({ props, catalog }: { props: PanelProps; catalog: Cata
         <Sharing key={endpoint.id} endpoint={endpoint} model={valid ? name.trim() : ''} props={props} />
       )}
       <footer className="row connection-actions">
-        <button
-          type="button"
-          disabled={disabled || !valid}
-          onClick={() => run(() => request('/providers/test', 'POST', { model }), t('连接正常'), [])}
-        >
+        <button type="button" disabled={disabled || !valid} onClick={() => test('connect')}>
           {t('测试连接')}
         </button>
         <button
@@ -360,6 +379,38 @@ function ConnectionsPanel({ props, catalog }: { props: PanelProps; catalog: Cata
           </>
         )}
       </footer>
+      <div className="stack connection-probe">
+        <div className="row">
+          <button type="button" disabled={disabled || !valid} onClick={() => test('check')}>
+            {t('检查预设')}
+          </button>
+          <button type="button" disabled={disabled || !valid} onClick={() => test('generate')}>
+            {t('验证生成')}
+          </button>
+        </div>
+        <small>{t('检查预设仅在本地计算。验证生成用当前预设的参数发一条测试请求，最多 512 Token，可能计费。')}</small>
+        <small>{t('测试使用合成消息，不发送聊天、角色或预设正文，不执行工具和脚本。')}</small>
+        {checked && (
+          <div className="stack" role={checked.ok ? 'status' : 'alert'}>
+            <strong>
+              {checked.error ?? t(checked.mode === 'check' ? '静态检查完成，未请求模型' : '模型已返回正文')}
+            </strong>
+            <small>
+              {checked.preset && `${checked.preset} · `}
+              {t('回复上限')} {checked.output}
+              {checked.providerStatus && ` · HTTP ${checked.providerStatus}`}
+              {checked.code && ` · ${checked.code}`}
+            </small>
+            <WireDetails sent={checked.sent} received={checked.received} />
+            <Adjustments values={checked.adjustments} />
+            {!!checked.unsupported.length && (
+              <small>
+                {t('未采用参数')} · {checked.unsupported.join(', ')}
+              </small>
+            )}
+          </div>
+        )}
+      </div>
       <div className="model-summary">
         <div className="row muted">
           <span className={configured ? 'key-ok' : 'key-missing'} aria-hidden="true">

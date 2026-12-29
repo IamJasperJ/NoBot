@@ -184,3 +184,169 @@ test('An alias without declared limits follows its preset until a model override
   await nav('生成设置')
   await panel.getByText(/有效窗口 200000 · 预留回复 30000/).waitFor()
 })
+
+test('A custom routing alias keeps model-specific compatibility, shows adjustments and never modifies the preset', async (t) => {
+  const calls = []
+  const { page, post, base, modelURL } = await fixture(t, async (req, res) => {
+    if (req.url.endsWith('/models'))
+      return res.end(JSON.stringify({ data: [{ id: 'custom' }, { id: 'claude-sonnet-5-6' }] }))
+    let body = ''
+    for await (const part of req.setEncoding('utf8')) body += part
+    calls.push(JSON.parse(body))
+    const chunk = {
+      id: 'chat',
+      object: 'chat.completion.chunk',
+      created: 1,
+      model: 'custom',
+      choices: [{ index: 0, delta: { role: 'assistant', content: 'Delivered' }, finish_reason: 'stop' }],
+    }
+    res
+      .writeHead(200, { 'content-type': 'text/event-stream' })
+      .end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`)
+  })
+  const ep = await post('/endpoints', { name: 'Local gateway', baseUrl: modelURL, auth: 'none' })
+  const { id } = await post('/prompt-presets/import', {
+    source: {
+      name: 'Story',
+      main_prompt: 'Story',
+      temperature: 1.3,
+      top_p: 1,
+      reasoning_effort: 'medium',
+      assistant_prefill: 'Standalone',
+      prompts: [{ identifier: 'ending', role: 'assistant', content: 'Begin' }],
+      prompt_order: [{ order: [{ identifier: 'chatHistory' }, { identifier: 'ending' }] }],
+    },
+  })
+  await post('/app-settings', { model: `${ep.id}/custom` }, 'PATCH')
+  const chat = await post('/worlds/1/chats', { roster: { actors: [], muted: [] }, options: { promptPreset: id } })
+  const panel = page.locator('aside.left')
+  const button = (name, scope = page) => scope.getByRole('button', { name, exact: true })
+  const field = (name) => panel.getByRole('combobox', { name, exact: true })
+  async function open() {
+    await button('连接与模型', page.locator('nav')).click()
+    await button('custom', panel).waitFor()
+    await panel.getByText('当前模型设置', { exact: true }).click()
+    await panel.getByText('请求兼容性', { exact: true }).click()
+  }
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.goto(base)
+  await open()
+  await field('末条助手消息').selectOption('user')
+  await field('采样兼容性').selectOption('omit')
+  await field('支持的推理档位').selectOption('custom')
+  await panel.getByRole('checkbox', { name: 'low', exact: true }).check()
+  await panel.getByRole('checkbox', { name: 'high', exact: true }).check()
+  assert.ok(await panel.locator('.model-limits').evaluate((el) => el.scrollWidth <= el.clientWidth + 1))
+  await button('保存模型设置', panel).click()
+  await page.getByText('模型设置已保存', { exact: true }).waitFor()
+  await page.reload()
+  await open()
+  assert.equal(await field('末条助手消息').inputValue(), 'user')
+  assert.equal(await field('采样兼容性').inputValue(), 'omit')
+  assert.ok(await panel.getByRole('checkbox', { name: 'high', exact: true }).isChecked())
+  await button('关闭面板').click()
+  await page.locator('textarea.draft').fill('Hello')
+  await button('写作工具').click()
+  await button('预览提示词').click()
+  const sheet = page.getByRole('dialog', { name: '预览提示词' })
+  await sheet.getByText('请求兼容性调整', { exact: true }).waitFor()
+  assert.match(await sheet.innerText(), /assistant → user/)
+  assert.match(await sheet.innerText(), /reasoning_effort · medium → low/)
+  await sheet.getByText('请求 JSON', { exact: true }).click()
+  const expected = JSON.parse(await sheet.locator('pre').textContent())
+  assert.equal(expected.messages.at(-1).role, 'user')
+  assert.equal(expected.messages.at(-1).content, 'Begin')
+  assert.equal(expected.temperature, undefined)
+  assert.equal(expected.top_p, undefined)
+  assert.equal(calls.length, 0)
+  await button('关闭').click()
+  await button('发送').click()
+  await page.locator('article[data-id] .prose').getByText('Delivered').waitFor()
+  assert.deepEqual(calls, [expected])
+  const saved = await (await apiFetch(`${base}/api/prompt-presets/${id}`)).json()
+  assert.equal(saved.preset.completion.prefill, 'Standalone')
+  assert.equal(saved.preset.completion.prefillScope, 'anthropic')
+  assert.equal(saved.preset.generation.temperature, 1.3)
+  const { messages } = await (await apiFetch(`${base}/api/worlds/1/chats/${chat.id}`)).json()
+  assert.deepEqual(
+    messages.map((row) => row.content),
+    ['Hello', 'Delivered'],
+  )
+})
+
+test('Preset checks are offline and a manual probe displays reasoning-only failures without sending private text', async (t) => {
+  const calls = []
+  const { page, post, base, modelURL } = await fixture(t, async (req, res) => {
+    if (req.url.endsWith('/models')) return res.end(JSON.stringify({ data: [{ id: 'route' }] }))
+    let body = ''
+    for await (const chunk of req.setEncoding('utf8')) body += chunk
+    calls.push(JSON.parse(body))
+    const delta = {
+      role: 'assistant',
+      ...(calls.length === 1 ? { reasoning_content: 'never display' } : { content: 'OK' }),
+    }
+    res
+      .writeHead(200, { 'Content-Type': 'text/event-stream' })
+      .end(`data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`)
+  })
+  const listing = Promise.withResolvers()
+  await page.route(
+    '**/api/providers/*/models',
+    async (route) => {
+      await listing.promise
+      await route.fallback()
+    },
+    { times: 1 },
+  )
+  const endpoint = await post('/endpoints', {
+    name: 'My server',
+    baseUrl: modelURL,
+    auth: 'none',
+    protocol: 'openrouter',
+  })
+  const { id } = await post('/prompt-presets/import', {
+    source: {
+      main_prompt: 'private setup',
+      prompts: [{ identifier: 'ending', role: 'assistant', content: 'private opening' }],
+      prompt_order: [{ order: [{ identifier: 'chatHistory' }, { identifier: 'ending' }] }],
+      reasoning_effort: 'high',
+    },
+  })
+  const model = `${endpoint.id}/route`
+  const chat = await post('/worlds/1/chats', {
+    roster: { actors: [], muted: [] },
+    options: { model, promptPreset: id },
+  })
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.goto(base)
+  const panel = page.locator('aside.left')
+  const click = (name, scope = panel) => scope.getByRole('button', { name, exact: true }).click()
+  const select = (name) => panel.getByRole('combobox', { name, exact: true })
+  await click('连接与模型', page.locator('nav'))
+  await panel.getByText('当前模型设置', { exact: true }).click()
+  listing.resolve()
+  await panel.getByText('请求兼容性', { exact: true }).click()
+  await select('模型请求协议').selectOption('deepseek')
+  await select('回复长度字段').selectOption('max_tokens')
+  await select('输入能力').selectOption('text')
+  await click('保存模型设置')
+  await page.getByText('模型设置已保存', { exact: true }).waitFor()
+  await click('检查预设')
+  await panel.getByText('静态检查完成，未请求模型', { exact: true }).waitFor()
+  assert.equal(calls.length, 0)
+  const results = panel.locator('.connection-probe')
+  assert.match(await results.innerText(), /prefix=true/)
+  await click('验证生成')
+  await results.getByText(/REASONING_ONLY_REPLY/).waitFor()
+  assert.doesNotMatch(await results.innerText(), /never display|private opening/)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].messages.at(-1).prefix, true)
+  assert.equal(calls[0].thinking.type, 'enabled')
+  assert.doesNotMatch(JSON.stringify(calls), /private opening|private setup/)
+  await click('验证生成')
+  await results.getByText('模型已返回正文', { exact: true }).waitFor()
+  assert.equal(calls.length, 2)
+  assert.ok(await results.evaluate((e) => e.scrollWidth <= e.clientWidth + 1))
+  const saved = await (await apiFetch(`${base}/api/worlds/1/chats/${chat.id}`)).json()
+  assert.deepEqual(saved.messages, [])
+})

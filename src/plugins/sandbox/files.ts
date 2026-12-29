@@ -1,5 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs'
+import {
+  type BigIntStats,
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+} from 'node:fs'
 import { link, lstat, open, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { z } from 'zod'
@@ -27,6 +36,19 @@ function deny(): never {
   throw new DomainError('PLUGIN_CAPABILITY_DENIED')
 }
 
+// 部分平台不支持 O_NOFOLLOW。只读取与目录项标识一致的普通文件。
+function verifyFile(entry: BigIntStats, opened: BigIntStats, limit: number) {
+  if (
+    !entry.isFile() ||
+    !opened.isFile() ||
+    entry.dev !== opened.dev ||
+    entry.ino !== opened.ino ||
+    opened.nlink !== 1n ||
+    opened.size > limit
+  )
+    deny()
+}
+
 // Package source is loaded by the host only. It is never part of a plugin's writable root.
 export function packageText(directory: string, file: string, limit: number) {
   if (
@@ -35,10 +57,12 @@ export function packageText(directory: string, file: string, limit: number) {
     !lstatSync(dirname(directory)).isDirectory()
   )
     deny()
-  const fd = openSync(join(directory, file), readFlags)
+  const path = join(directory, file)
+  const entry = lstatSync(path, { bigint: true })
+  if (!entry.isFile()) deny()
+  const fd = openSync(path, readFlags)
   try {
-    const st = fstatSync(fd)
-    if (!st.isFile() || st.nlink !== 1 || st.size > limit) deny()
+    verifyFile(entry, fstatSync(fd, { bigint: true }), limit)
     return readFileSync(fd, 'utf8')
   } finally {
     closeSync(fd)
@@ -61,11 +85,13 @@ export function pluginFiles(parent: string, id: string) {
       deny()
   }
   async function read(file: string) {
-    const handle = await open(join(directory, file), readFlags)
+    const path = join(directory, file)
+    const entry = await lstat(path, { bigint: true })
+    if (!entry.isFile()) deny()
+    const handle = await open(path, readFlags)
     try {
-      const meta = await handle.stat()
+      verifyFile(entry, await handle.stat({ bigint: true }), maxBytes)
       verify()
-      if (!meta.isFile() || meta.nlink !== 1 || meta.size > maxBytes) deny()
       return await handle.readFile('utf8')
     } finally {
       await handle.close()

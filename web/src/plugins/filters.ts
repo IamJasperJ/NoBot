@@ -3,13 +3,16 @@ import { z } from 'zod'
 import {
   type BrowserContext,
   describeOperation,
+  injectedPrompts,
   type Operation,
+  projectsDialogue,
+  promptInjections,
   type TurnProjection,
   turnProjection,
 } from '../../../shared/generation.ts'
+import { type PromptAnswer, type PromptStage, promptAnswer } from '../../../shared/prompt-channel.ts'
 import type { Chat } from '../api.ts'
 import type { useT } from '../i18n.ts'
-import { waitForPanels } from './automatic.ts'
 
 const tags = z
   .array(
@@ -26,17 +29,29 @@ const tags = z
   )
   .max(24)
 export type Tag = z.infer<typeof tags>[number] & { caseSensitive?: boolean }
+type PromptHandler = (stage: PromptStage, turn: string, revision: number) => Promise<PromptAnswer>
+export type OpenPrompt = (
+  revision: number,
+  signal: AbortSignal,
+  handle: PromptHandler,
+) => Promise<{ id: string; token: string }>
 type Binding = {
   plugin: string
-  preset: boolean
+  preset?: string
+  world: number
   history: boolean
   port: MessagePort
-  authorize: (revision: number) => Promise<{ token: string }>
+  authorize: (revision: number, signal: AbortSignal) => Promise<{ token: string }>
+  grantInjections?: () => Promise<{ token: string }>
+  restart: () => void
+  openPrompt?: OpenPrompt
   signal: AbortSignal
   t: ReturnType<typeof useT>
   chat: number
   display?: Tag[]
   prepare: boolean
+  injections: boolean
+  prompt: boolean
 }
 const active = new Map<MessagePort, Binding>()
 const listeners = new Set<() => void>()
@@ -56,8 +71,8 @@ function subscribe(fn: () => void) {
 export function useDisplay(chat: number) {
   return useSyncExternalStore(subscribe, () => rules.get(chat))
 }
-export function attach(binding: Omit<Binding, 'prepare'>) {
-  active.set(binding.port, { ...binding, prepare: false })
+export function attach(binding: Omit<Binding, 'prepare' | 'prompt' | 'injections'>) {
+  active.set(binding.port, { ...binding, prepare: false, prompt: false, injections: false })
   return () => {
     const previous = active.get(binding.port)
     active.delete(binding.port)
@@ -74,14 +89,25 @@ export function register(port: MessagePort, filters: readonly string[], name: un
     publish()
     return true
   }
-  if (name !== 'dialogue' || typeof value !== 'boolean') return false
-  binding.prepare = value
+  if (typeof value !== 'boolean') return false
+  if (name === 'dialogue') binding.prepare = value
+  else if (name === 'injections' && binding.grantInjections) binding.injections = value
+  else if (name === 'prompt' && binding.openPrompt) binding.prompt = value
+  else return false
   return true
 }
 
-function transform(binding: Binding, value: TurnProjection, revision: number, preview: boolean, operation: Operation) {
-  const { port, signal, t } = binding
-  return new Promise<TurnProjection>((resolve, reject) => {
+// Each callback has a private reply port, even when several turns overlap.
+function invoke(
+  binding: Binding,
+  signal: AbortSignal,
+  name: 'dialogue' | 'prompt' | 'injections',
+  value: unknown,
+  meta: object,
+) {
+  const { port, t } = binding
+  signal.throwIfAborted()
+  return new Promise<unknown>((resolve, reject) => {
     const { port1, port2 } = new MessageChannel()
     const cleanup = () => {
       clearTimeout(timer)
@@ -92,50 +118,119 @@ function transform(binding: Binding, value: TurnProjection, revision: number, pr
       cleanup()
       reject(new Error(message))
     }
-    const stop = () => fail(t('插件已停止，请重新发送。'))
-    const timer = setTimeout(() => fail(t('插件处理对话超时。')), 3500)
-    signal.addEventListener('abort', stop, { once: true })
-    port1.onmessage = ({ data }) => {
-      const result = turnProjection.safeParse(data?.projection)
-      if (
-        !result.success ||
-        !!value.dialogue !== !!result.data.dialogue ||
-        value.dialogue?.previous?.id !== result.data.dialogue?.previous?.id ||
-        result.data.dialogue?.text.trim() === '' ||
-        result.data.dialogue?.previous?.text.trim() === '' ||
-        (result.data.history && !binding.history)
-      )
-        return fail(t('插件返回的对话格式无效。'))
-      cleanup()
-      resolve({ dialogue: result.data.dialogue, history: result.data.history ?? value.history })
+    // A discarded reply port cannot cancel arbitrary JavaScript. Discard the
+    // entire sandbox if the callback is still running when its owner leaves.
+    function interrupt(message: string) {
+      fail(message)
+      if (binding.preset && !binding.signal.aborted) binding.restart()
     }
-    port.postMessage(
-      {
-        type: 'prepare',
-        value: value.dialogue,
-        history: binding.history ? value.history : undefined,
-        operation: describeOperation(operation),
-        revision,
-        preview,
-      },
-      [port2],
-    )
+    const stop = () => interrupt(t('插件已停止，请重新发送。'))
+    const timer = setTimeout(() => interrupt(t('插件处理对话超时。')), name === 'prompt' ? 12000 : 3500)
+    signal.addEventListener('abort', stop, { once: true })
+    port1.onmessageerror = () => fail(t('插件返回的对话格式无效。'))
+    port1.onmessage = ({ data }) => {
+      cleanup()
+      resolve(data?.value)
+    }
+    port.postMessage({ type: 'filter', name, value, meta }, [port2])
   })
+}
+
+async function transform(binding: Binding, value: TurnProjection, meta: object, signal: AbortSignal) {
+  const { dialogue: input, ...context } = value
+  const raw = await invoke(binding, signal, 'dialogue', input ?? {}, binding.history ? { ...meta, ...context } : meta)
+  const invalid = () => new Error(binding.t('插件返回的对话格式无效。'))
+  if (!raw || typeof raw !== 'object' || Object.getPrototypeOf(raw) !== Object.prototype) throw invalid()
+  const { history, retain, omitEarlier, ...dialogue } = raw as Omit<TurnProjection, 'dialogue'>
+  const result = turnProjection.safeParse({
+    history,
+    retain,
+    omitEarlier,
+    dialogue: Object.keys(dialogue).length ? dialogue : undefined,
+  })
+  if (
+    !result.success ||
+    !!input !== !!result.data.dialogue ||
+    input?.previous?.id !== result.data.dialogue?.previous?.id ||
+    result.data.dialogue?.text.trim() === '' ||
+    result.data.dialogue?.previous?.text.trim() === '' ||
+    ((history || retain || omitEarlier) && !binding.history) ||
+    (value.omitEarlier && omitEarlier && value.omitEarlier.length !== omitEarlier.length)
+  )
+    throw invalid()
+  const keep = { ...value.retain }
+  for (const role of ['user', 'assistant'] as const) {
+    const count = result.data.retain?.[role]
+    if (count !== undefined) keep[role] = Math.min(keep[role] ?? count, count)
+  }
+  const prior = value.omitEarlier
+  const next = result.data.omitEarlier
+  return {
+    omitEarlier: prior && next ? next.replaceAll('0', (_, i) => prior[i]!) : (next ?? prior),
+    dialogue: result.data.dialogue,
+    history: result.data.history ?? value.history,
+    retain: Object.keys(keep).length ? keep : undefined,
+  }
+}
+
+function matchingPanels(chat: Chat) {
+  const { id, worldId } = chat.cursor
+  return [...active.values()]
+    .filter((b) => b.world === worldId && b.chat === id && (!b.preset || b.preset === chat.scriptPreset?.id))
+    .sort((a, b) => Number(!!b.preset) - Number(!!a.preset) || a.plugin.localeCompare(b.plugin, 'en'))
+}
+
+const batch = z.strictObject({ prompts: promptInjections, receipt: z.number().int().nonnegative() })
+export async function collectInjections(chat: Chat, preview: boolean, signal: AbortSignal) {
+  const bindings = matchingPanels(chat).filter((b) => b.injections)
+  if (!bindings.length) return
+  const batches = await Promise.all(
+    bindings.map(async (binding) => {
+      const stopped = AbortSignal.any([signal, binding.signal])
+      const raw = await invoke(binding, stopped, 'injections', {}, { revision: chat.cursor.revision, preview })
+      const read = batch.safeParse(raw)
+      if (!read.success) throw new Error(binding.t('插件返回的对话格式无效。'))
+      const { receipt, prompts } = read.data
+      const grant = prompts.length ? await binding.grantInjections!() : undefined
+      stopped.throwIfAborted()
+      return { binding, receipt, grant, prompts }
+    }),
+  )
+  const result = injectedPrompts.safeParse(
+    batches.flatMap(({ grant, prompts }) => (grant ? [{ ...grant, prompts }] : [])),
+  )
+  if (!result.success) throw new Error(bindings[0]!.t('插件返回的对话格式无效。'))
+  return {
+    injections: result.data.length ? result.data : undefined,
+    accepted() {
+      if (preview) return
+      for (const { binding, receipt } of batches)
+        binding.port.postMessage({ type: 'event', name: 'injections.accepted', detail: { receipt } })
+    },
+  }
 }
 
 export async function projection(
   chat: Chat,
   operation: Operation,
   preview: boolean,
+  turnSignal: AbortSignal,
 ): Promise<BrowserContext['projection']> {
   const text = operation.type === 'ask' && operation.text.trim() ? operation.text : undefined
-  if (!text && !['retry', 'continue', 'follow'].includes(operation.type)) return
-  if (chat.scriptPreset) await waitForPanels(chat.cursor.id)
-  const bindings = [...active.values()].filter((b) => b.chat === chat.cursor.id && b.prepare && (text || b.history))
-  if (!bindings.length) return
-  // Preset transformations run before chat extensions. Never depend on iframe startup order.
-  bindings.sort((a, b) => Number(b.preset) - Number(a.preset) || a.plugin.localeCompare(b.plugin, 'en'))
-  const grants = await Promise.all(bindings.map((b) => b.authorize(chat.cursor.revision)))
+  if (!projectsDialogue(operation)) return
+  turnSignal.throwIfAborted()
+  const { revision } = chat.cursor
+  const matching = matchingPanels(chat)
+  const prompts = matching.filter((b) => b.prompt)
+  const prompt = prompts[0]
+  if (prompt && prompts.length > 1) throw new Error(prompt.t('同一会话只能由一个预设插件处理最终请求。'))
+  const bindings = matching.filter((b) => b.prepare && (text || (operation.type !== 'ask' && b.history)))
+  if (bindings.length && operation.type === 'auto' && operation.count > 1)
+    throw new Error(bindings[0]!.t('历史处理插件仅支持单次接话。请将回复条数设为 1。'))
+  if (!bindings.length && !prompt) return
+  const meta = { revision, preview, operation: describeOperation(operation) }
+  const signal = AbortSignal.any([turnSignal, ...bindings.map((b) => b.signal), ...(prompt ? [prompt.signal] : [])])
+  const grants = await Promise.all(bindings.map((b) => b.authorize(revision, signal)))
   const last = chat.messages.at(-1)
   const previous =
     last &&
@@ -147,14 +242,23 @@ export async function projection(
       ? { id: last.id, text: last.content }
       : undefined
   let value: TurnProjection = { dialogue: text ? { text, previous } : undefined }
-  for (const binding of bindings) {
-    binding.signal.throwIfAborted()
-    value = await transform(binding, value, chat.cursor.revision, preview, operation)
-  }
+  for (const binding of bindings) value = await transform(binding, value, meta, signal)
   const { dialogue, history } = value
   if (dialogue && dialogue.previous?.text === previous?.text) delete dialogue.previous
   if (dialogue && dialogue.text === text && !dialogue.previous) delete value.dialogue
-  if (!value.dialogue && !history?.length) return
-  for (const binding of bindings) binding.signal.throwIfAborted()
-  return { tokens: grants.map((g) => g.token), ...value }
+  if (!value.dialogue && !history && !value.retain && !value.omitEarlier && !prompt) return
+  const tokens = new Set(grants.map((g) => g.token))
+  let channel: string | undefined
+  if (prompt) {
+    const ticket = await prompt.openPrompt!(revision, signal, async (stage, turn, revision) => {
+      if (!prompt.prompt) throw new Error(prompt.t('插件已停止，请重新发送。'))
+      const reply = promptAnswer.safeParse(await invoke(prompt, signal, 'prompt', stage, { ...meta, turn, revision }))
+      if (!reply.success || reply.data.stage !== stage.stage) throw new Error(prompt.t('插件返回的对话格式无效。'))
+      return reply.data
+    })
+    channel = ticket.id
+    tokens.add(ticket.token)
+  }
+  signal.throwIfAborted()
+  return { tokens: [...tokens], channel, ...value }
 }

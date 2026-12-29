@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { messageImages } from './images.ts'
 
+export const presetRunnerId = 'nobot.scripts'
 export const pluginId = z
   .string()
   .regex(/^[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)*$/)
@@ -282,6 +283,15 @@ export const frontendEvents = [
 ] as const
 export type FrontendEvent = (typeof frontendEvents)[number]
 export const dataPermissions = [
+  'prompt.inject',
+  'messages.swipes',
+  'messages.delete',
+  'documents.read',
+  'documents.write',
+  'characterVariables.read',
+  'characterVariables.write',
+  'global.read',
+  'global.write',
   'messages.read',
   'messages.write',
   'variables.read',
@@ -296,6 +306,7 @@ export const dataPermissions = [
   'storage.write',
 ] as const
 export type DataPermission = (typeof dataPermissions)[number]
+export const promptPermissions = ['messages.read', 'preset.read', 'books.read', 'regex.read'] as const
 export const panelCall = z.strictObject({
   revision: z.number().int().nonnegative(),
   op: z.enum(dataPermissions),
@@ -324,16 +335,24 @@ export const pluginPanel = z
       .refine((keys) => new Set(keys).size === keys.length)
       .default([]),
     filters: z
-      .array(z.enum(['dialogue', 'history', 'display']))
-      .max(3)
+      .array(z.enum(['dialogue', 'history', 'display', 'prompt', 'injections']))
+      .max(5)
       .optional(),
     permissions: panelAccess.optional(),
     start: z.literal('preset').optional(),
     events: z.array(z.enum(frontendEvents)).max(frontendEvents.length).optional(),
   })
   .refine((p) => !p.start || p.permissions?.includes('preset.read'))
+  .refine(
+    (p) =>
+      !p.filters?.includes('prompt') ||
+      (p.start === 'preset' && promptPermissions.every((k) => p.permissions?.includes(k))),
+  )
   .refine((p) => !p.filters?.includes('history') || p.filters.includes('dialogue'))
-  .refine((p) => !!p.html.trim() && (!p.filters?.length || p.permissions?.includes('messages.read')))
+  .refine((p) => !p.filters?.includes('injections') || p.permissions?.includes('prompt.inject'))
+  .refine(
+    (p) => !!p.html.trim() && (!p.filters?.some((f) => f !== 'injections') || p.permissions?.includes('messages.read')),
+  )
 export type PluginPanel = z.infer<typeof pluginPanel>
 export type PluginView = PluginManifest &
   PluginChange & {

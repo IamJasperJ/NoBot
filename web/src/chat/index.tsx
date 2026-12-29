@@ -143,11 +143,14 @@ export default function ChatView({
       setSaving(false)
     }
   }
-  function generate(op: Operation, expectedModel?: string) {
+  function generate(op: Operation, expectedModel?: string, command?: { source?: Draft }) {
     if (disabled) return
     close()
-    if (op.type === 'ask') setOutgoing({ draft: buffer.submit(), parent: leaf, createdAt: Date.now() })
-    void run.start(op, expectedModel)
+    if (op.type === 'ask') {
+      const draft: Draft = command ? { mode: 'ask', text: op.text, images: op.images } : buffer.submit()
+      setOutgoing({ draft, parent: leaf, createdAt: Date.now() })
+    }
+    void run.start(op, expectedModel, command)
   }
   const shortcut = useEffectEvent((event: KeyboardEvent) => {
     if (inactive || modal || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
@@ -476,7 +479,7 @@ export default function ChatView({
             busy={busy}
             buffer={buffer}
             generate={generate}
-            follow={run.followCommand}
+            generateCommand={(op, source) => generate(op, undefined, { source })}
             refresh={refreshChat}
             invalidateHistory={timeline.invalidateHistory}
             choose={(target) => (target === leaf ? close() : choose(target))}

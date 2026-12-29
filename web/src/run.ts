@@ -6,10 +6,10 @@ import { type Chat, chatPath, type PanelProps, request } from './api.ts'
 import type { Draft, DraftBuffer } from './chat/drafts.ts'
 import { type LiveText, liveText } from './chat/stream.ts'
 import { useT } from './i18n.ts'
-import { generationContext } from './macro-view.ts'
+import { prepareGeneration } from './macro-view.ts'
 import { syncRun } from './queries/resume.ts'
 
-type Submission = { operation?: Operation; revision: number; draft?: Draft; command?: Draft }
+type Submission = { operation: Operation; revision: number; draft?: Draft; command?: { source?: Draft } }
 export type RunFailure = Pick<Progress, 'id' | 'model' | 'operation' | 'error' | 'diagnostic' | 'completedReplies'> & {
   submission?: Submission
 }
@@ -37,6 +37,8 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
   const [stopping, stop] = useState(false)
   const [reconnecting, reconnect] = useState(false)
   const submitted = useRef<Submission | null>(null)
+  const turn = useRef<{ controller: AbortController; posted: boolean } | null>(null)
+  useEffect(() => () => turn.current?.controller.abort(), [])
   const [failure, setFailure] = useState<RunFailure>()
   const finished = useRef<string | undefined>(undefined)
   const id = run?.stage === 'active' ? run.progress.id : undefined
@@ -50,6 +52,8 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
   }, [chat.run, busy])
 
   async function settle(result?: Progress, error?: unknown, sent = true) {
+    turn.current?.controller.abort()
+    turn.current = null
     const attempt = submitted.current
     const op = attempt?.operation
     finished.current = result?.id ?? id
@@ -60,7 +64,9 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
       const { id, model, operation, error, diagnostic, completedReplies, saved } = result
       // Never replay partially committed sequences, recovered jobs or private draft operations.
       const replay =
-        !saved && (op?.type === 'ask' || op?.type === 'follow' || op?.type === 'retry' || op?.type === 'continue')
+        !saved &&
+        !attempt?.command &&
+        (op?.type === 'ask' || op?.type === 'follow' || op?.type === 'retry' || op?.type === 'continue')
       setFailure({
         id,
         model,
@@ -75,7 +81,7 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
       const kind = result.operation.type
       if (kind === 'impersonate' || kind === 'summarize')
         onDraft(kind, result.drafts.at(-1)?.text ?? '', attempt?.revision ?? revision)
-      if (attempt?.command) buffer.clear(attempt.command)
+      if (attempt?.command?.source) buffer.clear(attempt.command.source)
     }
     if (op?.type === 'ask' && !result?.saved) onSettled(false)
     await synchronize(result?.saved ? result : null, sent)
@@ -99,28 +105,30 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
   }
   const finish = useEffectEvent(settle)
 
-  // The command endpoint can start a job. Subscribe to that job instead of submitting it again.
-  function follow(value: unknown, attempt: Submission) {
-    const next = job.parse(value)
-    if (next.worldId !== worldId || next.chatId !== chatId) throw new Error(t('任务与会话不匹配。'))
-    submitted.current = attempt
-    setFailure(undefined)
-    setRun({ stage: 'active', progress: next })
-  }
-  async function start(op: Operation, expectedModel?: string) {
+  async function start(op: Operation, expectedModel?: string, command?: Submission['command']) {
     if (busy || submitted.current) return
     setFailure(undefined)
-    submitted.current = { operation: op, revision, draft: op.type === 'ask' ? buffer.current() : undefined }
+    submitted.current = {
+      operation: op,
+      revision,
+      command,
+      draft: op.type === 'ask' && !command ? buffer.current() : undefined,
+    }
     setRun({ stage: 'starting', operation: op })
-    let sent = false
+    const task = { controller: new AbortController(), posted: false }
+    turn.current = task
+    const { signal } = task.controller
     try {
       // A failed browser projection cannot have started a run. Restore the draft without fetching history.
-      const browser = await generationContext(chat, op, false)
-      sent = true
-      const next = await request(base, 'POST', { revision, operation: op, expectedModel, browser })
-      follow(next, submitted.current)
+      const { browser, accepted } = await prepareGeneration(chat, op, signal, false)
+      signal.throwIfAborted()
+      task.posted = true
+      const next = job.parse(await request(base, 'POST', { revision, operation: op, expectedModel, browser }))
+      if (next.worldId !== worldId || next.chatId !== chatId) throw new Error(t('任务与会话不匹配。'))
+      accepted?.()
+      setRun({ stage: 'active', progress: next })
     } catch (error) {
-      await settle(undefined, error, sent)
+      await settle(undefined, signal.aborted ? undefined : error, task.posted)
     }
   }
   const failed = useEffectEvent((error: unknown) => {
@@ -218,9 +226,10 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
     stopping,
     reconnecting,
     start,
-    followCommand: (value: unknown, command?: Draft) => follow(value, { revision, command }),
     draftOnly: operation?.type === 'summarize' || operation?.type === 'impersonate',
     stop: () => {
+      // A submitted run must return its ID so the server can cancel the right job.
+      if (turn.current && !turn.current.posted) turn.current.controller.abort()
       if (id || run?.stage === 'starting') stop(true)
     },
   }

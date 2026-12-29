@@ -6,7 +6,7 @@ import { checkpointName, lineText, manualLine, summaryText } from '../play/schem
 import { cursor, id, input, key, rev, type Services, uuid } from './input.ts'
 
 export function playRoutes(app: Hono, services: Services) {
-  const { store, jobs } = services
+  const { store } = services
   const { play } = store
   const root = '/api/worlds/:world/chats/:chat'
   app.get(`${root}/greetings`, (c) =>
@@ -73,7 +73,9 @@ export function playRoutes(app: Hono, services: Services) {
       case 'visibility':
         return c.json({ cursor: play.visibility(chat, action.id, action.excluded) })
       case 'run':
-        return c.json(jobs.start(chat, action.operation).state, 202)
+        // Only POST /runs starts generation, after the client has prepared its script context.
+        c.header('Cache-Control', 'no-store')
+        return c.json({ ...action, chatId: chat.id, worldId: chat.worldId, revision: chat.revision })
     }
   })
 }

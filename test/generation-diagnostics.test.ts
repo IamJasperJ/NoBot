@@ -262,3 +262,106 @@ test('A malformed sibling in a non-streamed response cannot be committed as a sw
   assert.equal(fetch.mock.callCount(), 1)
   assert.deepEqual(store.cursor(chat.id, 1), current)
 })
+
+test('Model compatibility rejections are actionable without logging or replaying untrusted response bodies', async (t) => {
+  const failures = [
+    [
+      'This model does not support assistant message prefill. The conversation must end with a user message.',
+      'MODEL_ASSISTANT_END',
+      'user',
+    ],
+    ['temperature: range: 0..1', 'MODEL_TEMPERATURE_RANGE', '0'],
+    ['`top_p` is deprecated for this model.', 'MODEL_PARAMETER_UNSUPPORTED', 'top_p'],
+    ['level "medium" not supported, valid levels: max, high, low, none', 'MODEL_REASONING_LEVELS', 'high'],
+    ['Unrecognized model setting.', 'MODEL_REQUEST_FAILED', '模型服务'],
+  ] as const
+  let i = 0
+  const { follow, fetch, logs } = await setup(t, () =>
+    Response.json({ error: { message: `${failures[i++]![0]} (private-body fixture-key)` } }, { status: 400 }),
+  )
+  for (const [, code, marker] of failures) {
+    const job = follow()
+    await job.finished
+    assert.equal(job.state.diagnostic?.code, code)
+    assert.ok(job.state.error?.includes(marker), job.state.error)
+    assert.doesNotMatch(JSON.stringify({ state: job.state, logs }), secret)
+  }
+  assert.equal(fetch.mock.callCount(), failures.length)
+})
+
+test('Transport diagnostics count split SSE frames and distinguish a missing delta from a missing answer', async (t) => {
+  const value = {
+    choices: [{ index: 0, message: { content: 'private-text 🌍', role: 'assistant' }, finish_reason: 'stop' }],
+  }
+  const bytes = new TextEncoder().encode(`: ping\r\n\r\ndata: ${JSON.stringify(value)}\r\n\r\ndata: [DONE]\r\n\r\n`)
+  const { follow, logs } = await setup(
+    t,
+    () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            for (const byte of bytes) controller.enqueue(Uint8Array.of(byte))
+            controller.close()
+          },
+        }),
+        { headers: { 'content-type': 'text/event-stream' } },
+      ),
+  )
+  const run = follow()
+  await run.finished
+  assert.partialDeepStrictEqual(run.state.diagnostic!, {
+    code: 'MODEL_TEXT_UNREADABLE',
+    textChars: 0,
+    providerStatus: 200,
+    sent: { protocol: 'compatible', stream: true, prefix: false },
+    received: {
+      format: 'sse',
+      textDeltas: 1,
+      textChars: 'private-text 🌍'.length,
+      visible: true,
+      invalidEvents: 0,
+    },
+  })
+  assert.doesNotMatch(JSON.stringify([run.state, logs]), secret)
+})
+
+test('A buffered response to a stream request reports the actual format without exposing reasoning', async (t) => {
+  const { follow, logs, fetch } = await setup(t, () =>
+    Response.json({
+      choices: [
+        { index: 0, message: { role: 'assistant', content: null, reasoning_content: thinking }, finish_reason: 'stop' },
+      ],
+    }),
+  )
+  const run = follow()
+  await run.finished
+  assert.equal(fetch.mock.callCount(), 1)
+  assert.partialDeepStrictEqual(run.state.diagnostic!, {
+    code: 'REASONING_ONLY_REPLY',
+    providerStatus: 200,
+    sent: { stream: true },
+    received: { format: 'json', thinkingDeltas: 1, textDeltas: 0, thinkingChars: thinking.length, finish: 'stop' },
+  })
+  assert.doesNotMatch(JSON.stringify([run.state, logs]), secret)
+})
+
+test('Malformed and interrupted event streams never commit text or retry a request', async (t) => {
+  for (const [wire, code] of [
+    ['data: {"private-truncated":\n\n', 'INVALID_COMPLETION'],
+    ['data: {"choices":[{"index":0,"delta":{"content":"private-partial"}}]}\n\n', 'MODEL_STREAM_INTERRUPTED'],
+  ] as const) {
+    await t.test(code, async (t) => {
+      const { follow, logs, fetch, store, chat } = await setup(
+        t,
+        () => new Response(wire, { headers: { 'content-type': 'text/event-stream' } }),
+      )
+      const run = follow()
+      await run.finished
+      assert.equal(run.state.phase, 'failed')
+      assert.equal(run.state.diagnostic?.code, code)
+      assert.equal(fetch.mock.callCount(), 1)
+      assert.deepEqual(store.cursor(chat.id), chat)
+      assert.doesNotMatch(JSON.stringify([run.state, logs]), secret)
+    })
+  }
+})

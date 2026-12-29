@@ -70,7 +70,6 @@ export function sharedModels(vault: Vault) {
     // Recheck before subsequent tool rounds so a revoked or reconfigured share cannot keep using old credentials.
     return {
       ...endpointKey(profile.id),
-      requestFields: { body: profile.body, omit: profile.omit },
       authorize: () => {
         const latest = lookup(id)
         if (latest.profile.revision !== profile.revision) throw new Conflict('SHARED_MODEL_UNAVAILABLE')

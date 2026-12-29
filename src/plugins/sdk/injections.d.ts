@@ -1,0 +1,16 @@
+export interface InjectionPrompt {
+  id: string
+  position: 'in_chat' | 'none'
+  depth: number
+  role: 'system' | 'assistant' | 'user'
+  content: string
+  filter?: (() => boolean) | (() => Promise<boolean>)
+  should_scan?: boolean
+}
+
+export interface InjectionApi {
+  injectPrompts(prompts: InjectionPrompt[], options?: { once?: boolean }): { uninject: () => void }
+  uninjectPrompts(ids: string[]): void
+}
+
+export declare function injectionApi(ctx: object, host: object): InjectionApi

@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useId, useState } from 'react'
 import type { PromptReport } from '../../../src/prompt/compile.ts'
 import { type Chat, chatPath, request } from '../api.ts'
+import { Adjustments, WireDetails } from '../connections/WireDetails.tsx'
 import { useT } from '../i18n.ts'
 import { useDisplay } from '../plugins/filters.ts'
 import { describeSections } from '../plugins/markup.ts'
@@ -76,6 +77,18 @@ function Coverage({ report }: { report: PromptReport }) {
               {t('插件从本次请求移除')} · {coverage.removed}
             </small>
           )}
+          {coverage.retain && (
+            <small>
+              {t('插件保留最近的历史发言')}
+              {coverage.retain.user !== undefined && ` · user ${coverage.retain.user}`}
+              {coverage.retain.assistant !== undefined && ` · assistant ${coverage.retain.assistant}`}
+            </small>
+          )}
+          {!!coverage.outsideWindow && (
+            <small>
+              {t('已发送但超出浏览器脚本正文范围')} · {coverage.outsideWindow}
+            </small>
+          )}
           {!!coverage.filtered && (
             <small>
               {t('过滤或空消息')} · {coverage.filtered}
@@ -124,9 +137,12 @@ export function Diagnostics({ report }: { report: PromptReport }) {
         <small>
           {t('实际输入')} {usage.inputTokens} · {t('实际输出')} {usage.outputTokens} · {t('缓存读取')} {usage.cacheRead}{' '}
           · {t('缓存写入')} {usage.cacheWrite}
+          {usage.reasoningTokens !== undefined && ` · ${t('推理 Token')} ${usage.reasoningTokens}`}
         </small>
       )}
       <Coverage report={report} />
+      <WireDetails sent={report.sent} received={report.received} />
+      <Adjustments values={report.adjustments} />
       {!!report.unsupportedGeneration.length && (
         <p>
           {t('未采用参数')} · {report.unsupportedGeneration.join(', ')}
@@ -273,7 +289,9 @@ function ResponseFormat({ chat, line, report }: { chat: Chat; line: Line; report
   const tags = useDisplay(chat.cursor.id)
   const rules = chat.streamSections?.filter((s) => !s.speakerId || s.speakerId === line.speakerId) ?? []
   const { first, sections } = describeSections(line.content, [...(tags ?? []), ...rules])
-  const prefill = report.placements.find((p) => p.id === 'assistantPrefill' || p.id === 'continuePrefill')
+  const prefill = report.placements.find(
+    (p) => p.role === 'assistant' && (p.id === 'assistantPrefill' || p.id === 'continuePrefill'),
+  )
   return (
     <details>
       <summary>

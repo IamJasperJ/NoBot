@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { setImmediate as yieldToServer } from 'node:timers/promises'
-import { chatPageSize } from '../../shared/generation.ts'
+import { chatPageSize, historyOutlineLimit } from '../../shared/generation.ts'
 import { imagePrefix } from '../../shared/images.ts'
 import type { HookBus } from '../hooks/bus.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
@@ -72,6 +72,16 @@ export interface VisibleMessage {
   editedAt: number | null
   starred: boolean
   info: ReplyInfo | null
+}
+
+interface PublicMessage {
+  id: number
+  role: string
+  name: string | null
+  text: string
+  system?: true
+  swipe?: number
+  swipes?: string[]
 }
 
 function stringOrNull(value: unknown) {
@@ -334,19 +344,56 @@ export class Timeline {
     })
   }
 
-  // Number only public messages on this branch. Do not decode hidden text, images or alternate turns.
-  pluginHistory(chat: ChatCursor, limit: number, through?: number) {
-    if (through !== undefined && through !== chat.leaf) {
-      this.actionMessage(chat, through)
-      chat = { ...chat, leaf: through }
+  // A positional selector cannot expose old bodies or move a row between
+  // branches. Read only public IDs and roles, in the same order as the window.
+  *earlierRows(chat: ChatCursor, before: number, count: number) {
+    if (count > historyOutlineLimit) throw new DomainError('PLUGIN_HISTORY_LIMIT')
+    const read = this.db.prepare(`SELECT id,role FROM messages WHERE chat_id=? AND id BETWEEN ? AND ?
+      AND excluded=0 AND kind<>'comment' ORDER BY id`)
+    let seen = 0
+    for (const { first, last } of branchRanges(this.db, chat)) {
+      if (first >= before) break
+      for (const row of read.iterate(chat.id, first, Math.min(last, before - 1))) {
+        if (++seen > count) throw new Conflict('CHAT_REVISION_CONFLICT')
+        yield { id: Number(row.id), role: row.role === 'user' ? 'u' : 'a' }
+      }
     }
-    const list: { id: number; role: string; name: string | null; text: string; swipe?: number }[] = []
+    if (seen !== count) throw new Conflict('CHAT_REVISION_CONFLICT')
+  }
+
+  // Verify all anchors in one segment walk. Never read bodies or attachments from inaccessible rows.
+  publicAnchors(chat: ChatCursor, ids: number[]) {
+    const rows = this.db
+      .prepare(`${segments}
+      SELECT m.id,m.parent_id FROM json_each($ids) j CROSS JOIN messages m
+      WHERE m.id=j.value AND m.chat_id=$chat AND m.kind<>'comment' AND m.excluded=0
+        AND EXISTS (SELECT 1 FROM selected WHERE m.id BETWEEN first_id AND last_id)`)
+      .all({ world: chat.worldId, chat: chat.id, leaf: chat.leaf, ids: JSON.stringify(ids) })
+    if (rows.length !== ids.length) throw new DomainError('MESSAGE_NOT_FOUND')
+    return rows
+  }
+
+  publicPrefix(chat: ChatCursor, anchor: number, before = false) {
+    const row = this.publicAnchors(chat, [anchor])[0]!
+    const leaf = before ? (row.parent_id === null ? null : Number(row.parent_id)) : anchor
+    return { ...chat, leaf }
+  }
+
+  // Number only public messages. Alternative text requires an explicit, separately granted read.
+  pluginHistory(
+    chat: ChatCursor,
+    limit: number,
+    anchor?: number,
+    options: { before?: boolean; swipes?: boolean } = {},
+  ) {
+    if (anchor !== undefined) chat = this.publicPrefix(chat, anchor, options.before)
+    const list: PublicMessage[] = []
     const ranges = branchRanges(this.db, chat)
     const count = this.db.prepare(
       "SELECT count(*) AS n FROM messages WHERE chat_id=? AND id BETWEEN ? AND ? AND excluded=0 AND kind<>'comment'",
     )
     const read = this.db.prepare(
-      `SELECT m.id,m.role,m.speaker_name,m.content,
+      `SELECT m.id,m.role,m.kind,m.speaker_name,m.content,
         CASE WHEN m.role='assistant' AND m.kind IN ('dialogue','character')
           THEN (SELECT count(*) FROM messages s WHERE ${sibling} AND s.id<m.id) END AS swipe
         FROM messages m WHERE m.chat_id=? AND m.id BETWEEN ? AND ? AND m.excluded=0 AND m.kind<>'comment'
@@ -371,6 +418,7 @@ export class Timeline {
             role: String(row.role),
             name: stringOrNull(row.speaker_name),
             text,
+            ...(row.kind === 'narrator' && { system: true as const }),
             ...(row.swipe !== null && { swipe: Number(row.swipe) }),
           })
           seen++
@@ -382,7 +430,38 @@ export class Timeline {
       }
       total += Number(count.get(...args)!.n)
     }
+    if (options.swipes) this.populateSwipes(list)
     return { total, messages: list.reverse().map((m, i) => ({ ...m, index: total - list.length + i })) }
+  }
+
+  private populateSwipes(rows: PublicMessage[]) {
+    const selected = new Map(rows.filter((m) => m.swipe !== undefined).map((m) => [m.id, m]))
+    if (!selected.size) return
+    // Stream a single indexed join. An oversized set fails explicitly instead of renumbering swipes.
+    const scan = this.db.prepare(`SELECT m.id,s.content FROM messages m CROSS JOIN messages s
+      WHERE m.id IN (SELECT value FROM json_each(?)) AND ${sibling} AND s.id<>m.id ORDER BY m.id,s.id`)
+    let remaining = 512000
+    let count = 0
+    for (const row of scan.iterate(JSON.stringify([...selected.keys()]))) {
+      const message = selected.get(Number(row.id))!
+      const text = String(row.content)
+      remaining -= text.length
+      if (remaining < 0 || ++count > 4096) throw new DomainError('PLUGIN_HISTORY_LIMIT')
+      message.swipes ??= []
+      message.swipes.push(text)
+    }
+    for (const row of selected.values()) row.swipes?.splice(row.swipe!, 0, row.text)
+  }
+
+  publicSwipe(chat: ChatCursor, id: number, index: number) {
+    this.publicAnchors(chat, [id])
+    const row = this.db
+      .prepare(`SELECT s.id FROM messages m CROSS JOIN messages s
+        WHERE m.id=? AND m.role='assistant' AND m.kind IN ('dialogue','character') AND ${sibling}
+        ORDER BY s.id LIMIT 1 OFFSET ?`)
+      .get(id, index)
+    if (!row) throw new DomainError('INVALID_CHAT_REPLY')
+    return Number(row.id)
   }
 
   *visible(chat: ChatCursor, includeSwipes = false) {

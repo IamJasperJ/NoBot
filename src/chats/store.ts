@@ -16,6 +16,7 @@ import { type ImportedMessage, importMessages } from '../play/exchange.ts'
 import { ChatFiles } from '../play/files.ts'
 import { quickReplies } from '../play/schema.ts'
 import { PlayStore } from '../play/store.ts'
+import { restoreDialogue, saveDialogue } from '../prompt/dialogue-view.ts'
 import { noteSchema } from '../prompt/preset.ts'
 import { readReports, saveReports } from '../prompt/receipts.ts'
 import { PromptStore } from '../prompt/store.ts'
@@ -589,6 +590,7 @@ export class ChatStore {
             original: choice.original,
           })
           this.recordReports(chat!, leaf, reply)
+          if (reply.promptState) saveDialogue(this.db, chat!, leaf, reply.promptState)
           if (reply.variableWrites?.length) this.variables.record({ ...chat!, leaf }, reply.variableWrites)
           return leaf
         }
@@ -600,6 +602,10 @@ export class ChatStore {
       }
       return this.advance(chat, parent, creating ? 'created' : 'turn')
     })
+  }
+
+  restoreDialogue(rows: Parameters<typeof restoreDialogue>[1], state: Parameters<typeof restoreDialogue>[2]) {
+    return restoreDialogue(this.db, rows, state)
   }
 
   reports(chat: ChatCursor, id: number, previous = false) {

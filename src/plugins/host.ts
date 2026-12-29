@@ -311,6 +311,14 @@ export class PluginHost {
         )
       }
       if (this.closing.signal.aborted) throw new Conflict('PLUGIN_BUSY')
+      if (
+        entry.direct &&
+        next?.panel?.start === 'preset' &&
+        Array.from(this.entries.values()).some(
+          (other) => other !== entry && other.direct && other.instance?.panel?.start === 'preset',
+        )
+      )
+        throw new Conflict('PLUGIN_PRESET_OWNER')
       // Keep the old plugin active during setup. Swap bindings and persist settings without yielding.
       old?.bindings.detach()
       try {

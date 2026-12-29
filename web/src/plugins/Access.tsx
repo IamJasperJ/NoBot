@@ -9,12 +9,24 @@ import { connectPanel } from './client.ts'
 const writes: Record<Extract<DataPermission, `${string}.write`>, Resource[]> = {
   'messages.write': ['chat', 'history', 'messages'],
   'variables.write': ['variables', 'chat'],
+  'documents.write': ['variables', 'chat'],
+  'characterVariables.write': ['variables', 'chat'],
+  'global.write': ['variables', 'chat'],
   'books.write': ['books'],
   'preset.write': ['presets', 'chat', 'regex'],
   'regex.write': ['regex', 'chat'],
   'storage.write': [],
 }
 const labels: Record<DataPermission, string> = {
+  'prompt.inject': '向模型请求和世界书扫描注入临时提示词',
+  'messages.swipes': '读取当前分支的其他备选回复',
+  'messages.delete': '删除当前分支的消息',
+  'documents.read': '读取当前世界、预设和消息变量',
+  'documents.write': '修改当前世界、预设和消息变量',
+  'characterVariables.read': '读取当前会话的角色变量',
+  'characterVariables.write': '修改当前会话的角色变量',
+  'global.read': '读取账号全局变量',
+  'global.write': '修改账号全局变量',
   'messages.read': '读取当前分支的公开对话',
   'messages.write': '修改当前分支的消息',
   'variables.read': '读取会话共享变量',
@@ -64,6 +76,7 @@ export function useAccess(
   plugin: PluginView,
   props: PanelProps,
   port: MessagePort | undefined,
+  restart: () => void,
 ) {
   const ask = useConfirm()
   const t = useT()
@@ -78,6 +91,7 @@ export function useAccess(
       t,
       refresh,
       report,
+      restart,
       confirm: (op, args) =>
         ask({
           title: `${plugin.name} · ${t(labels[op])}`,

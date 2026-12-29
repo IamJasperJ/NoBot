@@ -138,7 +138,9 @@ export function chatMacros(db: DatabaseSync, chat?: ChatCursor, settings: Settin
   let previous: ReturnType<typeof lastPromptState> | null
   function receipt() {
     if (!chat?.leaf || settings.useWindowRange) return
-    if (previous === undefined) previous = lastPromptState(db, chat) ?? null
+    if (previous === undefined)
+      previous =
+        lastPromptState(db, settings.swipeMessageId ? { ...chat, leaf: settings.swipeMessageId } : chat) ?? null
     return previous
   }
   let count: number | undefined
@@ -167,7 +169,7 @@ export function chatMacros(db: DatabaseSync, chat?: ChatCursor, settings: Settin
       return settings.trigger ?? receipt()?.lastGenerationType
     },
     get firstIncludedMessageId() {
-      return settings.firstIncludedMessageId ?? receipt()?.firstIncludedMessageId ?? (chat?.leaf ? 0 : undefined)
+      return settings.firstIncludedMessageId ?? receipt()?.firstIncludedMessageId
     },
     isMobile: settings.browser?.isMobile,
     get firstDisplayedMessageId() {

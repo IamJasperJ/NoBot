@@ -118,6 +118,10 @@ function copyStory(db: DatabaseSync, chat: ChatCursor, to: number, target: numbe
     SELECT ?,?+f.ordinal,v.character_id,v.name,v.value,v.generated FROM variable_changes v
     LEFT JOIN temp.fork_path f ON f.source=v.message_id
     WHERE v.chat_id=? AND (v.message_id IS NULL OR f.ordinal IS NOT NULL)`).run(to, base, chat.id)
+  db.prepare(`INSERT INTO variable_json(chat_id,anchor,actor,name)
+    SELECT ?,coalesce(?+f.ordinal,0),v.actor,v.name FROM variable_json v
+    LEFT JOIN temp.fork_path f ON f.source=v.anchor
+    WHERE v.chat_id=? AND (v.anchor=0 OR f.ordinal IS NOT NULL)`).run(to, base, chat.id)
   db.prepare(`INSERT INTO variable_documents(scope,owner,world_id,message_id,version,data)
     SELECT 'message',CAST(CAST(? AS INTEGER)+f.ordinal AS TEXT),v.world_id,?+f.ordinal,v.version,v.data FROM temp.fork_path f
     CROSS JOIN variable_documents v ON v.message_id=f.source WHERE v.scope='message'`).run(base, base)

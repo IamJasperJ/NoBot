@@ -476,3 +476,291 @@ test('A model override follows only its endpoint and model, retains auth and cle
   assert.partialDeepStrictEqual(await get('a'), { windowSource: 'connection', outputSource: 'connection', info: {} })
   assert.equal((await get('a')).encoding, undefined)
 })
+
+test('A model-specific policy is applied to the real stream, buffered replies and previews without editing presets', async (t) => {
+  const { api, host, mock, store } = await fixture(t)
+  const received: Record<string, unknown>[] = []
+  mock.on('request', async (req, res) => {
+    let json = ''
+    for await (const part of req.setEncoding('utf8')) json += part
+    const body = JSON.parse(json)
+    received.push(body)
+    if (
+      body.messages.at(-1).role !== 'user' ||
+      'top_p' in body ||
+      'temperature' in body ||
+      'frequency_penalty' in body
+    ) {
+      res
+        .writeHead(400, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ error: { message: 'The conversation must end with a user message.' } }))
+      return
+    }
+    const value = { role: 'assistant', content: 'OK' }
+    const chunk = {
+      id: 'demo',
+      model: body.model,
+      created: 1,
+      object: body.stream ? 'chat.completion.chunk' : 'chat.completion',
+      choices: [{ index: 0, finish_reason: 'stop', [body.stream ? 'delta' : 'message']: value }],
+    }
+    if (body.stream)
+      res
+        .writeHead(200, { 'content-type': 'text/event-stream' })
+        .end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`)
+    else res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(chunk))
+  })
+  const ep = await api(
+    '/endpoints',
+    'POST',
+    { name: 'Compat', baseUrl: host, auth: 'none', body: { top_p: 0.5, custom_switch: true } },
+    201,
+  )
+  const actor = store.characters.create({ name: 'Actor', greeting: 'Hi' })
+  for (const stream of [true, false]) {
+    const model = `${ep.id}/anthropic/claude-sonnet-5-6`
+    const { preset } = store.prompts.get('tavern')
+    preset.generation = { temperature: 1.3, topP: 0.85, frequencyPenalty: 0 }
+    preset.completion = { stream, reasoningEffort: 'medium' }
+    // Exercise multi-packet UTF-8 payloads in both HTTP modes.
+    preset.prompts.find((p) => p.identifier === 'main')!.content = '海边的清晨。'.repeat(3900)
+    const template = {
+      ...preset.prompts[0]!,
+      identifier: 'reply',
+      name: 'Reply requirements',
+      role: 'assistant' as const,
+      depth: null,
+      content: 'Style for {{char}}',
+    }
+    preset.prompts.push(template)
+    preset.order.push({ identifier: 'reply', enabled: true })
+    const saved = store.prompts.create(preset)
+    const chat = store.start(1, { actors: [actor.id], muted: [] }, { promptPreset: saved.id, model })
+    const session = new ChatSession(store, chat, null, 'visible')
+    const preview = await session.previewAsync(model, { type: 'ask', text: 'Question' })
+    assert.deepEqual(preview.messages.at(-1), { role: 'user', content: 'Style for Actor' })
+    assert.partialDeepStrictEqual(preview.placements.find((m) => m.id === 'reply')!, {
+      requested: 'assistant',
+      role: 'user',
+    })
+    assert.deepEqual(
+      preview.adjustments?.find((m) => m.field === 'lastRole'),
+      { field: 'lastRole', from: 'assistant', to: 'user' },
+    )
+    await session.ask(model, 'Question')
+    assert.deepEqual(received.at(-1), { ...preview.requestParams, messages: preview.messages })
+    const next = session.currentChat!
+    const report = store.reports(next, next.leaf!)[0]!
+    assert.deepEqual(report.adjustments, preview.adjustments)
+    assert.equal(received.at(-1)!.reasoning_effort, undefined)
+    assert.deepEqual(
+      preview.adjustments?.find((a) => a.field === 'reasoning_effort'),
+      {
+        field: 'reasoning_effort',
+        from: 'medium',
+        to: null,
+      },
+    )
+    assert.equal(received.at(-1)!.custom_switch, true)
+    assert.deepEqual(store.prompts.get(saved.id).preset, saved.preset)
+    assert.deepEqual(
+      store.timeline.page(next).map((m) => [m.role, m.content]),
+      [
+        ['assistant', 'Hi'],
+        ['user', 'Question'],
+        ['assistant', 'OK'],
+      ],
+    )
+  }
+  assert.equal(received.length, 2)
+})
+
+test('Reported capabilities, model overrides and defaults remain isolated by endpoint and model', async (t) => {
+  const { api, host, mock, store } = await fixture(t)
+  mock.on('request', (_req, res) =>
+    res.end(
+      JSON.stringify({
+        data: [
+          {
+            id: 'alias',
+            supports_assistant_prefill: false,
+            supported_reasoning_efforts: ['none', 'low', 'high', 'max'],
+          },
+          { id: 'other', supports_assistant_prefill: 'false', thinking: { levels: ['unknown', 'secret-parameter'] } },
+        ],
+      }),
+    ),
+  )
+  const first = await api('/endpoints', 'POST', { name: 'First endpoint', baseUrl: host, auth: 'none' }, 201)
+  const second = await api('/endpoints', 'POST', { name: 'Second endpoint', baseUrl: host, auth: 'none' }, 201)
+  const { preset } = store.prompts.get('tavern')
+  preset.generation = { temperature: 1.3, topP: 0.7 }
+  preset.completion = { prefill: 'Start', reasoningEffort: 'medium' }
+  const saved = store.prompts.create(preset)
+  const chat = store.start(1, { actors: [], muted: [] }, { promptPreset: saved.id })
+  const view = (endpoint: string, id = 'alias') =>
+    new ChatSession(store, chat).preview(`${endpoint}/${id}`, { type: 'ask', text: 'Go' })
+  await api(`/providers/${first.id}/models`, 'POST')
+  assert.equal(view(first.id).messages.at(-1)?.role, 'user')
+  assert.equal(view(first.id).requestParams?.reasoning_effort, 'low')
+  assert.equal(view(first.id, 'other').messages.at(-1)?.role, 'assistant')
+  assert.equal(view(second.id).requestParams?.reasoning_effort, 'medium')
+  const path = `/endpoints/${first.id}/limits`
+  const config = {
+    model: 'alias',
+    revision: first.revision,
+    limits: { lastAssistant: 'preserve', sampling: 'limited', efforts: 'preserve' },
+  }
+  await api(path, 'PUT', { ...config, limits: { efforts: ['bad'] } }, 400)
+  await api(path, 'PUT', { ...config, limits: { lastAssistant: 'system' } }, 400)
+  await api(path, 'PUT', { ...config, limits: { efforts: ['low', 'low'] } }, 400)
+  const updated = await api(path, 'PUT', config)
+  await api(`/providers/${first.id}/models`, 'POST')
+  const overridden = view(first.id)
+  assert.equal(overridden.messages.at(-1)?.role, 'assistant')
+  assert.equal(overridden.requestParams?.reasoning_effort, 'medium')
+  assert.equal(overridden.requestParams?.temperature, undefined)
+  assert.equal(overridden.requestParams?.top_p, 0.7)
+  assert.equal(view(second.id).requestParams?.temperature, 1.3)
+  await api(path, 'PUT', { ...config, revision: updated.revision, limits: null })
+  assert.equal(view(first.id).messages.at(-1)?.role, 'user')
+  assert.equal(view(first.id).requestParams?.reasoning_effort, 'low')
+})
+
+test('A probe checks the active preset locally, then sends only a synthetic single turn and requires visible text', async (t) => {
+  const { api, mock, host, store } = await fixture(t)
+  const sent: Record<string, unknown>[] = []
+  mock.on('request', async (req, res) => {
+    let json = ''
+    for await (const part of req.setEncoding('utf8')) json += part
+    const body = JSON.parse(json)
+    sent.push(body)
+    if (body.messages.at(-1).role === 'assistant') {
+      res.writeHead(400, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ error: { message: 'The conversation must end with a user message. private-error' } }))
+      return
+    }
+    const delta = {
+      role: 'assistant',
+      ...(sent.length === 1 ? { reasoning_content: 'private-error' } : { content: 'OK' }),
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.end(`data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`)
+  })
+  const ep = await api('/endpoints', 'POST', { name: 'Probe', baseUrl: host, auth: 'none' }, 201)
+  const model = `${ep.id}/demo`
+  const selected = store.prompts.create({
+    ...store.prompts.get('tavern').preset,
+    generation: { temperature: 1.2, maxTokens: 4000, stop: ['hidden-stop'] },
+    completion: { prefill: 'hidden-prefill', reasoningEffort: 'high' },
+  })
+  const actor = store.characters.create({ name: 'hidden-character', greeting: 'hidden-greeting' })
+  const chat = store.start(1, { actors: [actor.id], muted: [] }, { promptPreset: selected.id })
+  const probe = (mode: string) => api('/providers/test', 'POST', { mode, model, worldId: 1, chatId: chat.id })
+  const check = await probe('check')
+  assert.equal(check.output, 4000)
+  assert.equal(check.sent.role, 'assistant')
+  assert.equal(sent.length, 0)
+  const empty = await api('/providers/test', 'POST', { model })
+  assert.partialDeepStrictEqual(empty, {
+    ok: false,
+    code: 'REASONING_ONLY_REPLY',
+    providerStatus: 200,
+    received: { textDeltas: 0, thinkingDeltas: 1 },
+  })
+  assert.equal(sent[0]!.max_tokens, 128)
+  const failed = await probe('generate')
+  assert.partialDeepStrictEqual(failed, { ok: false, code: 'MODEL_ASSISTANT_END', providerStatus: 400 })
+  assert.equal(sent.length, 2)
+  assert.equal(sent[1]!.max_tokens, 512)
+  assert.equal(sent[1]!.temperature, 1.2)
+  assert.equal(sent[1]!.reasoning_effort, 'high')
+  assert.equal(sent[1]!.tools, undefined)
+  await api(`/endpoints/${ep.id}/limits`, 'PUT', {
+    revision: ep.revision,
+    model: 'demo',
+    limits: {
+      lastAssistant: 'user',
+      protocol: 'openrouter',
+      tokenField: 'max_completion_tokens',
+    },
+  })
+  const success = await probe('generate')
+  assert.partialDeepStrictEqual(success, {
+    ok: true,
+    providerStatus: 200,
+    sent: { protocol: 'openrouter', role: 'user' },
+    textChars: 2,
+  })
+  assert.equal(sent.length, 3)
+  assert.equal(sent[2]!.max_tokens, undefined)
+  assert.equal(sent[2]!.max_completion_tokens, 512)
+  assert.deepEqual(sent[2]!.reasoning, { effort: 'high' })
+  assert.doesNotMatch(JSON.stringify(sent), /hidden-|private-error|\{\{/)
+  assert.deepEqual(store.cursor(chat.id, 1), chat)
+  assert.deepEqual(store.prompts.get(selected.id), selected)
+})
+
+test('Capability discovery reads bounded input modes and effort metadata, with explicit per-model opt-outs', async (t) => {
+  const { api, mock, host, store } = await fixture(t)
+  mock.on('request', (_, res) =>
+    res.end(
+      JSON.stringify({
+        data: [
+          {
+            id: 'demo',
+            architecture: { input_modalities: ['text'] },
+            metadata: { supported_reasoning_efforts: ['low', 'high', 'unknown'] },
+            supported_parameters: ['max_completion_tokens', 'temperature'],
+          },
+          { id: 'vision', input_modalities: ['text', 'image'] },
+          { id: 'no-info', input_modalities: ['bad-value'], supported_parameters: ['arbitrary-field'] },
+        ],
+      }),
+    ),
+  )
+  const ep = await api(
+    '/endpoints',
+    'POST',
+    { name: 'Models', baseUrl: host, auth: 'none', protocol: 'openrouter' },
+    201,
+  )
+  const get = (id: string) => api(`/providers/capabilities?model=${ep.id}/${id}`, 'GET')
+  await api(`/providers/${ep.id}/models`, 'POST')
+  const { compatibility, input } = await get('demo')
+  assert.partialDeepStrictEqual(compatibility, {
+    protocol: 'openrouter',
+    tokenField: 'max_completion_tokens',
+    efforts: ['low', 'high'],
+  })
+  assert.equal(input, 'text')
+  assert.equal((await get('vision')).input, 'image')
+  assert.equal((await get('no-info')).input, undefined)
+  assert.deepEqual(store.catalog.resolveModel(`${ep.id}/demo`).input, ['text'])
+  const route = `/endpoints/${ep.id}/limits`
+  await api(route, 'PUT', { revision: 1, model: 'demo', limits: { tokenField: 'other' } }, 400)
+  await api(route, 'PUT', { revision: 1, model: 'demo', limits: { protocol: 'custom-route' } }, 400)
+  await api(route, 'PUT', {
+    revision: 1,
+    model: 'demo',
+    limits: { input: 'image', tokenField: 'max_tokens', protocol: 'compatible' },
+  })
+  assert.deepEqual(store.catalog.resolveModel(`${ep.id}/demo`).input, ['text', 'image'])
+  assert.partialDeepStrictEqual((await get('demo')).compatibility, { protocol: 'compatible', tokenField: 'max_tokens' })
+  assert.equal((await get('vision')).compatibility.protocol, 'openrouter')
+})
+
+test('A test request cannot exceed its wire cap even if Pi allocates a separate native thinking budget', async (t) => {
+  const { api, store } = await fixture(t)
+  const model = 'anthropic/claude-opus-4-5'
+  const { preset } = store.prompts.get('tavern')
+  const p = store.prompts.create({ ...preset, completion: { reasoningEffort: 'high' } })
+  const chat = store.start(1, { actors: [], muted: [] }, { promptPreset: p.id })
+  await store.catalog.saveKey('anthropic', { apiKey: 'sk-test-native' })
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({}, { status: 400 }))
+  const result = await api('/providers/test', 'POST', { mode: 'generate', model, worldId: 1, chatId: chat.id })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'PROBE_OUTPUT_LIMIT')
+  assert.equal(fetch.mock.callCount(), 0)
+  assert.equal(store.cursor(chat.id).revision, chat.revision)
+})

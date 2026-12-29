@@ -7,7 +7,7 @@ import { useConfirm } from '../Confirm.tsx'
 import { observe } from '../frontend-events.ts'
 import { useT } from '../i18n.ts'
 import { Access, useAccess } from './Access.tsx'
-import { panelReady } from './automatic.ts'
+import { panelReady, restartingPanel } from './automatic.ts'
 
 const coordinate = z.number().int().min(-100000).max(100000)
 const regions = z.array(z.tuple([coordinate, coordinate, coordinate, coordinate])).max(64)
@@ -21,7 +21,16 @@ type Props = {
   props: PanelProps
 }
 
-export function Frame({ plugin, panel, values, patch, props, session }: Props) {
+export function Frame(input: Props) {
+  const [instance, replace] = useState(0)
+  function restart() {
+    if (input.session?.preset) restartingPanel(input.session.key)
+    replace((n) => n + 1)
+  }
+  return <PanelInstance key={instance} {...input} restart={restart} />
+}
+
+function PanelInstance({ plugin, panel, values, patch, props, session, restart }: Props & { restart: () => void }) {
   const t = useT()
   const frame = useRef<HTMLIFrameElement>(null)
   const [channel, connect] = useState<MessagePort>()
@@ -30,7 +39,7 @@ export function Frame({ plugin, panel, values, patch, props, session }: Props) {
   const hasChat = !!props.chat
   const url = sessionURL(`/api/plugins/${plugin.id}/panel/${plugin.revision}`)
   const floating = !!(session && panel.floating)
-  const access = useAccess(session, plugin, props, channel)
+  const access = useAccess(session, plugin, props, channel, restart)
   const receive = useEffectEvent((data: unknown) => {
     if (
       floating &&
@@ -118,15 +127,21 @@ export function Frame({ plugin, panel, values, patch, props, session }: Props) {
     ? `${props.chat?.bookRevision}/${props.changes.books}`
     : undefined
   const regex = session?.permissions.includes('regex.read') ? props.changes.regex : undefined
+  const preset = session?.permissions.some((p) => ['documents.read', 'preset.read', 'regex.read'].includes(p))
+    ? `${props.chat?.options.promptPreset ?? props.world.promptPreset}/${props.chat?.scriptPreset?.revision}/${props.changes.presets}`
+    : undefined
   useEffect(() => {
     channel?.postMessage({
       floating,
+      pluginId: plugin.id,
+      automatic: !!session?.preset,
       contentRevision: revision,
       booksRevision: books,
       regexRevision: regex,
       permissions: session?.permissions ?? [],
       revision: session?.chat ? props.chat?.cursor.revision : undefined,
-      presetRevision: session?.preset ? props.chat?.scriptPreset?.revision : undefined,
+      presetRevision: preset,
+      variablesRevision: props.changes.variables,
       mode: session ? 'live' : 'settings',
       language,
       theme: document.documentElement.dataset.theme,
@@ -136,6 +151,8 @@ export function Frame({ plugin, panel, values, patch, props, session }: Props) {
     })
   }, [
     channel,
+    plugin.id,
+    session?.preset,
     revision,
     books,
     regex,
@@ -146,7 +163,8 @@ export function Frame({ plugin, panel, values, patch, props, session }: Props) {
     props.busy,
     session?.key,
     props.chat?.cursor.revision,
-    props.chat?.scriptPreset?.revision,
+    preset,
+    props.changes.variables,
   ])
   return (
     <>

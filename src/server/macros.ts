@@ -11,7 +11,7 @@ import { cursor, input, key, rev, type Services } from './input.ts'
 
 const preview = z.strictObject({
   revision: rev,
-  browser: browserContext.omit({ projection: true }).optional(),
+  browser: browserContext.omit({ projection: true, injections: true }).optional(),
   text: z.string().min(1).max(40000),
   target: key.optional(),
   input: z.string().max(40000).optional(),
@@ -45,6 +45,7 @@ export function macroRoutes(app: Hono, services: Services) {
         undefined,
         preset.samplingMode,
         promptPolicy(selected, shared, preset).structured,
+        preset.completion,
       )
       limits = budgetFields(budget)
     }

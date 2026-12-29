@@ -162,6 +162,7 @@ export class Generation {
           await session.generate(state.model, { type: 'auto', count: 1 }, state.id, flow)
           state.saved = true
           state.completedReplies++
+          if (i + 1 < op.count) browser?.afterCommit?.(session.currentChat!.revision)
           this.broadcast()
         }
       } else await session.generate(state.model, op, state.id, flow)

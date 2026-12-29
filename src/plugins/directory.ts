@@ -1,6 +1,6 @@
 import { lstatSync, readdirSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
-import { type PluginManifest, pluginManifest } from '../../shared/plugins.ts'
+import { type PluginManifest, pluginManifest, presetRunnerId } from '../../shared/plugins.ts'
 import { DomainError } from '../i18n/index.ts'
 import { logFailure } from '../runtime/log.ts'
 import type { PluginHost } from './host.ts'
@@ -61,7 +61,8 @@ export async function loadPlugins(
   const groups = Map.groupBy(candidates, (c) => c.manifest.id)
   for (const { name, manifest } of candidates) {
     try {
-      if (groups.get(manifest.id)!.length > 1) throw new DomainError('PLUGIN_DUPLICATE')
+      if (manifest.id === presetRunnerId || groups.get(manifest.id)!.length > 1)
+        throw new DomainError('PLUGIN_DUPLICATE')
       packageDirectory(root, name)
       // Recheck the directory and entry point before import to catch symlinks substituted after discovery.
       // Direct mode is host policy, never a permission a manifest can request.

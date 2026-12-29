@@ -180,7 +180,10 @@ export async function prepareInstance(
           if (panel.entry) {
             if (!manifest.assets?.includes(panel.entry) || !module.panelScript) throw new DomainError('PLUGIN_INVALID')
             // Keep the browser bundle out of the guest VM and the plugin catalog. Capture it once per revision.
-            const source = JSON.stringify(module.panelScript(panel.entry)).replaceAll('<', '\\u003c')
+            const script = module.panelScript(panel.entry)
+            const source = JSON.stringify(
+              panel.permissions?.length ? `await NoBot.initialize()\n${script}` : script,
+            ).replaceAll('<', '\\u003c')
             panel.html += `<script type="module">const entry=document.createElement('script');entry.type='module';entry.textContent=${source};document.body.append(entry)</script>`
           }
           instance.panel = panel

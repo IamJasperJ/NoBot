@@ -1,10 +1,11 @@
 import { useQuery } from '@tanstack/react-query'
 import { type FormEvent, Fragment, useEffect, useEffectEvent, useState } from 'react'
-import { connectionDefaults, type Endpoint, endpointBase } from '../../../shared/endpoints.ts'
+import { connectionDefaults, type Endpoint, endpointBase, protocols } from '../../../shared/endpoints.ts'
 import type { listProviders } from '../../../src/providers/models.ts'
 import type { LoginState } from '../../../src/runtime/login.ts'
 import { type PanelProps, request, useAction } from '../api.ts'
 import { useT } from '../i18n.ts'
+import { protocolNames } from './WireDetails.tsx'
 
 export type Provider = Awaited<ReturnType<typeof listProviders>>[number]
 export type Editing = { endpoint?: Endpoint; provider?: Provider }
@@ -62,6 +63,7 @@ export function Credentials({
         omit: read('omit')
           .split(/[\s,]+/)
           .filter(Boolean),
+        protocol: read('protocol'),
         reasoning: new FormData(form).has('reasoning'),
         name: read('name') || hostname,
         baseUrl: address,
@@ -114,6 +116,20 @@ export function Credentials({
         />
       </label>
       {compatible && <small>{baseUrl ? `${baseUrl}/models` : t('请输入兼容 OpenAI 的服务地址。')}</small>}
+      {!provider && (
+        <label className="field">
+          {t('请求协议')}
+          <select key={destination} name="protocol" defaultValue={changed ? 'auto' : (endpoint?.protocol ?? 'auto')}>
+            <option value="auto">{t('自动识别')}</option>
+            {protocols.map((v) => (
+              <option value={v} key={v}>
+                {t(protocolNames[v])}
+              </option>
+            ))}
+          </select>
+          <small>{t('仅自动识别官方地址，其余按通用兼容协议发送。可为单个模型另选协议。')}</small>
+        </label>
+      )}
       {!provider && (
         <label className="field">
           {t('认证方式')}

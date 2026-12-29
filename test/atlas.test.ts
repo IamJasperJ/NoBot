@@ -35,8 +35,9 @@ test('Map selection, discoveries, and story time survive location changes and re
   const dir = mkdtempSync(join(tmpdir(), 'nobot-map-'))
   const connect = () => new ChatStore(new DatabaseSync(join(dir, 'nobot.sqlite')))
   const first = connect()
+  let active = first
   t.after(() => {
-    first.close()
+    active.close()
     rmSync(dir, { recursive: true, force: true })
   })
   const worldId = first.worlds.create('测试世界', '', '第三天').id
@@ -65,7 +66,7 @@ test('Map selection, discoveries, and story time survive location changes and re
   const last = rooms.at(-1)!.chat.id
   first.close()
   const second = connect()
-  t.after(() => second.close())
+  active = second
   const resumed = second.atlas.view(worldId)
   assert.equal(second.selectedChatId(worldId), last)
   assert.equal(resumed.current, last)

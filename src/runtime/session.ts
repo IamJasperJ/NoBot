@@ -21,7 +21,7 @@ import { generationType, type Preset } from '../prompt/preset.ts'
 import { finish, type Result, runSteps } from '../prompt/work.ts'
 import { macroHistory } from '../prompt/world-info.ts'
 import { worldRules } from '../worlds/world.ts'
-import { configureAgent, configureGeneration, createChatAgent, readReply } from './agent.ts'
+import { connectModel, createChatAgent, generationStream, readReply } from './agent.ts'
 
 import { GenerationTrace } from './diagnostics.ts'
 import { imageInput } from './image-input.ts'
@@ -114,13 +114,18 @@ export class ChatSession {
       const run = this.generation
       if (!run || run.finishedAt !== undefined) return
       if (advancesGeneration(event)) this.lastProgressAt = performance.now()
+      if (event.type === 'message_update') this.trace.delta(event.assistantMessageEvent.type)
       if (event.type === 'message_end' && event.message.role === 'assistant' && run.speaker && this.activeRequest) {
         const { report, validate } = this.activeRequest
         this.activeRequest = undefined
         this.trace.received(event.message)
+        const metrics = this.trace.snapshot()
+        report.sent = metrics.sent ?? report.sent
+        report.received = metrics.received
         const { input: inputTokens, output: outputTokens, cacheRead, cacheWrite } = event.message.usage
         const usage = { inputTokens, outputTokens, cacheRead, cacheWrite }
-        report.usage = usage
+        report.usage =
+          metrics.reasoningTokens === undefined ? usage : { ...usage, reasoningTokens: metrics.reasoningTokens }
         const hooks = this.store.hooks
         if (hooks.has('request.finished'))
           hooks.emit('request.finished', {
@@ -352,6 +357,7 @@ export class ChatSession {
     preview = false,
     flow: HookFlow = this.store.hooks.snapshot(),
     draftPreset?: Preset,
+    selected = this.store.catalog.resolveModel(model),
   ) {
     const scope = { worldId: this.worldId, chatId: this.chat?.id ?? null }
     const now = Date.now()
@@ -374,7 +380,6 @@ export class ChatSession {
     const plan = planTurn(this.store, this.chat, input, members, flow, preview)
     const chat = plan.parent && this.chat ? { ...this.chat, leaf: plan.parent } : this.chat
     const preferences = this.store.preferences.read()
-    const selected = this.store.catalog.resolveModel(model)
     const system = this.agent.state.messages[0]
     if (system?.role !== 'system') throw new DomainError('SYSTEM_PROMPT_MISSING')
     const { round, check } = yield* prepareRound(
@@ -459,7 +464,7 @@ export class ChatSession {
         now,
         history: (role) => macroHistory(visible, now, role === 'assistant' ? text : undefined),
       })
-      const dialogue = prepareDialogue(round, index, renderer.regex, browser?.history)
+      const dialogue = prepareDialogue(round, index, renderer.regex, browser, context.operation)
       if (chat && (!loaded || (loaded.truncated && historyLimit === null))) {
         // Only a whole-history hook needs all rows up front. Such a hook can
         // inspect ordering and must be invoked exactly once per speaker.
@@ -468,21 +473,23 @@ export class ChatSession {
           scanDepth: round.historyDepth,
           meter,
           whole: filtered,
+          trackPositions: !!browser?.promptFilter,
           project: (page, offset) => dialogue.measure(page, offset + stagedCount + Number(pendingInput)),
         })
         previous = [previous[0]!, ...loaded.messages, ...staged]
       }
       visible = filtered ? selectHistory(hooks, previous) : previous
       if (index === 0 && input.type === 'ask') {
-        text =
-          'expanded' in request && request.expanded
-            ? input.text
-            : renderer.message(input.text, 'user', input.target, unresolved)
+        text = input.expanded ? input.text : renderer.message(input.text, 'user', input.target, unresolved)
         if (!text.trim() && !input.images?.length) throw new DomainError('EMPTY_MESSAGE')
         if (text !== input.text) originalQuestion = input.text
       }
       const prompt = yield* compilePrompt(round, index, {
         state: renderer.state,
+        injections: browser?.injections,
+        promptFilter: browser?.promptFilter,
+        promptVariables: browser?.promptVariables,
+        promptState: index === 0 && browser?.promptState ? { ...browser.promptState } : undefined,
         projectedInput: index === 0 && input.type === 'ask' ? browser?.input : undefined,
         dialogue,
         policy,
@@ -563,7 +570,7 @@ export class ChatSession {
     run: Generation,
     turn: Result<ReturnType<ChatSession['prepare']>>,
     index: number,
-    auth: Awaited<ReturnType<typeof configureAgent>>,
+    auth: Awaited<ReturnType<typeof connectModel>>,
     signal: AbortSignal,
   ) {
     const { input, plan, compile, speakerContext, check, flow } = turn
@@ -613,10 +620,18 @@ export class ChatSession {
       // Pi may stream prose before a tool call. Only the final answer belongs in the visible transcript.
       if (draft || (!filter && !gated && !extensions && !tools.length)) this.stream = new ReplyStream()
       let guardError: unknown
-      const alternatives = configureGeneration(this.agent, generation, prompt.policy, auth, (error, status) => {
-        this.trace.response(status)
-        guardError = error
-      })
+      const { stream, alternatives } = generationStream(
+        generation,
+        prompt.policy,
+        auth,
+        this.trace,
+        (error, status) => {
+          this.trace.response(status)
+          guardError = error
+        },
+      )
+      this.agent.streamFunction = stream
+      this.agent.state.thinkingLevel = generation.thinking
       const validate = (message: AssistantMessage) => {
         try {
           checkModelReply(message, this.agent.state.tools, alternatives)
@@ -692,7 +707,9 @@ export class ChatSession {
       else await this.agent.prompt([])
       this.checkOutcome(run)
       if (guardError) throw guardError
-      const result = readReply(this.agent, auth.oauth)
+      const last = this.agent.state.messages.at(-1)
+      if (last?.role !== 'assistant') throw new DomainError('MISSING_ASSISTANT_MESSAGE')
+      const result = readReply(last, auth.oauth, this.trace)
       let reply = result.reply
       const original = result.text
       // Use the same processing and diagnostics for every visible alternative.
@@ -751,6 +768,8 @@ export class ChatSession {
         record: {
           speaker,
           steps: added,
+          separator: generation.completion.continuePostfix,
+          promptState: prompt.state,
           reports,
           siblings,
           original: source === final ? undefined : source,
@@ -808,9 +827,11 @@ export class ChatSession {
     try {
       hooks.emit('generation.started', scope)
       this.checkOutcome(run)
-      const turn = await runSteps(this.prepare(request, model, false, flow), signal)
+      const auth = await connectModel(model, this.store.catalog)
+      const turn = await runSteps(this.prepare(request, model, false, flow, undefined, auth.model), signal)
       const { input, plan, chat, initial, check } = turn
-      const auth = await configureAgent(this.agent, model, this.store.catalog)
+      this.agent.state.model = auth.model
+      this.agent.getApiKey = () => auth.apiKey
       if (draft) this.agent.state.tools = []
       this.agent.state.messages = draft ? [{ role: 'system', content: '', timestamp: 0 }, ...initial.slice(1)] : initial
       this.agent.sessionId = chat

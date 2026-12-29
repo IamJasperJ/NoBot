@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { type ModelLimits, tokenEncodings } from '../../shared/endpoints.ts'
+import { effortLevels, type ModelSettings, tokenEncodings } from '../../shared/endpoints.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { replaceListings } from './capabilities.ts'
 import { protectedValues } from './endpoints.ts'
@@ -29,8 +29,8 @@ async function readList(response: Response) {
   return parsed.data.data
 }
 
-// Provider metadata is untrusted. Only publish recognized numeric limits and local encodings.
-function describe(item: object): Partial<ModelLimits> {
+// Accept only bounded, explicit capability declarations. Never persist the provider's raw model object.
+function describe(item: object): ModelSettings {
   const value = (record: object, keys: string[], min: number, max: number) => {
     for (const key of keys) {
       const n = Reflect.get(record, key)
@@ -49,7 +49,31 @@ function describe(item: object): Partial<ModelLimits> {
   const outputKeys = ['max_completion_tokens', 'max_output_tokens', 'max_tokens', 'maxTokens']
   const maxTokens = value(item, outputKeys, 1, 1_000_000) ?? value(top, outputKeys, 1, 1_000_000)
   const tokenizer = Reflect.get(item, 'tokenizer')
-  return { contextWindow, maxTokens, encoding: tokenEncodings.find((x) => x === tokenizer) }
+  const prefill = Reflect.get(item, 'supports_assistant_prefill')
+  const field = (key: string, name: string): unknown => {
+    const nested = Reflect.get(item, key)
+    return nested && typeof nested === 'object' ? Reflect.get(nested, name) : undefined
+  }
+  const modalities = Reflect.get(item, 'input_modalities') ?? field('architecture', 'input_modalities')
+  const inputs = Array.isArray(modalities) && modalities.length <= 32 ? modalities : []
+  const supported = Reflect.get(item, 'supported_parameters')
+  const params = Array.isArray(supported) && supported.length <= 256 ? supported : []
+  const hasTokens = params.includes('max_tokens')
+  const hasCompletion = params.includes('max_completion_tokens')
+  const choices =
+    Reflect.get(item, 'supported_reasoning_efforts') ??
+    field('metadata', 'supported_reasoning_efforts') ??
+    field('thinking', 'levels')
+  const efforts = Array.isArray(choices) && choices.length <= 32 ? effortLevels.filter((v) => choices.includes(v)) : []
+  return {
+    contextWindow,
+    maxTokens,
+    encoding: tokenEncodings.find((x) => x === tokenizer),
+    ...(typeof prefill === 'boolean' && { lastAssistant: prefill ? 'preserve' : 'user' }),
+    ...(inputs.includes('text') && { input: inputs.includes('image') ? 'image' : 'text' }),
+    ...(hasTokens !== hasCompletion && { tokenField: hasCompletion ? 'max_completion_tokens' : 'max_tokens' }),
+    ...(efforts.length ? { efforts } : Reflect.get(item, 'supports_reasoning') === false ? { efforts: [] } : {}),
+  }
 }
 
 // Read only the selected connection. Keep its address, credentials and raw response on the server.
@@ -73,7 +97,7 @@ export async function discoverModels(catalog: ModelCatalog, id: string, parent: 
       redirect: 'error',
     })
     const models = await readList(response)
-    const names = new Map<string, Partial<ModelLimits>>()
+    const names = new Map<string, ModelSettings>()
     for (const item of models) {
       if (!item || typeof item !== 'object' || !('id' in item) || typeof item.id !== 'string') continue
       const name = item.id

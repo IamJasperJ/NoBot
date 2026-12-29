@@ -1,9 +1,11 @@
 import { z } from 'zod'
-import type { RequestFields } from '../../shared/endpoints.ts'
+import type { ModelCompatibility, RequestAdjustment, RequestFields } from '../../shared/endpoints.ts'
 import { DomainError } from '../i18n/index.ts'
 import type { CompletionSettings } from '../prompt/generation.ts'
+import { applyControls, record } from './compatibility.ts'
 import type { EndpointKey } from './endpoints.ts'
 import type { ResolvedModel } from './models.ts'
+import { describeRequest, newResponse, observeCompletion, type WireObserver } from './wire.ts'
 
 export type Alternative = { text: string; truncated: boolean }
 type CompletionWire = Pick<CompletionSettings, 'stream' | 'n' | 'reasoningEffort' | 'showThoughts' | 'logitBias'>
@@ -13,6 +15,8 @@ export function completionPayload(
   payload: Record<string, unknown>,
   fields?: RequestFields,
   options: CompletionWire = {},
+  compatibility?: ModelCompatibility,
+  changes?: RequestAdjustment[],
 ) {
   const result: Record<string, unknown> = { ...payload }
   if (options.n && options.n > 1) result.n = options.n
@@ -25,8 +29,66 @@ export function completionPayload(
     result.include_reasoning = options.reasoningEffort !== 'none' && options.showThoughts
   if (options.logitBias && Object.keys(options.logitBias).length) result.logit_bias = options.logitBias
   Object.assign(result, fields?.body)
+  // Validate a nested effort against the same model policy as a preset effort.
+  if (compatibility?.protocol === 'openrouter') {
+    const custom = record(result.reasoning)
+    if (custom && Object.hasOwn(custom, 'effort')) {
+      const { effort, ...rest } = custom
+      result.reasoning = rest
+      result.reasoning_effort = effort
+    }
+  }
+  for (const key of fields?.omit ?? []) delete result[key]
+  if (!compatibility) return result
+  applyControls(result, compatibility, changes)
+  const { protocol, tokenField } = compatibility
+  const other = tokenField === 'max_tokens' ? 'max_completion_tokens' : 'max_tokens'
+  if (result[other] !== undefined) {
+    result[tokenField] = result[other]
+    delete result[other]
+    changes?.push({ field: 'tokenField', from: other, to: tokenField })
+  }
+  if (protocol === 'openrouter') {
+    const custom = record(result.reasoning)
+    const effort = result.reasoning_effort
+    const reasoning = {
+      ...(effort !== undefined && custom?.max_tokens === undefined && custom?.enabled !== false && { effort }),
+      ...(typeof result.include_reasoning === 'boolean' && { exclude: !result.include_reasoning }),
+      ...custom,
+    }
+    if (Object.keys(reasoning).length) result.reasoning = reasoning
+    delete result.reasoning_effort
+    delete result.include_reasoning
+  } else if (protocol === 'deepseek') {
+    const effort = result.reasoning_effort
+    if (effort && fields?.body?.thinking === undefined)
+      result.thinking = { type: effort === 'none' ? 'disabled' : 'enabled' }
+    if (effort === 'none' || record(result.thinking)?.type === 'disabled') delete result.reasoning_effort
+    delete result.include_reasoning
+    if (Array.isArray(result.tools)) result.tools = result.tools.map(deepSeekTool)
+    // Pi adds blank replay fields for old assistant messages. Only tool calls
+    // need replay metadata; never synthesize reasoning for a prefix.
+    if (Array.isArray(result.messages)) {
+      for (const row of result.messages) {
+        if (row.role !== 'assistant') continue
+        if (row.tool_calls) row.reasoning_content ??= ''
+        else if (row.reasoning_content === '') delete row.reasoning_content
+      }
+    }
+  } else if (protocol === 'openai') {
+    delete result.include_reasoning
+  }
   for (const key of fields?.omit ?? []) delete result[key]
   return result
+}
+
+// Remove empty required arrays without mutating the tool schema held by the agent.
+function deepSeekTool(tool: unknown) {
+  const definition = record(record(tool)?.function)
+  const params = record(definition?.parameters)
+  if (!params || !Array.isArray(params.required) || params.required.length) return tool
+  const { required, ...parameters } = params
+  return { ...record(tool), function: { ...definition, parameters } }
 }
 
 const responseSchema = z.looseObject({
@@ -49,7 +111,9 @@ const responseSchema = z.looseObject({
 
 // The Pi completion adapter consumes an event stream. A non-streaming response is one complete event,
 // including tool calls and usage. Sibling choices never become part of Pi's active transcript.
-async function asEvents(response: Response, count: number, alternatives?: Alternative[]) {
+async function asEvents(response: Response, count: number, alternatives?: Alternative[], observer?: WireObserver) {
+  const stats = newResponse('json')
+  observer?.receiving(stats)
   const limit = 8 * 1024 * 1024
   if (!response.body || Number(response.headers.get('content-length')) > limit) {
     await response.body?.cancel()
@@ -68,6 +132,7 @@ async function asEvents(response: Response, count: number, alternatives?: Altern
   } catch {
     throw new DomainError('INVALID_COMPLETION')
   }
+  observeCompletion(stats, data)
   const parsed = responseSchema.safeParse(data)
   if (!parsed.success) throw new DomainError('INVALID_COMPLETION')
   const { choices, ...rest } = parsed.data
@@ -99,20 +164,35 @@ async function asEvents(response: Response, count: number, alternatives?: Altern
 }
 
 interface CompletionTransport {
-  connection?: EndpointKey & { authorize?: () => void; requestFields?: RequestFields }
+  connection?: EndpointKey & { authorize?: () => void }
   transport?: typeof fetch
   alternatives?: Alternative[]
+  observer?: WireObserver
+  prefix?: boolean
   onInvalid?: (error: DomainError, status: number) => void
 }
 
 export function completionOptions(
   model: ResolvedModel,
-  { connection, transport: send = fetch, alternatives, onInvalid }: CompletionTransport,
+  { connection, transport: send = fetch, alternatives, onInvalid, observer, prefix }: CompletionTransport,
   wire: CompletionWire = {},
 ) {
-  // Avoid decoding and serializing a request containing large images unless a wire override is needed.
-  const fields = connection?.requestFields ?? model.requestFields
-  const changed = Object.keys(completionPayload({}, fields, wire)).length > 0 || !!fields?.omit?.length
+  // Pi chooses its response parser from the payload's stream flag. Project a
+  // buffered request only at the HTTP boundary, then bridge its response to SSE.
+  const buffered = wire.stream === false || (wire.n ?? 1) > 1
+  const project = (payload: unknown) => {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload))
+      throw new DomainError('INVALID_PROMPT_PAYLOAD')
+    const params = completionPayload(payload as Record<string, unknown>, model.requestFields, wire, model.compatibility)
+    if (prefix) {
+      const last = Array.isArray(params.messages) ? record(params.messages.at(-1)) : undefined
+      if (last?.role !== 'assistant' || last.tool_calls || (Array.isArray(params.tools) && params.tools.length))
+        throw new DomainError('INVALID_PROMPT_PAYLOAD')
+      last.prefix = true
+    }
+    observer?.sent(describeRequest(model, params))
+    return params
+  }
   const transport: typeof fetch = async (input, init) => {
     connection?.authorize?.()
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
@@ -121,18 +201,25 @@ export function completionOptions(
       if (connection.apiKey) headers.set('authorization', `Bearer ${connection.apiKey}`)
       for (const [key, value] of Object.entries(connection.headers)) headers.set(key, value)
     }
-    if (!changed) return send(input, { ...init, headers, redirect: 'error' })
-    if (typeof init?.body !== 'string') throw new DomainError('INVALID_PROMPT_PAYLOAD')
-    const payload = completionPayload(JSON.parse(init.body), fields, wire)
-    const response = await send(input, { ...init, headers, redirect: 'error', body: JSON.stringify(payload) })
-    if (!response.ok || payload.stream !== false) return response
+    let body = init?.body
+    if (buffered) {
+      if (typeof body !== 'string') throw new DomainError('INVALID_PROMPT_PAYLOAD')
+      body = JSON.stringify(project(JSON.parse(body)))
+    }
+    const response = await send(input, { ...init, body, headers, redirect: 'error' })
+    if (!response.ok) return response
+    const json = /application\/(?:[\w.-]+\+)?json\b/i.test(response.headers.get('content-type') ?? '')
+    if (!buffered && !json) {
+      observer?.receiving(newResponse('sse'))
+      return response
+    }
     try {
-      return await asEvents(response, wire.n ?? 1, alternatives)
+      return await asEvents(response, wire.n ?? 1, alternatives, observer)
     } catch (error) {
       // Pi wraps fetch failures before its response callback can observe the original status.
       if (error instanceof DomainError) onInvalid?.(error, response.status)
       throw error
     }
   }
-  return { fetch: transport }
+  return { fetch: transport, onPayload: buffered ? undefined : project }
 }

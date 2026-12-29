@@ -1,10 +1,12 @@
 import { z } from 'zod'
-import { type DataPermission, type PluginView, panelCall } from '../../../shared/plugins.ts'
+import { type DataPermission, type PluginView, panelCall, promptPermissions } from '../../../shared/plugins.ts'
+import type { PromptAnswer } from '../../../shared/prompt-channel.ts'
 import { isJsonValue } from '../../../shared/variables.ts'
+import type { Delivery } from '../../../src/plugins/prompt-channel.ts'
 import { type Chat, chatPath, type PanelSession, request } from '../api.ts'
 import type { useT } from '../i18n.ts'
 import { deviceStorage } from './device.ts'
-import { attach, register } from './filters.ts'
+import { attach, type OpenPrompt, register } from './filters.ts'
 
 const id = z.number().int().positive()
 const incoming = z.discriminatedUnion('type', [
@@ -16,6 +18,7 @@ type Handlers = {
   confirm: (op: DataPermission, args: unknown) => Promise<boolean>
   refresh: (op: DataPermission) => Promise<void>
   report: (error: unknown) => void
+  restart: () => void
   t: ReturnType<typeof useT>
 }
 
@@ -64,25 +67,64 @@ export function connectPanel(
     }
     return grant
   }
-  async function checkDialogue(revision: number) {
+  async function checkDialogue(revision: number, signal: AbortSignal) {
     const { token } = await authorize()
     await request(`${base}/dialogue`, 'POST', { token, revision }, signal)
     return { token }
   }
-  const filters = plugin.panel?.filters ?? []
-  const detach =
-    session.permissions.includes('messages.read') && filters.length
-      ? attach({
-          plugin: plugin.id,
-          history: filters.includes('history'),
-          preset: !!session.preset,
-          port,
-          authorize: checkDialogue,
-          signal,
-          chat: chat.cursor.id,
-          t,
+  // The ticket is scoped to one preview or generation. Never share an
+  // outstanding reply or a polling loop across turns, speakers or panels.
+  const openPrompt: OpenPrompt = async (revision, signal, handle) => {
+    const { token } = await authorize()
+    const path = `${base}/prompt-channel`
+    const { id } = await request<{ id: string }>(path, 'POST', { token, revision }, signal)
+    async function serve() {
+      let reply: { id: string; value: PromptAnswer | null } | undefined
+      while (!signal.aborted) {
+        const frame = await request<Delivery>(`${path}/${id}`, 'POST', { token, revision, reply }, signal)
+        reply = undefined
+        if ('done' in frame) return
+        if ('waiting' in frame) continue
+        const value = await handle(frame.value, id, frame.revision).catch((error) => {
+          if (!signal.aborted) report(error)
+          return null
         })
-      : undefined
+        reply = { id: frame.id, value }
+      }
+    }
+    void serve()
+      .catch((error) => {
+        if (!signal.aborted) report(error)
+      })
+      .finally(() => port.postMessage({ type: 'event', name: 'prompt.closed', detail: { turn: id } }))
+    return { token, id }
+  }
+  const filters =
+    plugin.panel?.filters?.filter((f) =>
+      session.permissions.includes(f === 'injections' ? 'prompt.inject' : 'messages.read'),
+    ) ?? []
+  const detach = filters.length
+    ? attach({
+        plugin: plugin.id,
+        history: filters.includes('history'),
+        preset: session.preset,
+        world: session.world,
+        openPrompt:
+          direct &&
+          plugin.panel?.start === 'preset' &&
+          session.preset &&
+          promptPermissions.every((p) => session.permissions.includes(p))
+            ? openPrompt
+            : undefined,
+        port,
+        authorize: checkDialogue,
+        grantInjections: session.permissions.includes('prompt.inject') ? authorize : undefined,
+        restart: handlers.restart,
+        signal,
+        chat: chat.cursor.id,
+        t,
+      })
+    : undefined
 
   function reply(id: number, result: { error: string } | { value: unknown }) {
     if (!signal.aborted) port.postMessage({ type: 'result', id, ...result })

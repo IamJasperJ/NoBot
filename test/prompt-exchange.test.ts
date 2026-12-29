@@ -74,7 +74,12 @@ test('Prefills, named triggers, biases and per-block costs follow the selected r
   const session = new ChatSession(store, chat)
   const model = 'compatible/test'
   const next = session.preview(model, { type: 'ask', text: 'next' })
-  assert.equal(next.messages.at(-1)?.content, 'Hello Lin')
+  assert.equal(next.messages.at(-1)?.content, 'next')
+  assert.equal(preset.preset.completion?.prefillScope, 'anthropic')
+  assert.equal(
+    session.preview('anthropic/claude-opus-4-5', { type: 'ask', text: 'next' }).messages.at(-1)?.content,
+    'Hello Lin',
+  )
   assert(next.blockTokens.chatHistory! > 0)
   assert.equal(next.requestParams!.stream, false)
   assert.equal(next.requestParams!.n, 3)
@@ -91,7 +96,7 @@ test('Prefills, named triggers, biases and per-block costs follow the selected r
   assert(session.preview(model, { type: 'summarize' }).messages.some((m) => m.content === 'only-quiet'))
   assert(session.preview(model, { type: 'impersonate' }).messages.some((m) => m.content === 'only-impersonate'))
   const continued = session.preview(model, { type: 'continue' })
-  assert.equal(continued.messages.at(-1)?.content, 'Response\n')
+  assert.equal(continued.messages.at(-1)?.content, 'Response')
   assert.equal(continued.requestParams!.n, undefined)
 })
 

@@ -9,11 +9,14 @@ import { type ChatCursor, ChatStore } from '../src/chats/store.ts'
 import { playerTurns } from '../src/chats/timeline.ts'
 import { createWorkspace } from '../src/server/workspace.ts'
 
-function setup(t: TestContext, file = ':memory:') {
-  const db = new DatabaseSync(file)
+function setup(t: TestContext, dir?: string) {
+  const db = new DatabaseSync(dir ? join(dir, 'chat.sqlite') : ':memory:')
   const store = new ChatStore(db)
   const service = createWorkspace(store)
-  t.after(() => service.close())
+  t.after(async () => {
+    await service.close()
+    if (dir) rmSync(dir, { recursive: true, force: true })
+  })
   const request = (chat: ChatCursor, method: string, target: object) =>
     service.app.request(`http://localhost/api/worlds/${chat.worldId}/chats/${chat.id}/removal`, {
       method,
@@ -194,8 +197,7 @@ test('Deleting the last active path selects a retained alternative or leaves an 
 
 test('Large removals run in the history worker and temporarily exclude generation on that chat', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'nobot-removal-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const { store, db, jobs } = setup(t, join(dir, 'chat.sqlite'))
+  const { store, db, jobs } = setup(t, dir)
   let chat = store.start(1, { actors: [], muted: [] })
   store.transaction(() => {
     for (let i = 0; i < 1100; i++) chat = store.play.append(chat, { kind: 'player', text: String(i) }).cursor

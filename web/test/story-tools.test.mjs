@@ -156,7 +156,7 @@ test('A saved quick reply keeps its arguments literal, and a command run starts 
   assert.deepEqual((await get('/variables')).entries, [])
   assert.equal(calls.length, 1)
   assert.equal(await draft.inputValue(), 'Separate input')
-  assert.equal(posts.filter((p) => p.endsWith('/runs')).length, 0)
+  assert.equal(posts.filter((p) => p.endsWith('/runs')).length, 1)
   assert.equal(posts.filter((p) => p.endsWith('/commands')).length, 1)
 })
 

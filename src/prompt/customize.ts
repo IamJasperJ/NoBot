@@ -86,6 +86,7 @@ function patchBlocks(hooks: Customization, blocks: Block[], excluded: { id: stri
         omitted.add(index)
         excluded.push({ id: block.id, reason: 'hook' })
       } else {
+        if (fields.text !== undefined) delete block.presetText
         for (const [key, value] of Object.entries(fields))
           if (value !== undefined) Object.assign(block, { [key]: value })
       }

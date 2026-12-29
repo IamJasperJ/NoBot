@@ -106,6 +106,7 @@ function completionFields(raw: Record<string, unknown>, unsupported: Set<string>
     unsupported.add('bias_preset_selected')
   if (presets && !entries.data) unsupported.add('bias_presets')
   return completionSchema.parse({
+    ...(!!(raw.assistant_prefill || raw.assistant_impersonation) && { prefillScope: 'anthropic' }),
     biasName,
     biasTerms: entries.data,
     ...Object.fromEntries(

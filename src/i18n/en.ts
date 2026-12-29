@@ -218,6 +218,10 @@ export const errors = {
   EMPTY_CHAT_IMPORT: ['没有可导入的消息。', 'No messages to import.'],
   EMPTY_LOREBOOK: ['没有可导入的世界书条目。', 'No valid lorebook entries to import.'],
   EMPTY_MESSAGE: ['消息不能为空。', 'The message must not be empty.'],
+  MODEL_TEXT_UNREADABLE: [
+    '上游返回了正文，但当前协议未能解析。请检查连接协议和流式设置。',
+    'The provider returned text that the adapter could not read. Check the protocol and streaming settings.',
+  ],
   EMPTY_MODEL_REPLY: ['模型没有返回正文，或只返回了空白。', 'The model returned no text or only whitespace.'],
   REASONING_ONLY_REPLY: [
     '模型只返回了思考内容，没有生成正文。可降低推理强度后重试。',
@@ -373,6 +377,22 @@ export const errors = {
     'Connect a model in Settings with OAuth or an API key.',
   ],
   MODEL_NOT_FOUND: ['找不到模型 {name}。', 'Model {name} not found.'],
+  MODEL_ASSISTANT_END: [
+    '模型不接受 assistant 结尾。请在「连接与模型 → 当前模型设置 → 请求兼容性」中将末条助手消息转为 user。',
+    'The model rejects a final assistant message. Under Connections and models → Current model settings → Request compatibility, send it as user.',
+  ],
+  MODEL_TEMPERATURE_RANGE: [
+    '该模型的温度范围为 0 到 1。请调整温度，或在当前模型设置中限制采样。',
+    'This model accepts temperatures between 0 and 1. Adjust the temperature or limit sampling in the model settings.',
+  ],
+  MODEL_PARAMETER_UNSUPPORTED: [
+    '该模型不支持 {parameter}。请检查当前模型的请求兼容性和连接的自定义字段。',
+    'This model does not support {parameter}. Check request compatibility and the connection’s custom fields.',
+  ],
+  MODEL_REASONING_LEVELS: [
+    '模型拒绝了推理档位。上游支持 {levels}。请在当前模型的请求兼容性中选择这些档位。',
+    'The model rejected the reasoning effort. Supported levels are {levels}. Select these under request compatibility for this model.',
+  ],
   MODEL_REQUEST_FAILED: ['模型请求失败。', 'The model request failed.'],
   MULTILINE_CHARACTER_NAME: ['角色名不能换行。', 'Names must be one line.'],
   NO_REPLY_TO_RETRY: ['当前没有可以重新生成的回复。', 'No reply to regenerate yet.'],
@@ -421,6 +441,14 @@ export const errors = {
   INVALID_PRESET_REPLACEMENT: ['请选择另一个预设。', 'Select a different replacement preset.'],
   PROMPT_PRESET_IN_USE: ['该提示词预设仍在使用。', 'The prompt preset is still in use.'],
   PROMPT_PRESET_NOT_FOUND: ['找不到提示词预设。', 'Prompt preset not found.'],
+  MODEL_THINKING_BUDGET: [
+    '此模型使用固定推理预算。请将最大回复设为至少 2048 Token，或关闭预设中的推理。',
+    'This model needs at least 2048 output tokens for its reasoning and answer budgets. Raise the limit or disable reasoning in the preset.',
+  ],
+  PROBE_OUTPUT_LIMIT: [
+    '当前协议或推理档位无法保证 {limit} Token 的测试上限，已停止发送。可使用「检查预设」离线核对。',
+    'The protocol or reasoning level cannot enforce the {limit}-token test limit. No request was sent. Use Check preset for an offline review.',
+  ],
   PROVIDER_CONNECTION_FAILED: [
     '模型连接失败，请检查地址、密钥、模型和网络。',
     'The model connection failed. Check the endpoint, API key, model, and network connection.',

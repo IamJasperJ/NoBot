@@ -1,11 +1,12 @@
 import { faChevronRight, faMagnifyingGlass } from '@fortawesome/free-solid-svg-icons'
 import { useState, useSyncExternalStore } from 'react'
-import type { PluginUpdate, PluginView } from '../../../shared/plugins.ts'
+import { type PluginUpdate, type PluginView, presetRunnerId } from '../../../shared/plugins.ts'
 import type { DiscoveryIssue } from '../../../src/plugins/directory.ts'
 import { type PanelProps, useData } from '../api.ts'
 import { Icon } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
 import { Editor } from './Editor.tsx'
+import { NativeScripts } from './NativeScripts.tsx'
 import './plugin.css'
 
 // Keep unsaved settings in this tab, independent of the drawer's lifetime and remote query revisions.
@@ -115,6 +116,9 @@ function Directory({ items, props }: { items: PluginView[]; props: PanelProps })
 export function Plugins(props: PanelProps) {
   const t = useT()
   const plugins = useData<PluginView[]>('/plugins')
+  const runner = plugins.data?.find((item) => item.id === presetRunnerId)
+  const items = plugins.data?.filter((item) => item.id !== presetRunnerId) ?? []
+  const active = items.find((item) => item.active && item.panel?.start === 'preset')
   const issues = useData<DiscoveryIssue[]>('/plugins/issues')
   function failure(query: typeof plugins | typeof issues, message: string) {
     if (!query.error) return null
@@ -137,8 +141,9 @@ export function Plugins(props: PanelProps) {
       ))}
       {failure(plugins, t('无法加载插件。'))}
       {plugins.isPending && <small>{t('加载中…')}</small>}
-      {plugins.data?.length === 0 && <p className="muted">{t('暂无可用插件')}</p>}
-      {!!plugins.data?.length && <Directory items={plugins.data} props={props} />}
+      {runner && <NativeScripts runner={runner} active={active} props={props} />}
+      {plugins.data && !items.length && <p className="muted">{t('暂无可用插件')}</p>}
+      {!!items.length && <Directory items={items} props={props} />}
     </div>
   )
 }

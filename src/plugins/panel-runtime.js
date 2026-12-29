@@ -7,7 +7,17 @@
   let serial = 0
   let state
   let currentRevision = 0
-  let prepare
+  const filters = new Map()
+  function register(name, fn) {
+    if (typeof fn !== 'function') throw new TypeError('Invalid filter handler')
+    filters.set(name, fn)
+    port1.postMessage({ type: 'filter', name, value: true })
+    return () => {
+      if (filters.get(name) !== fn) return
+      filters.delete(name)
+      port1.postMessage({ type: 'filter', name, value: false })
+    }
+  }
   function call(message) {
     return new Promise((resolve, reject) => {
       const id = ++serial
@@ -26,15 +36,13 @@
       port1.postMessage({ type: 'filter', name: 'display', value: tags })
     },
     prepare(fn) {
-      if (typeof fn !== 'function') throw new TypeError('Invalid dialogue handler')
-      prepare = fn
-      port1.postMessage({ type: 'filter', name: 'dialogue', value: true })
-      return () => {
-        if (prepare === fn) {
-          prepare = undefined
-          port1.postMessage({ type: 'filter', name: 'dialogue', value: false })
-        }
-      }
+      return register('dialogue', fn)
+    },
+    inject(fn) {
+      return register('injections', fn)
+    },
+    prompt(fn) {
+      return register('prompt', fn)
     },
     device(args) {
       return call({ type: 'device', args })
@@ -64,16 +72,12 @@
     },
   })
   port1.onmessage = (event) => {
-    if (event.data.type === 'prepare') {
+    if (event.data.type === 'filter') {
       const reply = event.ports[0]
-      const { value, revision, preview, operation, history } = event.data
+      const { name, value, meta } = event.data
       Promise.resolve()
-        .then(() => prepare(value ?? {}, { revision, preview, operation, history }))
-        .then(({ history, ...dialogue }) =>
-          reply.postMessage({
-            projection: { dialogue: Object.keys(dialogue).length ? dialogue : undefined, history },
-          }),
-        )
+        .then(() => filters.get(name)(value, meta))
+        .then((result) => reply.postMessage({ value: result }))
         .catch(() => reply.postMessage({ error: true }))
         .finally(() => reply.close())
       return

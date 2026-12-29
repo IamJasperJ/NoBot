@@ -22,14 +22,29 @@ export function* countText(text: string, meter?: TokenMeter): Steps<number> {
   return (meter ? yield* meter.count(text) : undefined) ?? estimate(text)
 }
 
+// Pi serializes a plain assistant reply as one string in Chat Completions.
+// Count that same BPE fragment in both the paged prefetch and the final layout.
+function countingContent(message: Message, meter?: TokenMeter) {
+  if (!meter?.chatCompletion || message.role !== 'assistant') return message.content
+  const parts = message.content
+  if (parts.length === 1 && parts[0]?.type === 'text') return parts[0].text
+  if (parts.every((part) => part.type === 'text'))
+    return parts
+      .filter((part) => part.text.trim())
+      .map((part) => part.text)
+      .join('')
+  return parts
+}
+
 // Keep protocol overhead, tool data and non-text blocks on the built-in estimator.
 export function* prefetchMessages(messages: readonly (Message | undefined)[], meter?: TokenMeter) {
   if (!meter?.encoding) return
   const fragments: string[] = []
   for (const message of messages) {
     if (!message || (message.role !== 'system' && !isDialogue(message))) continue
-    if (typeof message.content === 'string') fragments.push(message.content)
-    else for (const part of message.content) if (part.type === 'text') fragments.push(part.text)
+    const content = countingContent(message, meter)
+    if (typeof content === 'string') fragments.push(content)
+    else for (const part of content) if (part.type === 'text') fragments.push(part.text)
   }
   yield* meter.prefetch(fragments)
 }
@@ -40,7 +55,7 @@ export function messageCost(message: Message, meter?: TokenMeter) {
 
 export function* countMessage(message: Message, meter?: TokenMeter): Steps<number> {
   if (meter && message.role !== 'system' && !isDialogue(message)) meter = undefined
-  const content = message.content
+  const content = countingContent(message, meter)
   let count = (meter?.chatCompletion ? 5 : 8) + 1600 * (imageRefs(message)?.length ?? 0)
   if ('name' in message && typeof message.name === 'string') count += 1 + (yield* countText(message.name, meter))
   if (typeof content === 'string') count += yield* countText(content, meter)
@@ -61,8 +76,9 @@ export function limits(
   requestedWindow?: number,
   structured = false,
   outputOrigin: 'preset' | 'preferences' = 'preset',
+  stream = true,
 ) {
-  const capacity = effectiveBudget(model, requestedWindow, maxTokens, outputOrigin)
+  const capacity = effectiveBudget(model, requestedWindow, maxTokens, outputOrigin, stream)
   const { window, output } = capacity
   // Chat Completions reserves the assistant preamble. Estimated protocols retain the safety margin.
   const margin = structured ? 3 : Math.ceil(window * 0.05)

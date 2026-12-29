@@ -47,7 +47,7 @@ export interface PanelProps {
   launchPanel?: (id: string, revision: number, permissions: DataPermission[]) => void
   open: (panel: Panel | null) => void
   select: (worldId: number, chatId?: number | null, hit?: { messageId: number; revision: number }) => Promise<void>
-  changes: { books: number; regex: number }
+  changes: { books: number; regex: number; presets: number; variables: number }
   refresh: Refresh
   notify: (message: string, kind?: 'success' | 'warning') => void
   onError: (e: unknown) => void

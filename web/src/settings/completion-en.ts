@@ -1,4 +1,9 @@
 export const completionEn = {
+  独立预填的适用范围: 'Standalone prefill scope',
+  '仅 Claude 原生接口': 'Native Claude only',
+  所有接口: 'All providers',
+  '仅控制助手与代写预填，不影响提示词列表中的 assistant 消息。':
+    'Applies to assistant and impersonation prefills. Ordered assistant prompt blocks remain active.',
   可用: 'Available',
   默认勾选: 'Preset defaults',
   富文本模板: 'Rich text templates',
@@ -39,8 +44,10 @@ export const completionEn = {
   高: 'High',
   极高: 'Extra high',
   最高: 'Maximum',
-  '当前模型不支持预设中的推理档位，Pi 会按模型能力调整。':
-    'This model does not support the preset’s reasoning level. Pi will adjust it to the model’s capabilities.',
+  '该模型不支持关闭推理，实际推理行为由上游决定。':
+    'This model does not support turning reasoning off. The provider determines its behavior.',
+  '该模型不支持预设中的推理档位，可在预览提示词中查看实际请求。':
+    'This model does not support the preset’s reasoning level. Open the prompt preview to see the outgoing request.',
   请求推理摘要: 'Request reasoning summary',
   开启: 'On',
   关闭: 'Off',

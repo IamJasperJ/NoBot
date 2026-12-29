@@ -1,5 +1,8 @@
 import { contentText, type Message } from '@earendil-works/pi-ai'
 import { z } from 'zod'
+import type { PromptInjection } from '../../shared/generation.ts'
+import type { DialogueView, PromptFilter } from '../../shared/prompt-channel.ts'
+import { DomainError } from '../i18n/index.ts'
 import { type Activated, activationSteps, insertionOrder } from '../lore/activation.ts'
 import type { LoreEntry } from '../lore/store.ts'
 import type { MacroState } from '../macros/engine.ts'
@@ -13,7 +16,7 @@ import type { Definition } from './preset.ts'
 import { promptRole } from './preset.ts'
 import { macros } from './templates.ts'
 import type { TokenMeter } from './token-counter.ts'
-import type { Result } from './work.ts'
+import { compute, type Result } from './work.ts'
 
 const depthPrompt = z.object({
   prompt: z.string().max(12000),
@@ -40,11 +43,14 @@ const injectionBlock: Record<LoreEntry['position'], string> = {
   outlet: '',
 }
 interface Context {
+  injections?: readonly PromptInjection[]
   state?: MacroState
   now: number
   locale?: 'zh' | 'en'
   randomSeed?: string
   fields: Record<string, string>
+  promptFilter?: PromptFilter
+  restored?: DialogueView
   previous: Message[]
   scan: { messages: Message[]; text?: string }
   text?: string
@@ -62,7 +68,10 @@ export function* prepareWorldInfo(
   index: number,
   {
     state,
+    injections,
     previous,
+    promptFilter,
+    restored,
     scan,
     text,
     maxContext,
@@ -144,7 +153,12 @@ export function* prepareWorldInfo(
         characterDepthPrompt: depth.success ? expand(depth.data.prompt) : '',
         scenario: expand(round.scene || char?.scenario || ''),
         creatorNotes: char?.creatorNotes,
-        injected: useNote && note?.scan && enabled.has('authorsNote') ? expand(note.text) : '',
+        injected: [
+          useNote && note?.scan && enabled.has('authorsNote') ? expand(note.text) : '',
+          ...(injections ?? []).filter((p) => p.should_scan).map((p) => p.content),
+        ]
+          .filter(Boolean)
+          .join('\n'),
       },
     })
     for (const { key, entry, reason } of accepted)
@@ -162,6 +176,36 @@ export function* prepareWorldInfo(
       const list = map.get(name) ?? []
       list.push(item)
       map.set(name, list)
+    }
+  }
+
+  // 世界书只扫描本轮原始对话。扫描结束后，插件可以更新宏所见的临时对话，
+  // 但不能改变已经命中的条目、用户原文或尚未裁剪的模型历史。
+  if (promptFilter) {
+    const answer = yield* compute(
+      () => {
+        throw new DomainError('PLUGIN_PROMPT_FAILED')
+      },
+      (signal) =>
+        promptFilter(
+          {
+            stage: 'context',
+            speaker: index,
+            text,
+            restored,
+            activated: activated.map(({ position }) => ({ position })),
+          },
+          signal,
+        ),
+    )
+    if (answer.stage !== 'context') throw new DomainError('PLUGIN_PROMPT_FAILED')
+    for (const role of ['user', 'assistant'] as const) {
+      const value =
+        answer[role] ??
+        (role === 'user' || trigger === 'swipe' || trigger === 'regenerate' ? restored?.[role] : undefined)
+      if (value === undefined) continue
+      const last = macroOptions.history.findLast((m) => m.role === role)
+      if (last) last.text = value
     }
   }
 

@@ -1,12 +1,15 @@
 import { type AssistantMessage, contentText, type Message } from '@earendil-works/pi-ai'
 import { DomainError } from '../i18n/index.ts'
 import type { PromptReport } from '../prompt/compile.ts'
+import type { PromptState } from '../prompt/dialogue-view.ts'
 import type { LoreEffects } from '../prompt/store.ts'
 import type { VariableChange } from '../variables/schema.ts'
 import type { ChatParticipant } from './participant.ts'
 
 export interface Reply {
   reports?: PromptReport[]
+  promptState?: PromptState
+  separator?: string
   siblings?: Pick<Reply, 'steps' | 'original'>[]
   original?: string
   loreEffects?: LoreEffects
@@ -76,11 +79,12 @@ export function packReply(steps: Message[]) {
 }
 
 // Keep continuations in one reply. Preserve tool call and result pairs and discard stale signatures.
-export function extendReply(previous: Message[], additional: Message[]) {
+export function extendReply(previous: Message[], additional: Message[], separator = '') {
   const old = previous.at(-1)
   const last = additional.at(-1)
   if (old?.role !== 'assistant' || last?.role !== 'assistant') throw new DomainError('CHARACTER_REPLY_REQUIRED')
-  const text = contentText(old.content) + contentText(last.content)
+  const prefix = contentText(old.content)
+  const text = prefix + (prefix.endsWith(' ') ? '' : separator) + contentText(last.content)
   if (text.length > 80000) throw new DomainError('CONTINUATION_TOO_LONG')
   const usage = structuredClone(last.usage)
   for (const key of ['input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens'] as const) usage[key] += old.usage[key]

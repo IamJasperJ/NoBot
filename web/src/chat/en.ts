@@ -1,4 +1,8 @@
 export const chatEn = {
+  已解析正文片段: 'Parsed text chunks',
+  已解析推理片段: 'Parsed reasoning chunks',
+  插件保留最近的历史发言: 'Most recent history kept by plugins',
+  已发送但超出浏览器脚本正文范围: 'Sent beyond the browser script text window',
   模型目录: 'Model catalog',
   单独设置: 'Model override',
   共享设置: 'Shared configuration',
@@ -215,6 +219,9 @@ export const chatEn = {
   续写最后一条回复: 'Continue last reply',
   代拟我的台词: 'Draft my line',
   预览提示词: 'Preview prompt',
+  请求兼容性调整: 'Request compatibility adjustments',
+  末条消息角色: 'Final message role',
+  省略: 'Omitted',
   发送并指定回复: 'Send and request reply',
   单独接话: 'Reply now',
   使用代写结果: 'Use this draft',

@@ -2,13 +2,19 @@ import { existsSync } from 'node:fs'
 import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
 import {
+  assistantEndings,
   connectionDefaults,
   type Endpoint,
+  effortLevels,
+  inputModes,
   type LimitSource,
   type ModelCapacity,
   type ModelInfo,
-  type ModelLimits,
+  type ModelSettings,
+  protocols,
+  samplingPolicies,
   tokenEncodings,
+  tokenFields,
 } from '../../shared/endpoints.ts'
 import type { Vault } from './credentials.ts'
 
@@ -18,6 +24,20 @@ const limits = z.strictObject({
   contextWindow: contextWindow.optional(),
   maxTokens: maxTokens.optional(),
   encoding: z.enum(tokenEncodings).optional(),
+  protocol: z.enum(protocols).optional(),
+  tokenField: z.enum(tokenFields).optional(),
+  input: z.enum(inputModes).optional(),
+  lastAssistant: z.enum(assistantEndings).optional(),
+  sampling: z.enum(samplingPolicies).optional(),
+  efforts: z
+    .union([
+      z.literal('preserve'),
+      z
+        .array(z.enum(effortLevels))
+        .max(effortLevels.length)
+        .refine((a) => new Set(a).size === a.length),
+    ])
+    .optional(),
 })
 export const limitChange = z.strictObject({
   revision: z.number().int().positive(),
@@ -49,11 +69,11 @@ export function forgetModels(db: DatabaseSync, id: string, reportedOnly = false)
   db.prepare(`DELETE FROM model_capabilities WHERE provider=? ${reportedOnly ? "AND source='reported'" : ''}`).run(id)
 }
 
-export function replaceListings(db: DatabaseSync, id: string, models: Map<string, Partial<ModelLimits>>) {
+export function replaceListings(db: DatabaseSync, id: string, models: Map<string, ModelSettings>) {
   forgetModels(db, id, true)
   const insert = db.prepare("INSERT INTO model_capabilities VALUES(?,?,'reported',?)")
   for (const [model, info] of models) {
-    if (info.contextWindow || info.maxTokens || info.encoding) insert.run(id, model, JSON.stringify(info))
+    if (Object.values(info).some((v) => v !== undefined)) insert.run(id, model, JSON.stringify(info))
   }
 }
 

@@ -151,6 +151,12 @@ export function createVault(root?: string) {
     },
   }
   // Keep keys on the server and bind each key to its original endpoint to prevent accidental disclosure.
+  function providerAddress(id: string) {
+    if (!existsSync(path())) return
+    const row = openDatabase().prepare('SELECT base_url FROM provider_keys WHERE provider=?').get(id)
+    return row?.base_url ? String(row.base_url) : undefined
+  }
+
   function readProviderKey(id: string) {
     if (!existsSync(path())) return
     const row = openDatabase().prepare('SELECT * FROM provider_keys WHERE provider=?').get(id)
@@ -172,7 +178,17 @@ export function createVault(root?: string) {
     closed = true
     database?.close()
   }
-  return { path, openDatabase, write, credentials, readProviderKey, setProviderKey, getDeviceId, close }
+  return {
+    path,
+    openDatabase,
+    write,
+    credentials,
+    providerAddress,
+    readProviderKey,
+    setProviderKey,
+    getDeviceId,
+    close,
+  }
 }
 
 export const localVault = createVault()

@@ -57,8 +57,7 @@ export function parseCommand(store: ChatStore, chat: ChatCursor, template: strin
   }
   const run = (value: unknown): Action => {
     const parsed = operation.parse(value)
-    const prepared = parsed.type === 'ask' ? { ...parsed, expanded: true } : parsed
-    return { type: 'run', operation: prepared }
+    return { type: 'run', operation: parsed.type === 'ask' ? { ...parsed, expanded: true } : parsed }
   }
   const line = (value: unknown): Action => ({ type: 'line', line: manualLine.parse(value) })
   // Identify the command first so a leading slash in a substitution cannot change the operation.

@@ -1,5 +1,6 @@
 import { Fragment } from 'react'
 import { type Catalog, describe } from '../connections/catalog.ts'
+import { WireDetails } from '../connections/WireDetails.tsx'
 import { useT } from '../i18n.ts'
 import type { RunFailure } from '../run.ts'
 import { Toast } from '../Toast.tsx'
@@ -29,6 +30,8 @@ function Diagnostics({ failure, catalog }: { failure: RunFailure; catalog?: Cata
     ['推理 Token', d?.reasoningTokens],
     ['缓存读取', d?.cacheRead],
     ['缓存写入', d?.cacheWrite],
+    ['已解析正文片段', d?.textDeltas],
+    ['已解析推理片段', d?.thinkingDeltas],
     ['原始正文字符数', d?.textChars],
     ['推理字符数', d?.thinkingChars],
     ['处理后字符数', d?.filteredChars],
@@ -85,6 +88,7 @@ export function GenerationFailure({
       details={
         <div className="stack">
           <Diagnostics failure={failure} catalog={catalog} />
+          <WireDetails sent={failure.diagnostic?.sent} received={failure.diagnostic?.received} />
           <button type="button" onClick={inspect}>
             {t('查看本次请求记录')}
           </button>

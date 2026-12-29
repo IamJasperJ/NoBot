@@ -120,7 +120,15 @@ function PresetEditor({
   const { data: caps, error } = useData<Capabilities>(`/providers/capabilities?model=${encodeURIComponent(model)}`)
   const update = (values: Partial<Preset>) => set({ ...data, preset: { ...preset, ...values } })
   const g = preset.generation ?? {}
-  const effective = caps && effectiveBudget(caps, g.contextWindow, g.maxTokens ?? app.settings.maxTokens)
+  const effective =
+    caps &&
+    effectiveBudget(
+      caps,
+      g.contextWindow,
+      g.maxTokens ?? app.settings.maxTokens,
+      g.maxTokens === undefined ? 'preferences' : 'preset',
+      preset.completion?.stream !== false && ((preset.completion?.n ?? 1) === 1 || !!caps.compatibility.singleChoice),
+    )
   const stopNote = unsupported('stop')
   const defaultSampling = world.rules.isDefault ? 'standard' : 'extended'
   const editor = { preset, update }
@@ -382,7 +390,7 @@ function PresetEditor({
               </>
             )}
             <small>{t('留空沿用默认值。')}</small>
-            <Reasoning {...editor} levels={caps?.reasoningLevels} />
+            <Reasoning {...editor} levels={caps?.reasoningLevels} summary={caps?.supportsReasoningSummary} />
             <hr />
             <div>
               <Toggle label={t('流式传输')} value={look.value.stream} change={(stream) => look.change({ stream })} />

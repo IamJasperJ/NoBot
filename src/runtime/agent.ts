@@ -1,11 +1,14 @@
-import { Agent } from '@earendil-works/pi-agent-core'
-import { contentText } from '@earendil-works/pi-ai'
+import { Agent, type StreamFn } from '@earendil-works/pi-agent-core'
+import { type AssistantMessage, contentText } from '@earendil-works/pi-ai'
 import { DomainError } from '../i18n/index.ts'
 import type { GenerationPlan } from '../prompt/generation.ts'
+import { record, usesCompletionControls } from '../providers/compatibility.ts'
 import { type Alternative, completionOptions } from '../providers/completions.ts'
 import type { ModelCatalog } from '../providers/models.ts'
 import { usageLink } from '../providers/oauth.ts'
 import { applyMessageNames, type PromptPolicy } from '../providers/prompt.ts'
+import { describeRequest } from '../providers/wire.ts'
+import { type GenerationTrace, requestRejection } from './diagnostics.ts'
 
 // Each chat reuses one agent. Pi handles provider protocols and OAuth token refresh.
 export function createChatAgent({ models }: ModelCatalog) {
@@ -18,61 +21,82 @@ export function createChatAgent({ models }: ModelCatalog) {
   })
 }
 
-export async function configureAgent(agent: Agent, modelName: string, catalog: ModelCatalog) {
-  const { model, oauth, apiKey, connection, transport } = await catalog.modelRequest(modelName)
-  agent.state.model = model
-  agent.getApiKey = () => apiKey
-  return { oauth, connection, transport, models: catalog.models }
+export async function connectModel(modelName: string, catalog: ModelCatalog) {
+  return { ...(await catalog.modelRequest(modelName)), models: catalog.models }
 }
 
-export function configureGeneration(
-  agent: Agent,
+// Probes consume exactly one stream. Only a conversation agent may execute tools.
+export function generationStream(
   plan: GenerationPlan,
   policy: PromptPolicy,
-  { connection, transport, models }: Awaited<ReturnType<typeof configureAgent>>,
+  { connection, transport, models, model }: Awaited<ReturnType<typeof connectModel>>,
+  trace: GenerationTrace,
   onInvalid: (error: DomainError, status: number) => void,
 ) {
   const alternatives: Alternative[] = []
-  agent.state.thinkingLevel = plan.thinking
   // NoBot already budgets compatible requests. Pi's simplified API would reserve another 4096 tokens.
-  agent.streamFunction = (selected, context, options) => {
+  const stream: StreamFn = (selected, context, options) => {
     const request = { ...options, ...plan.options, maxRetries: 0, ...(transport && { fetch: transport }) }
-    if (policy.structured) {
+    if (plan.thinkingCeiling) selected = { ...selected, maxTokens: plan.thinkingCeiling }
+    if (policy.structured)
       selected = { ...selected, compat: { ...selected.compat, supportsMidConvoSystemMessages: true } }
-      request.onPayload = (payload, model) => {
-        applyMessageNames(payload, context.messages)
-        return options?.onPayload?.(payload, model)
-      }
+    const last = context.messages.at(-1)
+    const prefix = !!(last && 'prefix' in last && last.prefix && model.compatibility?.protocol === 'deepseek')
+    // Only the official service needs the beta path. A custom gateway owns its complete path.
+    if (prefix && /^https:\/\/api\.deepseek\.com(?:\/v1)?\/?$/.test(selected.baseUrl))
+      selected = { ...selected, baseUrl: 'https://api.deepseek.com/beta' }
+    const adapter = usesCompletionControls(model)
+      ? completionOptions(
+          model,
+          { connection, alternatives, onInvalid, transport, prefix, observer: trace },
+          plan.completion,
+        )
+      : undefined
+    request.onProviderStreamEvent = (data, provider) => {
+      trace.event(data, provider.api)
+      return options?.onProviderStreamEvent?.(data, provider)
     }
-    return selected.provider === 'compatible'
-      ? models.stream(selected, context, {
-          ...request,
-          ...completionOptions(selected, { connection, alternatives, onInvalid, transport }, plan.completion),
-          maxTokens: plan.budget.output,
-        })
+    request.onPayload = async (payload, model) => {
+      if (policy.structured) applyMessageNames(payload, context.messages)
+      const result = (await options?.onPayload?.(payload, model)) ?? payload
+      if (!adapter) trace.sent(describeRequest(model, record(result) ?? {}, context.messages.at(-1)))
+      return adapter?.onPayload?.(result) ?? result
+    }
+    return adapter
+      ? models.stream(selected, context, { ...request, fetch: adapter.fetch, maxTokens: plan.budget.output })
       : models.streamSimple(selected, context, request)
   }
-  return alternatives
+  return { stream, alternatives }
 }
 
-export function readReply(agent: Agent, oauth: boolean) {
+export function readReply(reply: AssistantMessage, oauth: boolean, trace: GenerationTrace) {
+  const { providerStatus: status, received } = trace.snapshot()
   // Pi can resolve prompt() after a failure. Check the final message for the outcome.
-  const reply = agent.state.messages.at(-1)
-  if (reply?.role !== 'assistant') throw new DomainError('MISSING_ASSISTANT_MESSAGE')
   if (reply.stopReason === 'aborted') throw new DomainError('REQUEST_CANCELLED')
   if (reply.stopReason === 'error') {
     if (reply.rawStopReason === 'content_filter') throw new DomainError('MODEL_CONTENT_FILTERED')
     if (reply.rawStopReason === 'network_error') throw new DomainError('MODEL_STREAM_INTERRUPTED')
+    if (received?.invalidEvents) throw new DomainError('INVALID_COMPLETION')
+    if (received?.format === 'sse' && received.visible && !received.finish)
+      throw new DomainError('MODEL_STREAM_INTERRUPTED')
     if (oauth && reply.errorMessage?.includes('OAuth refresh failed')) {
       throw new DomainError('OAUTH_REFRESH_FAILED')
     }
+    const rejection = requestRejection(status, reply.errorMessage)
+    if (rejection) throw rejection
     if (oauth) throw new DomainError('OAUTH_REQUEST_FAILED', { url: usageLink })
     throw new DomainError('MODEL_REQUEST_FAILED')
   }
   const text = contentText(reply.content)
   if (!text.trim()) {
     if (reply.stopReason === 'length') throw new DomainError('MODEL_OUTPUT_LIMIT')
-    if (reply.usage.reasoning || reply.content.some((block) => block.type === 'thinking' && block.thinking.trim()))
+    if (received?.visible) throw new DomainError('MODEL_TEXT_UNREADABLE')
+    if (received?.invalidEvents) throw new DomainError('INVALID_COMPLETION')
+    if (
+      received?.thinkingDeltas ||
+      reply.usage.reasoning ||
+      reply.content.some((block) => block.type === 'thinking' && block.thinking.trim())
+    )
       throw new DomainError('REASONING_ONLY_REPLY')
     throw new DomainError('EMPTY_MODEL_REPLY')
   }

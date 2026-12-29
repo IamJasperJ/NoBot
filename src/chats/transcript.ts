@@ -13,6 +13,7 @@ export type HistoryRow = { id: number; visible: Message }
 export interface HistoryWindow {
   project?: (page: HistoryRow[], offset: number) => Steps<(Message | undefined)[]>
   whole?: boolean
+  trackPositions?: boolean
   available: number
   meter?: TokenMeter
   scanDepth: number
@@ -20,6 +21,7 @@ export interface HistoryWindow {
 
 export interface HistorySource {
   ids: WeakMap<Message, number>
+  offsets?: WeakMap<Message, number>
   loaded: number
   total: number
   limit: number | null
@@ -43,7 +45,9 @@ export function* transcriptPages(
   window?: HistoryWindow,
 ): Steps<Transcript> {
   const full = mode === 'full'
-  const source: HistorySource | undefined = window ? { ids: new WeakMap(), loaded: 0, total: 0, limit } : undefined
+  const source: HistorySource | undefined = window
+    ? { ids: new WeakMap(), offsets: window.trackPositions ? new WeakMap() : undefined, loaded: 0, total: 0, limit }
+    : undefined
   if (chat.leaf === null || limit === 0) return { messages: [], truncated: false, source }
   const query = db.prepare(`${ancestors(historyPageSize)}
     SELECT m.id,m.parent_id,m.excluded,m.role,CASE WHEN m.excluded=0 THEN m.content END AS content,
@@ -102,6 +106,7 @@ export function* transcriptPages(
           const { speakerName, speakerId } = visible as Message & { speakerName?: string; speakerId?: string }
           for (let j = steps.length - 1; j >= 0; j--) messages.push(withSpeaker(steps[j]!, speakerName, speakerId))
         } else messages.push(visible)
+        source?.offsets?.set(messages[finalIndex]!, visibleCount)
         source?.ids.set(messages[finalIndex]!, id)
         source?.ids.set(visible, id)
         visibleCount++

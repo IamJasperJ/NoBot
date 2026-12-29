@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
 import { contentText, fauxToolCall, fauxAssistantMessage as say } from '@earendil-works/pi-ai'
-import { operation, progress } from '../shared/generation.ts'
+import { commandRun, operation, progress } from '../shared/generation.ts'
 import { exportCard, parseCard } from '../src/characters/cards.ts'
 import { type ChatCursor, ChatStore } from '../src/chats/store.ts'
 import { ChatSession } from '../src/runtime/session.ts'
@@ -44,13 +44,20 @@ function setup(t: TestContext) {
     assert.equal(res.status, status, `POST /commands returned HTTP ${res.status}. Expected HTTP ${status}.`)
     return data
   }
-  async function run(commandText: string) {
-    const job = progress.parse(await command(commandText, 202))
+  async function generate(value: unknown) {
+    const { chatId, worldId, revision, operation } = commandRun.parse(value)
+    assert.equal(chatId, root.id)
+    assert.equal(worldId, root.worldId)
+    assert.equal(api.jobs.current(current()), undefined)
+    const response = await call('/runs', 'POST', { revision, operation })
+    assert.equal(response.status, 202)
+    const job = progress.parse(await response.json())
     const active = api.jobs.find(current(), job.id)!
     await active.finished
     return progress.parse(active.state)
   }
-  return { a, b, me, root, current, store, db, call, command, run, mock, api, roster }
+  const run = async (text: string) => generate(await command(text, 200))
+  return { a, b, me, root, current, store, db, call, command, generate, run, mock, api, roster }
 }
 
 test('Offline dialogue and narration keep comments out of prompts and exports', async (t) => {
@@ -317,7 +324,7 @@ test('Checkpoints support edits and restores and reject stale or cross-world req
 })
 
 test('Quick replies execute only the selected command and treat macro input and model output as text', async (t) => {
-  const { store, call, current, mock, api } = setup(t)
+  const { store, call, current, mock, generate } = setup(t)
   const chat = store.configure(current(), {
     quickReplies: [
       { label: '剧情', text: '/sys {{user}} 带着 {{char}} 来到 {{input}}。' },
@@ -330,12 +337,29 @@ test('Quick replies execute only the selected command and treat macro input and 
   assert.equal(store.timeline.page(current())[0]?.content, '云 带着 Alice 来到 码头。')
   assert.equal((await quick(current(), '未知', '不应触发')).status, 400)
   mock.setResponses([say('/auto 8')])
-  const res = await quick(current(), '问', '/auto 8')
-  const job = progress.parse(await res.json())
+  const res = await quick(current(), '问', '/auto 8 {{char}}')
+  assert.equal(res.status, 200)
+  const job = await generate(await res.json())
   assert.equal(job.operation.type, 'ask')
-  await api.jobs.find(current(), job.id)!.finished
+  assert.equal(job.phase, 'completed')
   assert.equal(mock.state.callCount, 1)
-  assert.equal(store.timeline.page(current()).at(-1)?.content, '/auto 8')
+  assert.deepEqual(
+    store.timeline
+      .page(current())
+      .slice(-2)
+      .map((message) => message.content),
+    ['/auto 8 {{char}}', '/auto 8'],
+  )
+})
+
+test('Resolved commands do not start generation or cross chat revisions', async (t) => {
+  const { command, current, api, call, mock } = setup(t)
+  const intent = commandRun.parse(await command('/ask Hello {{char}}', 200))
+  assert.deepEqual(intent.operation, { type: 'ask', text: 'Hello Alice', expanded: true })
+  assert.equal(api.jobs.current(current()), undefined)
+  await command('/send Changed')
+  assert.equal((await call('/runs', 'POST', { revision: intent.revision, operation: intent.operation })).status, 409)
+  assert.equal(mock.state.callCount, 0)
 })
 test('Alternate greetings preserve personas and branches and are limited to the default world', async (t) => {
   const { store, a, call, command, current, roster } = setup(t)

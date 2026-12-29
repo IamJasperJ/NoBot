@@ -18,12 +18,17 @@ const effortLabels = {
   max: '最高',
 } satisfies Record<Effort, string>
 
-export function Reasoning({ preset, update, levels }: Props & { levels?: readonly string[] }) {
+export function Reasoning({
+  preset,
+  update,
+  levels,
+  summary,
+}: Props & { levels?: readonly string[]; summary?: boolean }) {
   const t = useT()
   const completion = preset.completion ?? {}
   const effort = completion.reasoningEffort ?? 'auto'
   const supported = (level: Effort) =>
-    level === 'auto' || !levels || levels.includes(level === 'min' ? 'minimal' : level)
+    level === 'auto' || !levels || levels.includes(level) || (level === 'min' && levels.includes('minimal'))
   const set = (values: CompletionSettings) => update({ completion: { ...completion, ...values } })
   return (
     <>
@@ -31,7 +36,7 @@ export function Reasoning({ preset, update, levels }: Props & { levels?: readonl
         {t('推理强度')}
         <select value={effort} onChange={(e) => set({ reasoningEffort: e.target.value as Effort })}>
           {(Object.keys(effortLabels) as Effort[]).map((level) => {
-            if (level !== effort && (!supported(level) || level === 'min')) return null
+            if (level !== effort && (!supported(level) || (level === 'min' && !levels?.includes('min')))) return null
             return (
               <option key={level} value={level} disabled={!supported(level)}>
                 {t(effortLabels[level])}
@@ -41,8 +46,14 @@ export function Reasoning({ preset, update, levels }: Props & { levels?: readonl
           })}
         </select>
       </label>
-      {!supported(effort) && <small role="status">{t('当前模型不支持预设中的推理档位，Pi 会按模型能力调整。')}</small>}
-      {!levels && effort !== 'none' && (
+      {!supported(effort) && (
+        <small role="status">
+          {effort === 'none'
+            ? t('该模型不支持关闭推理，实际推理行为由上游决定。')
+            : t('该模型不支持预设中的推理档位，可在预览提示词中查看实际请求。')}
+        </small>
+      )}
+      {summary && effort !== 'none' && (
         <Choice
           label={t('请求推理摘要')}
           value={completion.showThoughts === undefined ? 'auto' : completion.showThoughts ? 'yes' : 'no'}
@@ -91,6 +102,17 @@ export function Completion({ preset, update }: Props) {
       <Amount label={t('单次候选数')} value={c.n ?? 1} min={1} max={8} range={8} change={(n) => set({ n })} />
       {(c.n ?? 1) > 1 && <small>{t('多候选使用非流式请求，可能增加费用。仅对普通世界无工具的单聊生效。')}</small>}
       <label className="field">
+        {t('独立预填的适用范围')}
+        <select
+          value={c.prefillScope ?? 'all'}
+          onChange={(e) => set({ prefillScope: e.target.value === 'anthropic' ? 'anthropic' : 'all' })}
+        >
+          <option value="anthropic">{t('仅 Claude 原生接口')}</option>
+          <option value="all">{t('所有接口')}</option>
+        </select>
+        <small>{t('仅控制助手与代写预填，不影响提示词列表中的 assistant 消息。')}</small>
+      </label>
+      <label className="field">
         {t('助手预填')}
         <textarea rows={2} value={c.prefill ?? ''} onChange={(e) => set({ prefill: e.target.value })} />
       </label>
@@ -107,21 +129,19 @@ export function Completion({ preset, update }: Props) {
         value={!!c.continuePrefill}
         change={(continuePrefill) => set({ continuePrefill })}
       />
-      {c.continuePrefill && (
-        <label className="field">
-          {t('续写分隔符')}
-          <select
-            value={JSON.stringify(c.continuePostfix ?? ' ')}
-            onChange={(e) => set({ continuePostfix: JSON.parse(e.target.value) })}
-          >
-            {['', ' ', '\n', '\n\n'].map((s, i) => (
-              <option key={s} value={JSON.stringify(s)}>
-                {t(['无', '空格', '换行', '空行'][i]!)}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
+      <label className="field">
+        {t('续写分隔符')}
+        <select
+          value={JSON.stringify(c.continuePostfix ?? '')}
+          onChange={(e) => set({ continuePostfix: JSON.parse(e.target.value) })}
+        >
+          {['', ' ', '\n', '\n\n'].map((s, i) => (
+            <option key={s} value={JSON.stringify(s)}>
+              {t(['无', '空格', '换行', '空行'][i]!)}
+            </option>
+          ))}
+        </select>
+      </label>
       <Toggle
         label={t('保留生成时的提示词正文')}
         value={preset.keepPrompt}

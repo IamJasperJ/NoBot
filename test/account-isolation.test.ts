@@ -156,6 +156,10 @@ test('A shared connection exposes only named models, never an administrator key,
     const body = { operation: { type: 'ask', text: 'test request' }, revision: cursor.revision }
     const preview = await member.api(`${path}/prompt-preview`, 'POST', body)
     assert.doesNotMatch(JSON.stringify(preview), hidden)
+    assert.equal(preview.requestParams, undefined)
+    const probe = await member.api('/providers/test', 'POST', { model, mode: 'check', worldId: 1, chatId: cursor.id })
+    assert.equal(probe.ok, true)
+    assert.doesNotMatch(JSON.stringify(probe), hidden)
     const run = await member.api(`${path}/runs`, 'POST', body, 202)
     const stream = await member.raw(`${path}/runs/${run.id}/events`)
     const events = await stream.text()
@@ -172,6 +176,21 @@ test('A shared connection exposes only named models, never an administrator key,
     assert.equal((await admin.raw(`${other.path}/runs/${run.id}/events`)).status, 204)
     assert.equal((await admin.api(other.path)).messages.length, 1)
     await admin.api(`/endpoints/${endpoint.id}`, 'DELETE', { revision: 1 }, 409)
+    await admin.api(`/endpoints/${endpoint.id}/limits`, 'PUT', {
+      revision: endpoint.revision,
+      model: permission.model,
+      limits: { lastAssistant: 'user', sampling: 'omit', efforts: ['low', 'high'] },
+    })
+    const caps = await member.api(`/providers/capabilities?model=${encodeURIComponent(model)}`)
+    assert.deepEqual(caps.compatibility, {
+      protocol: 'compatible',
+      tokenField: 'max_tokens',
+      lastAssistant: 'user',
+      sampling: 'omit',
+      efforts: ['low', 'high'],
+    })
+    assert.equal(caps.info, undefined)
+    assert.doesNotMatch(JSON.stringify(caps), hidden)
     await admin.api(`/admin/models/${grant.id}`, 'DELETE')
     assert.deepEqual((await member.api('/providers')).shared, [])
     await member.api('/providers/test', 'POST', { model }, 400)

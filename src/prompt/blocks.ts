@@ -22,6 +22,8 @@ export interface Block {
   reserve?: boolean
   label?: string
   locked?: boolean
+  presetText?: string
+  name?: string
   example?: { marker: string; user: string; actors: string[]; grouped: boolean }
   lore?: Activated[]
   outlets?: Activated[]
@@ -109,7 +111,12 @@ export function buildBlocks(
         const card = main ? char?.systemPrompt : char?.postHistoryInstructions
         const override = card?.trim() && prefer && !p.forbidOverrides
         const value = override ? expand(card!, expand(p.content)) : presetText(id, p.content)
-        if (value) add(value, { source: override ? `card.${id}` : id, required: true })
+        if (value)
+          add(value, {
+            presetText: override ? undefined : p.content,
+            source: override ? `card.${id}` : id,
+            required: true,
+          })
         break
       }
       case 'worldDefinition':
@@ -219,17 +226,17 @@ export function buildBlocks(
         if (operation === 'continue' && !preset.completion?.continuePrefill)
           add(
             presetText(id, p.content, {
-              lastchatmessage: history.length ? contentText(history.at(-1)!.content) : '',
+              lastchatmessage: history.length ? contentText(history.at(-1)!.content).trim() : '',
             }),
-            { required: true },
+            { required: true, role: 'system', placement: 'after' },
           )
         break
       case 'follow':
         if (operation === 'follow' && history.at(-1)?.role === 'assistant')
-          add(presetText(id, p.content), { required: true })
+          add(presetText(id, p.content), { required: true, role: 'user' })
         break
       default:
-        add(presetText(id, p.content), { reserve: p.depth === null, label: p.name })
+        add(presetText(id, p.content), { presetText: p.content, reserve: p.depth === null, label: p.name })
     }
   }
   return { blocks, excluded, unsupported: [...unsupported] }

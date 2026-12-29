@@ -243,7 +243,15 @@ export function chatRoutes(app: Hono, services: Services) {
     )
     const chat = cursor(c, services, data.revision)
     const context = services.panels.context(chat, data.operation, data.browser)
-    return c.json(jobs.start(chat, data.operation, context, data.expectedModel).state, 202)
+    const finish = () => services.panels.finish(context)
+    try {
+      const job = jobs.start(chat, data.operation, context, data.expectedModel)
+      if (context?.promptFilter) void job.finished.then(finish, finish)
+      return c.json(job.state, 202)
+    } catch (error) {
+      finish()
+      throw error
+    }
   })
 
   app.delete(`${path}/runs/:id`, (c) => {

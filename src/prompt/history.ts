@@ -9,7 +9,7 @@ import type { MacroRenderer } from '../regex/apply.ts'
 import type { Line } from '../regex/execute.ts'
 import { createProjection } from '../regex/project.ts'
 import type { Round } from './context.ts'
-import type { Preset } from './preset.ts'
+import type { Preset, Trigger } from './preset.ts'
 
 export function isDialogue(message: Message): message is Extract<Message, { role: 'user' | 'assistant' }> {
   return (
@@ -35,7 +35,8 @@ export function prepareDialogue(
   round: Round,
   index: number,
   render: MacroRenderer,
-  changes?: GenerationContext['history'],
+  browser?: GenerationContext,
+  operation?: Trigger,
 ) {
   const { speakers } = round.participants[index]!
   const rules = round.regex.filter((rule) => !('speakerId' in rule) || rule.speakerId === speakers.assistant?.id)
@@ -44,8 +45,23 @@ export function prepareDialogue(
   const preset = round.selected.preset
   const names = !structured && preset.names === 'completion' ? 'content' : preset.names
   const format = dialogueFormatter(names, speakers, round.actors.length > 1, structured)
+  const { history: changes, retain, windowStart } = browser ?? {}
+  // A continuation extends the last assistant line. Its prefix sits at -1,
+  // leaving the preceding line at depth zero for both the prompt and lore scan.
+  const depthOrigin = operation === 'continue' ? -1 : 0
   const prepared = new Map<number, Message>()
-  const rewritten = changes && Array.from(changes.values()).some((text) => typeof text === 'string')
+  // A projection sees each stored row once, newest first. Use fresh counters
+  // for each pass so previews, group speakers and re-renders are independent.
+  const retention = () => {
+    const counts = { user: 0, assistant: 0 }
+    return (message: Message, id: number) => {
+      if (!isDialogue(message)) return false
+      const limit = retain?.[message.role]
+      return (limit !== undefined && ++counts[message.role] > limit) || changes?.get(id) === null
+    }
+  }
+  const omitMeasured = retention()
+  const rewritten = changes?.values().some((text) => typeof text === 'string')
 
   function* projectMessages(
     messages: Message[],
@@ -57,7 +73,7 @@ export function prepareDialogue(
     const result = messages.slice()
     const lines: Line[] = []
     const positions: number[] = []
-    let depth = initial
+    let depth = depthOrigin + initial
     for (let i = messages.length - 1; i >= 0; i--) {
       const message = messages[i]! as Message & { speakerId?: string }
       if (!isDialogue(message)) continue
@@ -108,7 +124,7 @@ export function prepareDialogue(
     return messages.reverse().map((message, i) => {
       const { id } = page[i]!
       if (rules.length || changes) prepared.set(id, message)
-      return changes?.get(id) === null ? undefined : format(message)
+      return omitMeasured(message, id) ? undefined : format(message)
     })
   }
 
@@ -117,11 +133,14 @@ export function prepareDialogue(
     const depth = Number(text !== undefined)
     const identify = (message: Message) => historySource?.ids.get(message)
     const removed = new Set<number>()
-    if (changes)
-      previous.forEach((message, i) => {
+    if (changes || retain) {
+      const omit = retention()
+      for (let i = previous.length - 1; i >= 0; i--) {
+        const message = previous[i]!
         const id = identify(message)
-        if (id !== undefined && changes.get(id) === null) removed.add(i)
-      })
+        if (id !== undefined && omit(message, id)) removed.add(i)
+      }
+    }
     const messages = yield* projectMessages(previous, depth, identify)
     const separateScan = scanMessages ?? (rewritten && round.historyDepth ? previous : undefined)
     const scan = separateScan ? yield* projectMessages(separateScan, depth, identify, true) : messages
@@ -134,7 +153,7 @@ export function prepareDialogue(
     const result = yield* project(inputs.map((text) => ({ role: 'user', text, depth: 0 })))
     return { messages, text: result.at(-1)?.text, scan: { messages: scan, text: result[0]?.text }, removed }
   }
-  return { measure, resolve, format, names }
+  return { measure, resolve, format, names, retain, windowStart }
 }
 
 // Keep all tool steps in storage. Show subsequent speakers only the final reply.
@@ -185,6 +204,7 @@ export function historyReport(
   indices: number[],
   start: number,
   omitted: ReadonlySet<number>,
+  { retain, windowStart }: Pick<GenerationContext, 'retain' | 'windowStart'>,
 ) {
   const ids = indices.map((i) => source.ids.get(original[i]!))
   const candidates = ids.slice(start)
@@ -201,6 +221,8 @@ export function historyReport(
     filtered: source.loaded - eligible,
     trimmed: eligible - retained.length - removed,
     ...(removed && { removed }),
+    ...(retain && { retain }),
+    ...(windowStart && { outsideWindow: retained.filter((id) => id !== undefined && id < windowStart).length }),
   }
 }
 

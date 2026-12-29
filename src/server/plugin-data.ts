@@ -1,10 +1,11 @@
 import type { Hono } from 'hono'
 import { z } from 'zod'
 import { panelAccess, panelCall, pluginId } from '../../shared/plugins.ts'
-import { chatId, cursor, input, rev, type Services, worldId } from './input.ts'
+import { chatId, cursor, input, rev, type Services, uuid, worldId } from './input.ts'
 
 const grant = z.strictObject({ revision: rev, permissions: panelAccess, preset: z.string().uuid().optional() })
 const access = z.strictObject({ token: z.string().uuid() })
+const turn = access.extend({ revision: rev })
 const call = panelCall
   .extend({ ...access.shape, history: z.string().uuid().nullable().optional() })
   .refine((data) => data.history === undefined || data.op === 'messages.read')
@@ -30,9 +31,31 @@ export function pluginDataRoutes(app: Hono, services: Services) {
     return c.json({ ok: true })
   })
   app.post(`${base}/dialogue`, async (c) => {
-    const { token, revision } = await input(c, access.extend({ revision: rev }))
+    const { token, revision } = await input(c, turn)
     panels.checkDialogue(cursor(c, services, revision), token, pluginId.parse(c.req.param('pluginId')))
     return c.json({ ok: true })
+  })
+  app.post(`${base}/prompt-channel`, async (c) => {
+    const { token, revision } = await input(c, turn)
+    c.header('Cache-Control', 'no-store')
+    return c.json(panels.openPrompt(cursor(c, services, revision), pluginId.parse(c.req.param('pluginId')), token))
+  })
+  app.post(`${base}/prompt-channel/:id`, async (c) => {
+    const { token, revision, reply } = await input(c, turn.extend({ reply: z.unknown().optional() }))
+    c.header('Cache-Control', 'no-store')
+    // A reader stays open while generation owns the chat. The channel checks
+    // the revision and the grant again at each delivery, without requiring idle.
+    return c.json(
+      await panels.pollPrompt(
+        cursor(c, services),
+        pluginId.parse(c.req.param('pluginId')),
+        uuid(c),
+        token,
+        revision,
+        reply,
+        c.req.raw.signal,
+      ),
+    )
   })
   app.post(`${base}/data`, async (c) => {
     const data = await input(c, call)

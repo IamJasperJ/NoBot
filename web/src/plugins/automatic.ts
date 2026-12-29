@@ -19,7 +19,15 @@ export function panelReady(key: PanelSession['key'], error?: string) {
   active?.panels.get(key)?.resolve(error)
 }
 
-export async function waitForPanels(chat: number) {
+export function restartingPanel(key: PanelSession['key']) {
+  const current = active?.panels.get(key)
+  if (!active || !current) return
+  current.resolve(active.t('插件已停止，请重新发送。'))
+  active.panels.set(key, Promise.withResolvers())
+}
+
+export async function waitForPanels(chat: number, signal: AbortSignal) {
+  signal.throwIfAborted()
   const state = active
   if (!state || state.chat !== chat) return
   const wait = async () => {
@@ -30,11 +38,14 @@ export async function waitForPanels(chat: number) {
     const failure = failures.find(Boolean)
     if (failure) throw new Error(failure)
   }
-  let timer: ReturnType<typeof setTimeout>
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(state.t('插件界面未能启动。'))), 15000)
+  const pending = Promise.withResolvers<never>()
+  const abort = () => pending.reject(signal.reason)
+  const timer = setTimeout(() => pending.reject(new Error(state.t('插件界面未能启动。'))), 15000)
+  signal.addEventListener('abort', abort, { once: true })
+  return Promise.race([wait(), pending.promise]).finally(() => {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', abort)
   })
-  return Promise.race([wait(), timeout]).finally(() => clearTimeout(timer))
 }
 
 export function usePresetPanels(chat: Chat | null): PanelSession[] {

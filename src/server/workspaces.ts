@@ -3,6 +3,7 @@ import { ChatStore } from '../chats/store.ts'
 import { DomainError } from '../i18n/index.ts'
 import type { Downloader } from '../imports/remote.ts'
 import { loadPlugins } from '../plugins/directory.ts'
+import { registerScripts } from '../plugins/scripts.ts'
 import { createVault, type Vault } from '../providers/credentials.ts'
 import { createCatalog } from '../providers/models.ts'
 import { type SharedModels, sharedModels } from '../providers/shared.ts'
@@ -54,6 +55,7 @@ export class Workspaces {
         data: privateDirectory(directory, 'plugins'),
         admin: user.admin,
       })
+      await registerScripts(workspace.plugins)
       return workspace
     } catch (error) {
       await workspace.close()

@@ -1,18 +1,23 @@
-import { type Api, contentText, type Message, type Model, type SystemMessage } from '@earendil-works/pi-ai'
+import { contentText, type Message, type SystemMessage } from '@earendil-works/pi-ai'
+import type { PromptInjection, WireResponse } from '../../shared/generation.ts'
+import type { PromptFilter } from '../../shared/prompt-channel.ts'
 import { imageRefs, type PlayerMessage } from '../chats/images.ts'
 import type { ChatParticipant } from '../chats/participant.ts'
 import { DomainError } from '../i18n/index.ts'
 import type { MacroState } from '../macros/engine.ts'
-import { type PromptPolicy, requestParams, toolHeader } from '../providers/prompt.ts'
+import type { ResolvedModel } from '../providers/models.ts'
+import { type PromptPolicy, prepareRequest, toolHeader } from '../providers/prompt.ts'
 import type { SpeakerVariables } from '../variables/runtime.ts'
 import { buildBlocks, planPrompts } from './blocks.ts'
 import type { Round } from './context.ts'
 import { type Customization, customize, requirePrepared } from './customize.ts'
+import type { PromptState } from './dialogue-view.ts'
 import { draftPrompt } from './drafts.ts'
 import type { GenerationPlan } from './generation.ts'
 import { type HistoryInput, historyReport, playerMessage, visibleHistory } from './history.ts'
 import { layoutSteps } from './layout.ts'
 import { generationType, type Trigger } from './preset.ts'
+import { promptProjection } from './projection.ts'
 import type { LoreEffects } from './store.ts'
 import { budgetFields } from './templates.ts'
 import type { TokenMeter } from './token-counter.ts'
@@ -20,6 +25,10 @@ import type { Result } from './work.ts'
 import { prepareWorldInfo } from './world-info.ts'
 
 export interface PromptInput extends HistoryInput {
+  injections?: readonly PromptInjection[]
+  promptFilter?: PromptFilter
+  promptVariables?: boolean
+  promptState?: PromptState
   state?: MacroState
   system: SystemMessage
   retryMode?: 'swipe' | 'regenerate'
@@ -27,7 +36,7 @@ export interface PromptInput extends HistoryInput {
   operation: Trigger
   hint?: string
   player?: ChatParticipant
-  model: Model<Api>
+  model: ResolvedModel
   generation: GenerationPlan
   policy: PromptPolicy
   meter?: TokenMeter
@@ -45,20 +54,6 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
   const { messages, text, scan, removed } = yield* input.dialogue.resolve(input)
   const preset = round.selected.preset
   const { generation, meter } = input
-  const mode = generation.completion.processing
-  const policy =
-    mode && input.policy.structured
-      ? {
-          ...input.policy,
-          format: {
-            mode,
-            user: speakers.user?.data.name ?? 'User',
-            assistant: speakers.assistant?.data.name ?? 'NoBot',
-            members: round.actors.map((a) => a.data.name),
-          },
-        }
-      : input.policy
-  if (mode && !input.policy.structured) generation.unsupported.push('processing')
   const { names, format } = input.dialogue
   const { history, indices } = visibleHistory(messages, format)
   const omitted = new Set<number>()
@@ -69,7 +64,7 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
   if (text !== undefined)
     history.push(
       playerMessage(
-        policy.structured ? text.replaceAll('\r', '') : text,
+        input.policy.structured ? text.replaceAll('\r', '') : text,
         names === 'content' || names === 'completion' ? (speakers.user?.data.name ?? 'User') : undefined,
         input.images,
         names === 'completion',
@@ -80,6 +75,7 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
   const trigger = generationType(operation, input.retryMode)
   const plan = planPrompts(preset, operation, input.retryMode)
   const info = yield* prepareWorldInfo(round, index, {
+    injections: input.injections,
     variables: input.variables,
     state: input.state,
     now: input.now ?? Date.now(),
@@ -90,11 +86,13 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
       model: model.id,
       ...budgetFields(budget),
     },
-    previous: removed.size ? messages.filter((_, i) => !removed.has(i)) : messages,
+    previous: removed.size ? input.previous.filter((_, i) => !removed.has(i)) : input.previous,
+    promptFilter: input.promptFilter,
+    restored: input.promptState?.dialogue,
     scan,
     meter,
     hooks,
-    text,
+    text: input.projectedInput ?? input.text,
     trigger,
     maxContext: Math.max(1, budget.window - budget.output),
     enabled: plan.enabled,
@@ -103,21 +101,42 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
     operation === 'impersonate' || operation === 'summarize'
       ? draftPrompt(round, operation, info, input.player, input.hint)
       : null
-  const result = draft ?? buildBlocks(round, index, history, operation, info, policy.structured, plan)
+  const result = draft ?? buildBlocks(round, index, history, operation, info, input.policy.structured, plan)
+  // Add literal, authorized fragments before layout. They cannot expand private macros or bypass token accounting.
+  for (const item of input.injections ?? []) {
+    if (item.position !== 'in_chat' || !item.content.trim()) continue
+    result.blocks.push({
+      id: item.id,
+      source: item.id,
+      placement: item.depth,
+      role: item.role,
+      text: item.content,
+      order: 100,
+      priority: 70,
+      required: true,
+      locked: true,
+    })
+  }
   const completion = generation.completion
   const prefill = operation === 'impersonate' ? completion.impersonationPrefill : completion.prefill
-  if (operation === 'continue' && completion.continuePrefill && history.at(-1)?.role === 'assistant') {
-    const text = contentText(history.pop()!.content) + (completion.continuePostfix ?? ' ')
-    result.blocks.push({
-      id: 'continuePrefill',
-      source: 'continuePrefill',
-      text,
-      role: 'assistant',
-      placement: 'after',
-      order: 0,
-      priority: 100,
-      required: true,
-    })
+  const continuing = operation === 'continue' && history.at(-1)?.role === 'assistant'
+  const target = continuing ? history.pop() : undefined
+  // 续写对象是保留预算的末尾一组消息。先移出历史，再在所有有序提示块之后放回一次。
+  if (target) {
+    if (completion.continuePrefill) {
+      const prefix = model.api === 'anthropic-messages' && prefill ? info.expand(prefill) : ''
+      result.blocks.push({
+        id: 'continuePrefill',
+        source: 'continuePrefill',
+        name: target.name,
+        text: [prefix, contentText(target.content)].filter(Boolean).join('\n\n'),
+        role: 'assistant',
+        placement: 'after',
+        order: 0,
+        priority: 100,
+        required: true,
+      })
+    }
   } else if (prefill && operation !== 'summarize') {
     const text = info.expand(prefill)
     if (text)
@@ -137,13 +156,47 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
     hooks && !draft && (hooks.flow.has('prompt') || hooks.flow.has('asyncPrompt') || hooks.flow.has('blocks'))
       ? customize(hooks, history, result)
       : undefined
+  const request = prepareRequest(model, generation, draft?.system ?? system, input.policy, {
+    user: speakers.user?.data.name ?? 'User',
+    assistant: speakers.assistant?.data.name ?? 'NoBot',
+    members: round.actors.map((a) => a.data.name),
+  })
+  const { policy } = request
+  const projection =
+    input.promptFilter &&
+    promptProjection({
+      state: input.promptState,
+      allowVariables: input.promptVariables,
+      filter: input.promptFilter,
+      speaker: index,
+      final: index === round.participants.length - 1 || !!input.hooks?.preview,
+      previous: input.previous,
+      source: input.historySource,
+      indices,
+      windowStart: input.dialogue.windowStart,
+      shared: round.shared,
+      continuing,
+      request,
+    })
   let pack: Result<ReturnType<typeof layoutSteps>> | undefined
   function* render(pending: Message[]) {
     requirePrepared(pendingHooks)
-    pack ??= yield* layoutSteps(draft?.system ?? system, history, result.blocks, budget, meter, policy, omitted)
+    pack ??= yield* layoutSteps(
+      draft?.system ?? system,
+      history,
+      result.blocks,
+      budget,
+      meter,
+      policy,
+      omitted,
+      projection,
+      completion.continuePrefill ? undefined : target,
+    )
     const packed = yield* pack(pending)
+    const { sent, adjustments } = request.describe(packed)
     const source = input.historySource
-    const coverage = source && historyReport(source, input.previous, indices, packed.omittedMessages, omitted)
+    const coverage =
+      source && historyReport(source, input.previous, indices, packed.omittedMessages, packed.filtered, input.dialogue)
     const injected = new Set(packed.placements.filter((p) => p.id === 'lore').map((p) => p.source))
     const labels = new Map(preset.prompts.map((p) => [p.identifier, p.name]))
     const excluded = [...result.excluded, ...packed.excluded].map(
@@ -172,16 +225,13 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
       messages: packed.messages,
       effects,
       report: {
+        sent,
         preset: round.selected.id,
         presetName: preset.name,
         revision: round.selected.revision,
         operation,
         trigger,
-        includedMessages:
-          history.length -
-          packed.omittedMessages -
-          packed.filteredMessages +
-          Number(operation === 'continue' && completion.continuePrefill === true),
+        includedMessages: history.length - packed.omittedMessages - packed.filteredMessages + Number(continuing),
         // Save text only when requested. Never retain raw tool exchanges, headers, image bytes or reasoning.
         prompt:
           preset.keepPrompt && !pending.length
@@ -210,11 +260,13 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
         excluded,
         unsupportedMacros: [...new Set([...(input.unresolved ?? []), ...result.unsupported])],
         unsupportedGeneration: unsupported,
+        ...(adjustments.length && { adjustments }),
       },
     }
   }
   return {
     render,
+    state: input.promptState,
     policy,
     loreKeys: info.loreKeys,
     prepare: pendingHooks
@@ -227,10 +279,11 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
       const { messages, report } = yield* render([])
       return {
         ...report,
-        requestParams: requestParams(model, generation, draft?.system ?? system),
+        requestParams: request.params,
         messages: (toolHeader(messages[0]) ? messages.slice(1) : messages).map((m) => ({
           role: m.role,
           ...(m.name && { name: m.name }),
+          ...(m.prefix && { prefix: true }),
           ...(m.role === 'user' && Array.isArray(m.content)
             ? { parts: m.content.flatMap((c) => (c.type === 'text' ? [c.text] : [])) }
             : {}),
@@ -246,5 +299,6 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
 type CompiledPrompt = Result<ReturnType<typeof compilePrompt>>
 export type PromptReport = Result<ReturnType<CompiledPrompt['render']>>['report'] & {
   speakerId?: string
-  usage?: { inputTokens: number; outputTokens: number; cacheRead: number; cacheWrite: number }
+  received?: WireResponse
+  usage?: { inputTokens: number; outputTokens: number; cacheRead: number; cacheWrite: number; reasoningTokens?: number }
 }

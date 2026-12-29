@@ -5,9 +5,10 @@ import { deepseekProvider } from '@earendil-works/pi-ai/providers/deepseek'
 import { googleProvider } from '@earendil-works/pi-ai/providers/google'
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai'
 import { openaiCodexProvider } from '@earendil-works/pi-ai/providers/openai-codex'
-import type { ModelCapacity, ModelInfo, RequestFields } from '../../shared/endpoints.ts'
+import type { ModelCapacity, ModelCompatibility, ModelInfo, RequestFields } from '../../shared/endpoints.ts'
 import { DomainError } from '../i18n/index.ts'
 import { compatibleCapacity, modelInfo } from './capabilities.ts'
+import { endpointProtocol, modelCompatibility, outputCaps } from './compatibility.ts'
 import { localVault, type Vault } from './credentials.ts'
 import { createEndpoints } from './endpoints.ts'
 import { publicFetch, validateEndpoint } from './network.ts'
@@ -23,7 +24,14 @@ export function supportsLogin(id: string) {
 }
 
 // Split only at the first slash because model IDs can contain slashes.
-export type ResolvedModel = Model<Api> & ModelCapacity & { requestFields?: RequestFields; capacityInfo?: ModelInfo }
+export type ResolvedModel = Model<Api> &
+  ModelCapacity & {
+    connectionProtocol?: ModelCompatibility['protocol']
+    requestFields?: RequestFields
+    published?: boolean
+    capacityInfo?: ModelInfo
+    compatibility?: ModelCompatibility
+  }
 
 export type ModelCatalog = ReturnType<typeof createCatalog>
 export function createCatalog(
@@ -121,6 +129,8 @@ export function createCatalog(
     const model = models.getModel(providerId, modelId)
     if (!model && providerId === 'compatible') {
       const info = publication ? publication.info : modelInfo(vault, route, modelId)
+      const connectionProtocol = endpointProtocol(profile?.baseUrl ?? vault.providerAddress(route), profile?.protocol)
+      const compatibility = modelCompatibility(modelId, info, connectionProtocol)
       return {
         id: modelId,
         provider: providerId,
@@ -128,23 +138,29 @@ export function createCatalog(
         api: 'openai-completions',
         baseUrl: '',
         reasoning: profile?.reasoning ?? false,
-        ...(profile && !publication && { requestFields: { body: profile.body, omit: profile.omit } }),
+        ...(profile && { requestFields: { body: profile.body, omit: profile.omit }, published: !!publication }),
         ...(!publication && { capacityInfo: info }),
-        input: ['text', 'image'],
+        input: compatibility.input === 'text' ? ['text'] : ['text', 'image'],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         ...compatibleCapacity(profile, info, !!publication),
+        connectionProtocol,
+        compatibility,
+        outputCaps: info.manual?.maxTokens ? undefined : outputCaps(modelId),
         compat: {
           supportsStore: false,
           supportsDeveloperRole: false,
           // The compatible transport owns reasoning fields. Avoid a second, URL-inferred dialect.
           thinkingFormat: 'openai',
           supportsReasoningEffort: profile?.reasoning ?? false,
-          maxTokensField: 'max_tokens',
+          maxTokensField: compatibility.tokenField,
+          requiresThinkingAsText: false,
+          requiresReasoningContentOnAssistantMessages: compatibility.protocol === 'deepseek',
         },
       }
     }
     if (!model) throw new DomainError('MODEL_NOT_FOUND', { name })
-    return model
+    const protocol = model.provider === 'deepseek' && model.api === 'openai-completions' ? 'deepseek' : 'native'
+    return { ...model, compatibility: modelCompatibility(model.id, {}, protocol), outputCaps: outputCaps(model.id) }
   }
 
   function redactKeys(message: string) {

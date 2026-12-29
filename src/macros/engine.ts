@@ -186,6 +186,29 @@ function namedCapture(source: string, tag: Tag) {
   return source[tag.start] === '<' && source[tag.start - 1] === '$'
 }
 
+// 仅允许不依赖角色私有资料或外部回调的宏。历史和变量分别受各自的授权限制。
+const publicFields = new Set([
+  'user',
+  'char',
+  'charifnotgroup',
+  'group',
+  'lastmessageid',
+  'firstincludedmessageid',
+  'lastgenerationtype',
+  'noop',
+])
+const dialogueFields = new Set(['lastusermessage', 'lastcharmessage', 'lastmessage'])
+export function publicTemplate(text: string, variables: boolean, partial: boolean) {
+  return (
+    !hasMacros(text) ||
+    scan(text, 0).every(({ name, args }) => {
+      if (name === '//' || name === 'comment') return true
+      if (name === 'getvar' || name === 'setvar') return variables && !args.some(hasMacros)
+      return !args.length && (publicFields.has(name) || (!partial && dialogueFields.has(name)))
+    })
+  )
+}
+
 // Parse capture references only in literal text, preserving the boundaries of conditions and nested arguments.
 export function splitTemplate(text: string): (string | { macro: string })[] {
   if (text.length > maxLength) limit()
@@ -329,8 +352,7 @@ export function expandTemplate(
       if (name === 'lastgenerationtype') return options?.state?.lastGenerationType ?? ''
       if (name === 'currentswipeid') return String(options?.state?.currentSwipeId?.() ?? '')
       if (name === 'lastswipeid') return String(options?.state?.lastSwipeId?.() ?? '')
-      if (name === 'firstincludedmessageid')
-        return String(options?.state?.firstIncludedMessageId ?? (options?.history?.length ? 0 : ''))
+      if (name === 'firstincludedmessageid') return String(options?.state?.firstIncludedMessageId ?? '')
       if (name === 'firstdisplayedmessageid' && options?.state?.firstDisplayedMessageId !== undefined)
         return String(options.state.firstDisplayedMessageId)
       if (name === 'lastmessage') return options?.history?.at(-1)?.text ?? ''

@@ -13,6 +13,25 @@ export const receiptSchema = `
     report TEXT NOT NULL,
     PRIMARY KEY(message_id, request)
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS prompt_dialogue (
+    reply INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    input_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    previous_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    preset TEXT NOT NULL REFERENCES prompt_presets(id) ON DELETE CASCADE,
+    plugin TEXT NOT NULL, revision INTEGER NOT NULL,
+    stamp TEXT NOT NULL, changes TEXT NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS prompt_dialogue_input ON prompt_dialogue(input_id);
+  CREATE INDEX IF NOT EXISTS prompt_dialogue_previous ON prompt_dialogue(previous_id);
+  CREATE INDEX IF NOT EXISTS prompt_dialogue_preset ON prompt_dialogue(preset);
+  -- A continuation appends to a reply without editing its input. Manual edits
+  -- and reparenting also invalidate the reply's own view.
+  CREATE TRIGGER IF NOT EXISTS invalidate_prompt_dialogue
+  AFTER UPDATE OF content, edited_at, parent_id ON messages BEGIN
+    DELETE FROM prompt_dialogue WHERE input_id=OLD.id OR previous_id=OLD.id;
+    DELETE FROM prompt_dialogue WHERE reply=OLD.id
+      AND (NEW.parent_id IS NOT OLD.parent_id OR NEW.edited_at IS NOT OLD.edited_at);
+  END;
   CREATE INDEX IF NOT EXISTS prompt_history ON prompt_receipts(chat_id,message_id DESC,request DESC);
 `
 

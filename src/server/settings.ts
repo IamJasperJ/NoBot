@@ -3,18 +3,18 @@ import { z } from 'zod'
 import { DomainError } from '../i18n/index.ts'
 import { generationCapabilities } from '../prompt/generation.ts'
 import { limitChange } from '../providers/capabilities.ts'
-import { completionOptions } from '../providers/completions.ts'
 import { discoverModels } from '../providers/discover.ts'
 import { endpointInput } from '../providers/endpoints.ts'
 import { defaultModel } from '../providers/models.ts'
+import { probeModel } from '../runtime/probe.ts'
 import { libraryPatch } from '../storage/model-library.ts'
 import { modelSchema, preferencesSchema } from '../storage/preferences.ts'
 import { id, input, type Services, uuid } from './input.ts'
 
 const loginProvider = z.enum(['openai', 'openai-codex'])
 
-export function settingsRoutes(app: Hono, { store, auth }: Services) {
-  const { endpoints, models, resolveModel, listProviders, modelRequest, saveKey, shared } = store.catalog
+export function settingsRoutes(app: Hono, { store, auth, t }: Services) {
+  const { endpoints, resolveModel, listProviders, saveKey, shared } = store.catalog
   const { listEndpoints, saveEndpoint, removeEndpoint } = endpoints
   app.get('/api/app-settings', (c) => c.json(store.preferences.read()))
   app.patch('/api/app-settings', async (c) => {
@@ -74,25 +74,14 @@ export function settingsRoutes(app: Hono, { store, auth }: Services) {
     return c.json({ ok: true })
   })
   app.post('/api/providers/test', async (c) => {
-    const data = await input(c, z.strictObject({ model: modelSchema }))
-    const { model, apiKey, connection, transport } = await modelRequest(data.model)
-    const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(20000)])
-    try {
-      const options = { apiKey, signal, fetch: transport, maxTokens: Math.min(128, model.maxTokens) }
-      const message = { role: 'user' as const, content: 'Respond with OK.', timestamp: Date.now() }
-      const context = { messages: [message] }
-      const reply =
-        model.provider === 'compatible'
-          ? await models.complete(model, context, {
-              ...options,
-              ...completionOptions(model, { connection, transport }),
-            })
-          : await models.completeSimple(model, context, options)
-      if (reply.stopReason === 'stop' || reply.stopReason === 'length') return c.json({ ok: true })
-    } catch {
-      // Provider errors can contain request headers. Report only whether the connection succeeded.
-    }
-    throw new DomainError('PROVIDER_CONNECTION_FAILED')
+    const data = await input(
+      c,
+      z.union([
+        z.strictObject({ model: modelSchema, mode: z.literal('connect').default('connect') }),
+        z.strictObject({ model: modelSchema, mode: z.enum(['check', 'generate']), worldId: id, chatId: id.optional() }),
+      ]),
+    )
+    return c.json(await probeModel(store, data, c.req.raw.signal, t))
   })
   app.put('/api/providers/:id/key', async (c) => {
     const body = await input(

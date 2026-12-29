@@ -7,11 +7,13 @@ import {
   type OutgoingMessage,
   type PromptPiece,
   type PromptPolicy,
+  squashSystem,
   toolHeader,
 } from '../providers/prompt.ts'
 import type { Block } from './blocks.ts'
 import { countMessage, countText, type Limits, messageCost, prefetchMessages } from './budget.ts'
 import type { PromptRole } from './preset.ts'
+import type { PromptProjection } from './projection.ts'
 import type { TokenMeter } from './token-counter.ts'
 import { finish } from './work.ts'
 
@@ -131,7 +133,11 @@ function place(blocks: PreparedBlock[], length: number, structured: boolean) {
 }
 
 // Combine only injections sharing the same depth, order and role. Keep every source for reports and variables.
-function emitDepth(group: PreparedBlock[], policy: PromptPolicy, emit: (b: PreparedBlock, joined?: Block[]) => void) {
+function emitDepth(
+  group: PreparedBlock[],
+  policy: PromptPolicy,
+  emit: (b: PreparedBlock, joined?: Block[], combined?: OutgoingMessage[]) => void,
+) {
   for (let i = 0; i < group.length; ) {
     const block = group[i++]!
     const start = i
@@ -151,7 +157,7 @@ function emitDepth(group: PreparedBlock[], policy: PromptPolicy, emit: (b: Prepa
       .map((b) => b.text)
       .join('\n')
       .trim()
-    if (text) emit({ ...block, lines: blockMessages({ ...block, text }, policy) }, joined)
+    if (text) emit(block, joined, blockMessages({ ...block, text }, policy))
   }
 }
 
@@ -169,6 +175,8 @@ export function* layoutSteps(
   meter?: TokenMeter,
   policy: PromptPolicy = { structured: false, midSystem: budget.midSystem, squash: false },
   omitted: ReadonlySet<number> = new Set(),
+  projection?: PromptProjection,
+  continuation?: OutgoingMessage,
 ) {
   const prepared: PreparedBlock[] = []
   const chunks = blocks.map((block) => ({ block, lines: blockMessages(block, policy) }))
@@ -184,12 +192,13 @@ export function* layoutSteps(
     } else cost = (yield* countText(block.text, meter)) + 24
     prepared.push({ ...block, lines, cost })
   }
+  const continuationCost = continuation ? yield* countMessage(continuation, meter) : 0
   return function* pack(pending: Message[]) {
     const pendingCost = pending.reduce((n, m) => n + messageCost(m), 0)
     const { chosen, start, historyCost } = yield* allocate(
       system,
       history,
-      pendingCost,
+      pendingCost + continuationCost,
       prepared,
       budget,
       meter,
@@ -203,11 +212,12 @@ export function* layoutSteps(
       const key = b.owner ?? b.id
       blockTokens[key] = (blockTokens[key] ?? 0) + b.cost
     }
-    blockTokens.chatHistory = (blockTokens.chatHistory ?? 0) + historyCost
+    blockTokens.chatHistory = (blockTokens.chatHistory ?? 0) + historyCost + continuationCost
     const { before, after, depth } = place(selected, history.length - start, policy.structured)
-    const pieces: PromptPiece[] = []
-    function emit(block: PreparedBlock, joined?: Block[]) {
-      for (const message of block.lines) pieces.push({ message, block, joined })
+    const lines: PromptPiece[] = []
+    function emit(block: PreparedBlock, joined?: Block[], combined?: OutgoingMessage[]) {
+      for (const message of combined ?? block.lines)
+        lines.push({ message, block, joined, origin: combined ? block.lines[0] : undefined })
     }
     for (const block of before) emit(block)
     // Keep the original slots for depth injections even if a script removed
@@ -217,10 +227,38 @@ export function* layoutSteps(
       const group = depth.get(i - start)
       if (group) emitDepth(group, policy, emit)
       if (omitted.has(i)) filteredMessages++
-      else if (i < history.length) pieces.push({ message: history[i]! })
+      else if (i < history.length) lines.push({ message: history[i]!, historyIndex: i })
     }
-    for (const block of after) emit(block)
-    const { messages, positions } = adaptPrompt(system, pieces, policy)
+    for (const block of after) if (block.id !== 'continueNudge') emit(block)
+    if (continuation) lines.push({ message: continuation, historyIndex: history.length })
+    for (const block of after) if (block.id === 'continueNudge') emit(block)
+    const pieces = policy.squash ? squashSystem(lines) : lines
+    const final = projection ? yield* projection(pieces) : pieces
+    const filtered = new Set(omitted)
+    const dropped = new Set<Block>()
+    if (final !== pieces) {
+      const kept = new Set(final.map((p) => p.historyIndex ?? p.block))
+      for (const { block, joined, historyIndex } of pieces) {
+        if (kept.has(historyIndex ?? block)) continue
+        if (historyIndex !== undefined) {
+          filteredMessages++
+          filtered.add(historyIndex)
+        } else if (block) {
+          dropped.add(block)
+          for (const child of joined ?? []) dropped.add(child)
+        }
+      }
+      for (const key of Object.keys(blockTokens)) blockTokens[key] = 0
+      for (const { message, block } of final) {
+        const key = block?.owner ?? block?.id ?? 'chatHistory'
+        blockTokens[key] = (blockTokens[key] ?? 0) + (yield* countMessage(message, meter))
+      }
+    }
+    const { messages, positions, changedEnding } = adaptPrompt(
+      system,
+      final,
+      pending.length ? { ...policy, prefix: false } : policy,
+    )
     const placements: Placement[] = []
     const offset = Number(toolHeader(messages[0]))
     for (const [b, message] of positions) {
@@ -257,17 +295,23 @@ export function* layoutSteps(
       })
     return {
       messages,
+      changedEnding,
       placements,
       blockTokens,
       tokens,
       omittedMessages: start,
       filteredMessages,
+      filtered,
       effects: [
         ...new Set(
-          selected.flatMap((b) => [...(b.lore ?? []), ...(b.outlets ?? [])].filter((a) => a.timed).map((a) => a.key)),
+          selected
+            .filter((b) => !dropped.has(b))
+            .flatMap((b) => [...(b.lore ?? []), ...(b.outlets ?? [])].filter((a) => a.timed).map((a) => a.key)),
         ),
       ],
-      excluded: prepared.filter((b) => !chosen.has(b)).map((b) => ({ id: b.id, reason: 'budget' })),
+      excluded: prepared
+        .filter((b) => !chosen.has(b) || dropped.has(b))
+        .map((b) => ({ id: b.id, reason: dropped.has(b) ? 'hook' : 'budget' })),
     }
   }
 }

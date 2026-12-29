@@ -10,7 +10,7 @@ const model = 'compatible/local'
 const ask = { type: 'ask' as const, text: 'lighthouse' }
 const denied = { code: 'PLUGIN_ACCESS_DENIED' }
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, history?: Parameters<ChatStore['start']>[4]) {
   const store = new ChatStore(new DatabaseSync(':memory:'))
   const service = createWorkspace(store)
   t.after(() => service.close())
@@ -27,11 +27,12 @@ async function setup(t: TestContext) {
       authorNote: { text: 'anchor', depth: 3, role: 'system', interval: 1, order: 100 },
     },
     null,
-    ['first', 'reply', 'second', 'tail'].map((text, i) => ({
-      role: i % 2 ? 'assistant' : 'user',
-      text,
-      timestamp: 100 + i,
-    })),
+    history ??
+      ['first', 'reply', 'second', 'tail'].map((text, i) => ({
+        role: i % 2 ? 'assistant' : 'user',
+        text,
+        timestamp: 100 + i,
+      })),
   )
   const rows = store.timeline.page(chat)
   async function grant(id: string, history: boolean) {
@@ -137,4 +138,128 @@ test('Chat completions normalize carriage returns only for the outgoing card and
   assert.match(sent, /Next\nline/)
   assert.equal(store.characters.get(actor.id).description, 'Role\r\nTitle')
   assert.deepEqual(store.timeline.page(chat), original)
+})
+
+test('Role retention spans paged reads, character and row limits without changing lore or historical branches', async (t) => {
+  for (const [size, chars] of [
+    [254, 0],
+    [256, 0],
+    [257, 0],
+    [300, 0],
+    [40, 14500],
+  ] as const) {
+    const data = Array.from({ length: size }, (_, i) => ({
+      role: i % 2 ? ('assistant' as const) : ('user' as const),
+      text: `${(i % 2 ? 'reply-' : 'user-') + i} ${'x'.repeat(chars)}`,
+      timestamp: i + 1,
+    }))
+    const { store, chat, token, panels } = await setup(t, data)
+    const measured: string[] = []
+    store.hooks.registerTokenCounter(model, (text) => {
+      measured.push(text)
+      return 4
+    })
+    const window = store.timeline.pluginHistory(chat, 256)
+    const outside = size - window.messages.length
+    assert.equal(outside > 0, size > 256 || chars > 0)
+    const options = { isMobile: false, projection: { tokens: [token], retain: { user: 1 } } }
+    const projection = panels.context(chat, ask, browserContext.parse(options))
+    const session = new ChatSession(store, chat, null, 'visible', projection)
+    const view = await session.previewAsync(model, ask)
+    assert.equal(view.messages.filter((m) => m.role === 'user').length, 2)
+    assert.equal(view.messages.filter((m) => m.role === 'assistant').length, Math.floor(size / 2))
+    assert.equal(view.coverage?.removed, Math.ceil(size / 2) - 1)
+    assert.equal(view.coverage?.outsideWindow ?? 0, Math.floor(outside / 2))
+    assert.equal(view.coverage?.trimmed, 0)
+    assert.ok(!measured.some((m) => m.startsWith('user-0 ')))
+    assert.deepEqual(session.preview(model, ask).coverage, view.coverage)
+    assert.deepEqual(store.timeline.pluginHistory(chat, 256), window)
+    const previous = window.messages.findLast((m) => m.role === 'assistant' && m.id < chat.leaf! - 2)!
+    const swipe = { type: 'retry' as const, mode: 'swipe' as const, id: previous.id }
+    const retry = new ChatSession(store, chat, null, 'visible', panels.context(chat, swipe, options)).preview(
+      model,
+      swipe,
+    )
+    const last = retry.messages.filter((m) => m.role === 'user')
+    assert.equal(last.length, 1)
+    assert.ok(last[0]?.content.startsWith(`user-${previous.index - 1} `))
+    assert.ok(retry.coverage!.last! < previous.id)
+    assert.deepEqual(store.cursor(chat.id), chat)
+    if (outside) {
+      const read = panels.execute(chat, 'history-editor', {
+        token,
+        revision: chat.revision,
+        op: 'messages.read',
+        args: { limit: 256, outline: true },
+      }).result
+      assert.ok(read && typeof read === 'object' && 'earlier' in read)
+      assert.equal(
+        read.earlier,
+        data
+          .slice(0, outside)
+          .map((row) => (row.role === 'user' ? 'u' : 'a'))
+          .join(''),
+      )
+      assert.doesNotMatch(JSON.stringify(read), /user-0 /)
+      const positional = (mask: string) =>
+        panels.context(
+          chat,
+          ask,
+          browserContext.parse({ isMobile: false, projection: { tokens: [token], omitEarlier: mask } }),
+        )
+      assert.throws(() => positional('1'.repeat(outside + 1)), denied)
+      assert.throws(() => positional('y'.repeat(outside)))
+      const exact = new ChatSession(store, chat, null, 'visible', positional('1'.padEnd(outside, '0'))).preview(
+        model,
+        ask,
+      )
+      assert.equal(exact.coverage?.removed, 1)
+      assert.equal(exact.coverage?.outsideWindow ?? 0, outside - 1)
+      assert.equal(
+        exact.messages.some((m) => m.content.startsWith('user-0 ')),
+        false,
+      )
+      const local = {
+        isMobile: false,
+        projection: { tokens: [token], history: [{ id: window.messages[2]!.id, text: null }] },
+      }
+      const sparse = new ChatSession(store, chat, null, 'visible', panels.context(chat, ask, local)).preview(model, ask)
+      assert.equal(sparse.coverage?.outsideWindow, outside)
+      assert.equal(sparse.coverage?.removed, 1)
+    }
+  }
+})
+
+test('Only history grants can request retention and continuations keep the current reply', async (t) => {
+  const { store, chat, panels, grant, token } = await setup(t)
+  const plain = await grant('no-retention', false)
+  const projection = (user: number, assistant: number, key = token) =>
+    browserContext.parse({
+      isMobile: false,
+      projection: { tokens: [key], retain: { user, assistant } },
+    })
+  assert.throws(() => projection(257, 0))
+  assert.throws(() => projection(-1, 1))
+  assert.throws(() => panels.context(chat, ask, projection(1, 1, plain)), denied)
+  assert.throws(
+    () =>
+      panels.execute(chat, 'no-retention', {
+        token: plain,
+        revision: chat.revision,
+        op: 'messages.read',
+        args: { limit: 256, outline: true },
+      }),
+    denied,
+  )
+  assert.throws(() => panels.context(chat, { type: 'continue' }, projection(1, 0)), denied)
+  assert.throws(() => panels.context(chat, { type: 'summarize' }, projection(1, 0)), denied)
+  store.lore.add(1, [{ keys: ['second'], content: 'keyword retained', scanDepth: 5 }], chat)
+  const view = new ChatSession(store, chat, null, 'visible', panels.context(chat, ask, projection(0, 1))).preview(
+    model,
+    ask,
+  )
+  assert.equal(view.coverage?.included, 1)
+  assert.equal(view.coverage?.removed, 3)
+  assert.ok(view.messages.some((m) => m.content.includes('keyword retained')))
+  assert.ok(!view.messages.some((m) => m.content === 'second'))
 })

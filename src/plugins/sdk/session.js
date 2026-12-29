@@ -1,0 +1,236 @@
+// 同一面板只有一份当前会话。读取按资源版本合并，写入按调用顺序串行提交。
+export function createSession(host) {
+  const snapshots = new Map()
+  const observers = new Set()
+  const initial = Promise.withResolvers()
+  let state
+  let desired
+  let started = false
+  let tail = Promise.resolve()
+  let epoch = 0
+  let failure
+  let syncError
+  let revision = 0
+  let draft
+  const can = (op) => !!state?.permissions.includes(op)
+  const failed = (error) => {
+    host.ready(error?.message ?? String(error))
+  }
+  // 异步写入保留失败回执。旧批次的后续写入失败，新操作可重新提交。
+  function schedule(task) {
+    const promise = tail.then(task)
+    tail = promise.then(
+      () => undefined,
+      () => undefined,
+    )
+    return promise
+  }
+  const read = (key) => {
+    if (syncError) throw syncError
+    if (!can(`${key}.read`) || !snapshots.has(key)) throw Error(`Missing snapshot: ${key}`)
+    return snapshots.get(key)
+  }
+  function argsFor(key, first) {
+    if (key === 'messages')
+      return { limit: 256, ...(state.automatic && { outline: true }), ...(can('messages.swipes') && { swipes: true }) }
+    if (key === 'preset' && first && state.automatic) return { scripts: true }
+    if (key === 'variables' || key === 'storage') return { sdk: true }
+    return {}
+  }
+  function changed(current, next) {
+    const content =
+      !current || (current.contentRevision ?? current.revision) !== (next.contentRevision ?? next.revision)
+    const preset = !current || next.presetRevision !== current.presetRevision
+    const books = !current || (next.booksRevision ?? next.revision) !== (current.booksRevision ?? current.revision)
+    const variables = content || next.variablesRevision !== current?.variablesRevision
+    const changes = {
+      preset,
+      regex: preset || next.regexRevision !== current.regexRevision,
+      messages: content,
+      variables,
+      books,
+      documents: variables || preset,
+      characterVariables: variables,
+      global: variables,
+      storage: content,
+    }
+    return Object.keys(changes).filter((key) => changes[key])
+  }
+  async function update(keys, at, first = false) {
+    const pending = keys.filter((key) => can(`${key}.read`))
+    const values = await Promise.all(pending.map((key) => host.data(`${key}.read`, argsFor(key, first), at)))
+    if (at < revision || values.some((v) => v.revision !== at)) throw Error('Stale chat snapshot')
+    syncError = undefined
+    revision = at
+    for (const [i, key] of pending.entries()) snapshots.set(key, values[i].result)
+    for (const fn of observers) fn(pending)
+  }
+  async function refresh() {
+    while (desired) {
+      const next = desired
+      const prior = state
+      desired = undefined
+      if (next.revision < revision) continue
+      state = next
+      try {
+        await update(changed(syncError ? undefined : prior, next), next.revision, !prior)
+      } catch (error) {
+        state = prior
+        if (desired) continue
+        syncError = error
+        throw error
+      }
+    }
+  }
+  // 由第一个 SDK 使用者激活。只调用底层 data 的面板不预读任何资源。
+  function initialize() {
+    if (!started) {
+      started = true
+      host.onState((next) => {
+        if (next.mode !== 'live') return
+        if (!Number.isSafeInteger(next.revision)) {
+          initial.reject(Error('This panel requires an active chat'))
+          return
+        }
+        if (desired?.revision > next.revision) return
+        desired = next
+        return schedule(refresh).then(initial.resolve, (error) => {
+          initial.reject(error)
+          if (state) failed(error)
+        })
+      })
+    }
+    return initial.promise
+  }
+  async function flush() {
+    await initialize()
+    await tail
+    if (syncError) throw syncError
+    if (failure) {
+      const error = failure
+      failure = undefined
+      throw error
+    }
+  }
+  async function synchronize(at) {
+    await flush()
+    if (at < revision) throw Error('Chat has changed')
+    if (at > revision) {
+      await update(['messages', 'variables', 'documents', 'characterVariables', 'global', 'books'], at)
+    }
+  }
+  function write(key, args, options = {}) {
+    if (!can(`${key}.write`) || !snapshots.has(key)) throw Error(`Permission denied: ${key}.write`)
+    if (draft) throw Error('Persistent writes are unavailable while preparing a turn')
+    const batch = epoch
+    const expected = revision
+    const task = schedule(async () => {
+      if (batch !== epoch) throw Error('A preceding write failed')
+      if (syncError) throw syncError
+      if (key === 'messages' && expected !== revision) throw Error('Chat has changed')
+      const input = typeof args === 'function' ? args() : args
+      const response = await host.data(`${key}.write`, input, revision, options)
+      revision = response.revision
+      const keys = [key]
+      if (key === 'messages') keys.push('documents', 'variables', 'characterVariables')
+      if (key === 'preset') keys.push('regex')
+      try {
+        await update(keys, revision)
+      } catch (error) {
+        syncError = error
+        throw error
+      }
+      return read(key)
+    })
+    task.catch((error) => {
+      if (epoch !== batch) return
+      epoch++
+      if (typeof args === 'function') {
+        failure = error
+        failed(error)
+      }
+    })
+    return task
+  }
+  return {
+    can,
+    read,
+    write,
+    failed,
+    flush,
+    synchronize,
+    initialize,
+    get pluginId() {
+      return state?.pluginId
+    },
+    get revision() {
+      return revision
+    },
+    get automatic() {
+      return state?.automatic
+    },
+    observe: (fn) => observers.add(fn),
+    draft: () => draft,
+    async withDraft(rows, fn) {
+      if (draft) throw Error('Concurrent script drafts')
+      draft = rows
+      try {
+        return await fn()
+      } finally {
+        draft = undefined
+      }
+    },
+    async history(through) {
+      return (await host.data('messages.read', { ...argsFor('messages'), through }, revision)).result
+    },
+    async prefetchMessages(first = 0) {
+      await flush()
+      if (draft) throw Error('Cannot load older messages during prompt assembly')
+      if (!Number.isSafeInteger(first) || first < 0) throw RangeError('Invalid starting message')
+      return schedule(async () => {
+        const current = read('messages')
+        const docs = can('documents.read') ? read('documents') : undefined
+        const chunks = [current.messages]
+        const older = {}
+        let row = current.messages[0]
+        if (!row || row.index <= first) return
+        let size = 0
+        while (row.index > first) {
+          const before = row.id
+          const [page, variables] = await Promise.all([
+            host.data(
+              'messages.read',
+              { before, limit: Math.min(row.index - first, 256), swipes: can('messages.swipes') },
+              revision,
+            ),
+            docs && host.data('documents.read', { before }, revision),
+          ])
+          const { messages, total } = page.result
+          if (
+            page.revision !== revision ||
+            total !== row.index ||
+            !messages.length ||
+            (variables && variables.revision !== revision)
+          )
+            throw Error('Stale history page')
+          size += JSON.stringify(messages).length + (variables ? JSON.stringify(variables.result.messages).length : 0)
+          if (size > 8 * 1024 * 1024) throw Error('Requested history exceeds the script memory limit')
+          chunks.push(messages)
+          if (variables) Object.assign(older, variables.result.messages)
+          row = messages[0]
+        }
+        snapshots.set('messages', {
+          ...current,
+          messages: chunks.reverse().flat(),
+          earlier: current.earlier?.slice(0, row.index),
+        })
+        if (docs) snapshots.set('documents', { ...docs, messages: { ...older, ...docs.messages } })
+        for (const fn of observers) fn(['messages'])
+      })
+    },
+    async refreshChat() {
+      await flush()
+      await update(['messages', 'documents'], revision)
+    },
+  }
+}

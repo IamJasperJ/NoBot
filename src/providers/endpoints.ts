@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { z } from 'zod'
-import { connectionDefaults, type Endpoint, endpointBase } from '../../shared/endpoints.ts'
+import { connectionDefaults, type Endpoint, endpointBase, protocols } from '../../shared/endpoints.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { contextWindow, forgetModels, type limitChange, maxTokens, overrideLimits } from './capabilities.ts'
 import type { Vault } from './credentials.ts'
@@ -49,6 +49,7 @@ function publicBody(body: unknown): body is Record<string, unknown> {
 }
 const requestSettings = z.strictObject({
   auth: z.enum(['none', 'bearer']).optional(),
+  protocol: z.enum(['auto', ...protocols]).optional(),
   reasoning: z.boolean().optional(),
   body: z.custom<Record<string, unknown>>(publicBody).optional(),
   omit: z
@@ -149,6 +150,7 @@ export function createEndpoints(vault: Vault, restricted: boolean) {
         auth,
         body: input.body ?? (saved ? prior?.body : undefined),
         omit: input.omit ?? (saved ? prior?.omit : undefined),
+        protocol: input.protocol ?? (saved ? prior?.protocol : undefined),
         reasoning: input.reasoning ?? (saved ? prior?.reasoning : undefined),
       }
       const secret = JSON.stringify(custom)

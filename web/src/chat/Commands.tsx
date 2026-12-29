@@ -1,5 +1,6 @@
 import { faArrowDown, faArrowUp, faPlus, faTrashCan } from '@fortawesome/free-solid-svg-icons'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { commandRun, type Operation } from '../../../shared/generation.ts'
 import type { QuickReply } from '../../../src/play/schema.ts'
 import { type Chat, chatPath, request, sendRequest } from '../api.ts'
 import { useConfirm } from '../Confirm.tsx'
@@ -38,7 +39,7 @@ type Props = {
   allowBranches: boolean
   source?: Draft
   buffer: DraftBuffer
-  follow: (raw: unknown, source?: Draft) => void
+  generate: (op: Operation, source?: Draft) => void
   close: () => void
   refresh: () => Promise<void>
   literal: () => void
@@ -50,7 +51,7 @@ export function Commands({
   allowBranches,
   source,
   buffer,
-  follow,
+  generate,
   close,
   refresh,
   literal,
@@ -64,8 +65,10 @@ export function Commands({
   const [picked, select] = useState(saved[0]?.label ?? '')
   const [input, fill] = useState('')
   const [replies, set] = useState<QuickReply[]>(saved)
-  const { pending, submit, problem } = task
   const path = chatPath(chat)
+  const resolving = useRef<AbortController | null>(null)
+  useEffect(() => () => resolving.current?.abort(), [path])
+  const { pending, submit, problem } = task
   const stale = chat.cursor.revision !== revision
   const choice = saved.find((item) => item.label === picked)
   const normalized = replies.map((item) => ({ label: item.label.trim(), text: item.text.trim() }))
@@ -89,9 +92,17 @@ export function Commands({
     const payload = tab === 'quick' ? { quickReply: picked, input } : { command: query }
     const original = source && tab === 'command' && query === source.text ? source : undefined
     submit(async () => {
-      const response = await sendRequest(`${path}/commands`, 'POST', { revision, ...payload })
-      if (response.status === 202) follow(await response.json(), original)
-      else {
+      const controller = new AbortController()
+      resolving.current = controller
+      const response = await sendRequest(`${path}/commands`, 'POST', { revision, ...payload }, controller.signal)
+      const result = await response.json()
+      controller.signal.throwIfAborted()
+      if (result.type === 'run') {
+        const intent = commandRun.parse(result)
+        if (intent.chatId !== chat.cursor.id || intent.worldId !== chat.cursor.worldId || intent.revision !== revision)
+          throw new Error(t('会话已变化，请复制草稿并重新打开。'))
+        generate(intent.operation, original)
+      } else {
         if (original) buffer.clear(original)
         await refresh()
         // Non-append commands may change visibility or variables on pages outside the current window.

@@ -6,10 +6,15 @@ import type { Line, Projected } from './execute.ts'
 // A depth-sensitive result is stable until the message crosses a rule boundary.
 export function projectionKey(rules: Rule[]) {
   const fingerprint = hash('sha256', JSON.stringify(rules), 'base64')
-  const boundaries = rules.flatMap((r) => ('minDepth' in r ? [r.minDepth ?? 0, (r.maxDepth ?? -1) + 1] : []))
-  const sorted = [...new Set(boundaries)].sort((a, b) => b - a)
+  const boundaries = new Set<number>()
+  for (const rule of rules) {
+    if (!('minDepth' in rule)) continue
+    if (rule.minDepth !== null) boundaries.add(rule.minDepth)
+    if (rule.maxDepth !== null) boundaries.add(rule.maxDepth + 1)
+  }
+  const sorted = [...boundaries].sort((a, b) => b - a)
   return (line: Line) => {
-    const bucket = sorted.find((n) => line.depth >= n) ?? 0
+    const bucket = sorted.find((n) => line.depth >= n) ?? -1
     return JSON.stringify([
       fingerprint,
       line.role,

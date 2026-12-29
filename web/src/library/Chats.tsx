@@ -36,6 +36,11 @@ function Settings(props: PanelProps & { chat: Chat }) {
   const group = plan.actors.length > 1
   const converting = group && original.actors.length < 2
   const [format, setFormat] = useState('jsonl')
+  const [excluded, includeExcluded] = useState(false)
+  const jsonl = format !== 'text'
+  const download = new URLSearchParams({ format: jsonl ? 'jsonl' : 'text' })
+  if (format === 'swipes') download.set('swipes', 'true')
+  if (jsonl && excluded) download.set('excluded', 'true')
   const { run, pending } = useAction(props, ...selection, 'roster')
   const note = options.authorNote
   function save(event: FormEvent<HTMLFormElement>) {
@@ -141,18 +146,22 @@ function Settings(props: PanelProps & { chat: Chat }) {
             {t(converting ? '转为群聊' : '保存修改')}
           </button>
         </footer>
+        {jsonl && (
+          <>
+            <label className="row">
+              <input type="checkbox" checked={excluded} onChange={(event) => includeExcluded(event.target.checked)} />
+              {t('同时导出已排除的消息')}
+            </label>
+            <small>{t('只导出当前路径。备选须与选中消息的可见性一致，私人批注始终不导出。')}</small>
+          </>
+        )}
         <footer className="library-bar">
           <select aria-label={t('导出格式')} value={format} onChange={(e) => setFormat(e.target.value)}>
             <option value="jsonl">JSONL</option>
             {world.rules.allowBranches && <option value="swipes">{t('JSONL（含备选）')}</option>}
             <option value="text">TXT</option>
           </select>
-          <a
-            href={sessionURL(
-              `/api${chatPath(chat)}/export?${format === 'swipes' ? 'swipes=true' : `format=${format}`}`,
-            )}
-            download
-          >
+          <a href={sessionURL(`/api${chatPath(chat)}/export?${download}`)} download>
             <Icon icon={faFileExport} /> {t('导出会话')}
           </a>
         </footer>

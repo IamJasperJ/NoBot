@@ -1,5 +1,6 @@
 import { faCode, faCompress, faExpand, faXmark } from '@fortawesome/free-solid-svg-icons'
 import { useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { PluginView } from '../../../shared/plugins.ts'
 import { type PanelProps, type PanelSession, useData } from '../api.ts'
 import { IconButton } from '../IconButton.tsx'
@@ -7,7 +8,7 @@ import { useT } from '../i18n.ts'
 import { Frame } from './Panel.tsx'
 import './plugin.css'
 
-function Surface({
+function DockedPanel({
   plugin,
   props,
   close,
@@ -62,7 +63,9 @@ export default function LivePanels({
   sessions,
   props,
   close,
+  readingArea,
 }: {
+  readingArea: HTMLDivElement | null
   sessions: PanelSession[]
   props: PanelProps
   close: (id: string) => void
@@ -77,7 +80,7 @@ export default function LivePanels({
         p.revision === s.revision &&
         s.world === props.world.world.id &&
         (!s.chat || s.chat === props.chat?.cursor.id) &&
-        (p.panel?.events?.length || p.panel?.permissions?.length),
+        !!p.panel,
     ),
   }))
   useEffect(() => {
@@ -87,28 +90,32 @@ export default function LivePanels({
     const { plugin } = session
     return plugin ? [{ session, plugin }] : []
   })
-  const docked = views.filter(({ plugin }) => !plugin.panel?.floating)
+  const grouped = Object.groupBy(views, ({ plugin }) => plugin.panel!.presentation)
+  function renderFrame({ plugin, session }: (typeof views)[number]) {
+    return (
+      <Frame
+        key={session.key}
+        session={session}
+        plugin={plugin}
+        props={props}
+        panel={plugin.panel!}
+        values={plugin.values}
+      />
+    )
+  }
   return (
     <>
-      {views
-        .filter(({ plugin }) => plugin.panel?.floating)
-        .map(({ plugin, session }) => (
-          <Frame
-            key={session.key}
-            session={session}
-            plugin={plugin}
-            props={props}
-            panel={plugin.panel!}
-            values={plugin.values}
-          />
-        ))}
-      {!!docked.length && (
+      {grouped.headless?.map(renderFrame)}
+      {readingArea &&
+        grouped.floating &&
+        createPortal(<div className="floating-layer">{grouped.floating.map(renderFrame)}</div>, readingArea)}
+      {grouped.panel && (
         <aside className="live-plugins">
-          {docked.map(({ plugin, session }) => (
-            <Surface
+          {grouped.panel.map(({ plugin, session }) => (
+            <DockedPanel
               key={session.key}
-              session={session}
               plugin={plugin}
+              session={session}
               props={props}
               close={() => close(session.id)}
             />

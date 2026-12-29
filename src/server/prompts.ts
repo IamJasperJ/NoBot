@@ -53,6 +53,19 @@ export function promptRoutes(app: Hono, services: Services) {
       throw new DomainError('PRESET_IMPORT_INVALID', { field })
     }
   })
+  app.post(`${path}/:id/export`, async (c) => {
+    const { revision, format, includeScripts, draft } = await input(
+      c,
+      z.strictObject({
+        revision: rev,
+        format: z.enum(['native', 'completion']),
+        includeScripts: z.boolean().default(false),
+        draft: presetSchema.optional(),
+      }),
+    )
+    c.header('Cache-Control', 'no-store')
+    return c.json(presets.export({ id: c.req.param('id'), revision }, format, includeScripts, draft))
+  })
   app.put(`${path}/:id`, async (c) => {
     const { revision, preset } = await input(c, z.strictObject({ revision: id, preset: presetSchema }))
     return c.json(presets.update(uuid(c), revision, preset))

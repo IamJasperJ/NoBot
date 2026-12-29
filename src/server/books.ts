@@ -1,6 +1,6 @@
 import type { Context, Hono } from 'hono'
 import { z } from 'zod'
-import { mappings } from '../../shared/lorebook.ts'
+import { bookFormat, mappings } from '../../shared/lorebook.ts'
 import { DomainError } from '../i18n/index.ts'
 import { bookDescription, bookDetails, bookName } from '../lore/books.ts'
 import { checkedMappings, readBookFile } from '../lore/import.ts'
@@ -111,7 +111,18 @@ export function bookRoutes(app: Hono, { store, bookImports }: Services) {
     const { revision } = await input(c, version)
     return c.json(books.reset(worldId(c), uuid(c), revision, scope(c)))
   })
-  app.get(`${path}/export`, (c) => c.json(books.export(worldId(c), uuid(c), scope(c))))
+  app.get(`${path}/export`, async (c) => {
+    const format = bookFormat.default('v3').parse(c.req.query('format'))
+    const world = worldId(c)
+    const book = uuid(c)
+    const payload = await books.download(world, book, scope(c), format, c.req.raw.signal)
+    return c.body(payload, 200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+  })
+  app.post(`${path}/export/check`, async (c) => {
+    const { stamp } = await input(c, z.strictObject({ stamp: z.string().length(64) }))
+    books.checkExport(worldId(c), uuid(c), scope(c), stamp)
+    return c.json({ ok: true })
+  })
   app.get(entries, (c) => {
     const { q, offset, limit } = page.parse(c.req.query())
     return c.json(books.page(worldId(c), uuid(c), q, offset, limit, scope(c)))

@@ -1,4 +1,5 @@
 import { type FormEvent, useState } from 'react'
+import type { ChatImportReport } from '../../../src/play/exchange.ts'
 import { type PanelProps, request, useAction } from '../api.ts'
 import { useT } from '../i18n.ts'
 import { selection } from '../queries/resources.ts'
@@ -28,16 +29,21 @@ export function ImportChat(props: PanelProps) {
           throw new Error(t('请使用 UTF-8 编码的 JSONL 文件。'))
         }
         if (history.length > 10_000_000) throw new Error(t('文件过大。'))
-        await request(`/worlds/${world.world.id}/chats`, 'POST', {
+        return request<{ importReport: ChatImportReport }>(`/worlds/${world.world.id}/chats`, 'POST', {
           history,
           swipes,
           roster: session.roster,
           options: { ...session.options, title },
         })
       },
-      () => {
+      ({ importReport: { excluded, system, ambiguous, invalidDates } }) => {
         open(null)
-        props.notify(t('已导入为独立会话'))
+        const details = [t('已导入为独立会话')]
+        if (excluded) details.push(`${t('保留已排除的消息')} ${excluded}`)
+        if (system) details.push(`${t('跳过系统、工具和批注记录')} ${system}`)
+        if (ambiguous) details.push(`${t('跳过身份不明的隐藏记录')} ${ambiguous}`)
+        if (invalidDates) details.push(`${t('无法识别的时间，已使用备选、消息或导入时间')} ${invalidDates}`)
+        props.notify(details.join(' · '), system || ambiguous || invalidDates ? 'warning' : 'success')
       },
     )
   }
@@ -46,6 +52,7 @@ export function ImportChat(props: PanelProps) {
       <fieldset className="stack" disabled={pending || busy}>
         <strong>{world.world.name}</strong>
         <small>{t('导入在当前世界创建独立会话。原聊天保持不变，图片引用需要本地已有对应图片。')}</small>
+        <small>{t('隐藏的对话保留在聊天中，默认不发送给模型。系统通知、工具记录和批注不会导入。')}</small>
         <label className="field">
           {t('聊天记录文件')}
           <input

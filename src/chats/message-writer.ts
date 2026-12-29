@@ -13,6 +13,7 @@ type Line = {
   name?: string
   kind?: MessageKind
   imported?: boolean
+  excluded?: boolean
   original?: string
 } & (
   | { role: 'user'; text: string; time: number; images?: string[] }
@@ -63,7 +64,7 @@ export class MessageWriter {
       speaker?.id ?? null,
       name,
       kind,
-      Number(kind === 'comment'),
+      Number(kind === 'comment' || line.excluded === true),
     )
     const messageId = Number(row.lastInsertRowid)
     if (line.original !== undefined && line.original !== text) this.updateSource(messageId, line.original)

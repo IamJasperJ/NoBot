@@ -21,7 +21,7 @@ export async function readLoreFile(file: File, world: number, t: ReturnType<type
       : await readJSON(file, t)
   const book = bookData(source)
   if (!book) throw new Error(t('世界书缺少 entries 条目。'))
-  return book
+  return { source, total: Object.keys(book.entries).length }
 }
 
 export function ImportIssues({ items }: { items: ImportIssue[] }) {

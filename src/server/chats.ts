@@ -151,7 +151,9 @@ export function chatRoutes(app: Hono, services: Services) {
     const title = encodeURIComponent(store.options(chat).title)
     c.header('Content-Disposition', `attachment; filename*=UTF-8''${title}${format === 'text' ? '.txt' : '.jsonl'}`)
     c.header('Content-Type', format === 'text' ? 'text/plain; charset=utf-8' : 'application/x-ndjson')
-    return c.body(exportHistory(store, chat, format, c.req.query('swipes') === 'true'))
+    return c.body(
+      exportHistory(store, chat, format, c.req.query('swipes') === 'true', c.req.query('excluded') === 'true'),
+    )
   })
   app.post(`${path}/fork`, async (c) => {
     const data = await input(

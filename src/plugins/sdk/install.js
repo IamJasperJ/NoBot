@@ -1,3 +1,4 @@
+import { observePresentation } from '../panel-floating.js'
 import { chatContext } from './context.js'
 import { eventApi } from './events.js'
 import { injectionApi } from './injections.js'
@@ -9,6 +10,7 @@ import { variableApi } from './variables.js'
 import { worldbookApi } from './worldbooks.js'
 
 function install(host) {
+  observePresentation(host)
   const events = eventApi(host)
   const ctx = createSession(host)
   const context = chatContext(ctx, host, events)

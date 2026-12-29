@@ -50,7 +50,7 @@ function Book({ path, scope, props }: { path: string; scope: string; props: Pane
     scanOpen ? (chat?.options.promptPreset ?? world.promptPreset) : undefined,
   )
   const fileRef = useRef<HTMLInputElement>(null)
-  const [source, setSource] = useState<Awaited<ReturnType<typeof readLoreFile>>>()
+  const [incoming, setIncoming] = useState<Awaited<ReturnType<typeof readLoreFile>>>()
   const [bindings, setBindings] = useState<Mappings>([])
   const [issues, setIssues] = useState<ImportIssue[]>([])
   const [sort, sortBy] = useState('priority')
@@ -91,15 +91,14 @@ function Book({ path, scope, props }: { path: string; scope: string; props: Pane
       showOnly('all')
     }, t('条目已保存'))
   }
-  async function importEntries(book: Awaited<ReturnType<typeof readLoreFile>>, bindings: Mappings) {
-    const total = Object.keys(book.entries).length
+  async function importEntries({ source: book, total }: Awaited<ReturnType<typeof readLoreFile>>, bindings: Mappings) {
     const result = await request<{ count: number; issues?: ImportIssue[] }>(path, 'POST', {
       book,
       chat: shared ? undefined : chat?.cursor.id,
       bindings,
     })
     setIssues(result.issues ?? [])
-    setSource(undefined)
+    setIncoming(undefined)
     search('')
     showOnly('all')
     notify(
@@ -110,25 +109,25 @@ function Book({ path, scope, props }: { path: string; scope: string; props: Pane
   function importFile(file: File) {
     run(async () => {
       const book = await readLoreFile(file, world.world.id, t)
-      if (world.cast.length && filterSources(book).length > 0) {
-        setSource(book)
+      if (world.cast.length && filterSources(book.source).length > 0) {
+        setIncoming(book)
         setBindings([])
       } else await importEntries(book, [])
     })
   }
-  if (source)
+  if (incoming)
     return (
       <section className="stack lore-book">
-        <FilterMapping book={source} world={world} bindings={bindings} change={setBindings} />
+        <FilterMapping book={incoming.source} world={world} bindings={bindings} change={setBindings} />
         <button
           type="button"
           disabled={disabled}
           className="primary"
-          onClick={() => run(() => importEntries(source, bindings))}
+          onClick={() => run(() => importEntries(incoming, bindings))}
         >
           {t('确认导入条目')}
         </button>
-        <button type="button" disabled={pending} onClick={() => setSource(undefined)}>
+        <button type="button" disabled={pending} onClick={() => setIncoming(undefined)}>
           {t('取消')}
         </button>
       </section>

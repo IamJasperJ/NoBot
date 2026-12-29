@@ -1,4 +1,13 @@
-export type PresetScript = { name: string; content: string }
+import { z } from 'zod'
+
+const maxScripts = 32
+const maxBytes = 8 * 1024 * 1024
+const scriptContent = z.string().refine((value) => !!value.trim() && !value.includes('\0'))
+export const storedScripts = z
+  .array(z.strictObject({ name: z.string().max(160), content: scriptContent }))
+  .max(maxScripts)
+  .refine((items) => items.reduce((n, item) => n + Buffer.byteLength(item.content), 0) <= maxBytes)
+export type PresetScript = z.infer<typeof storedScripts>[number]
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
@@ -9,7 +18,7 @@ export function presetScripts(extensions: unknown) {
   const helper = record(record(extensions).tavern_helper)
   const scripts: PresetScript[] = []
   let skipped = 0
-  let remaining = 8 * 1024 * 1024
+  let remaining = maxBytes
   let entries = 256
 
   function visit(list: unknown, enabled: boolean, depth: number) {
@@ -18,7 +27,7 @@ export function presetScripts(extensions: unknown) {
       return
     }
     for (const [index, item] of list.entries()) {
-      if (depth > 8 || entries-- <= 0 || scripts.length >= 32) {
+      if (depth > 8 || entries-- <= 0 || scripts.length >= maxScripts) {
         skipped += list.length - index
         break
       }
@@ -32,8 +41,7 @@ export function presetScripts(extensions: unknown) {
         active !== true ||
         type !== 'script' ||
         typeof content !== 'string' ||
-        !content.trim() ||
-        content.includes('\0')
+        !scriptContent.safeParse(content).success
       ) {
         skipped++
         continue

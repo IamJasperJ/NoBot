@@ -1,8 +1,17 @@
 import { z } from 'zod'
-import { completionKeys, generationKeys, promptBlockLimit } from '../../shared/prompt-exchange.ts'
+import {
+  activeOrderId,
+  completionKeys,
+  exchangeOrder,
+  generationKeys,
+  globalOrderId,
+  presetArchive,
+  promptBlockLimit,
+} from '../../shared/prompt-exchange.ts'
 import { DomainError } from '../i18n/index.ts'
 import { importLoreSettings } from '../lore/settings.ts'
 import { presetExtensions } from '../regex/preset.ts'
+import { captureOrders, hasVariableWrites, type PreparedPreset, promptOrders, readArchive } from './archive.ts'
 import { completionSchema, importGeneration } from './generation.ts'
 import { builtins, definitionSchema, type Preset, type PromptTrigger, presetSchema, promptRole } from './preset.ts'
 import { presetScripts } from './scripts.ts'
@@ -28,15 +37,7 @@ const stPreset = z.object({
   names_in_completion: z.boolean().optional(),
   assistant_prefill: z.string().optional(),
   prompts: z.array(stPrompt).max(promptBlockLimit).optional(),
-  prompt_order: z
-    .array(
-      z.object({
-        character_id: z.union([z.number(), z.string()]).optional(),
-        order: z.array(z.object({ identifier: z.string(), enabled: z.boolean().default(true) })).max(promptBlockLimit),
-      }),
-    )
-    .max(300)
-    .optional(),
+  prompt_order: promptOrders.optional(),
   group_nudge_prompt: z.string().optional(),
   continue_nudge_prompt: z.string().optional(),
   impersonation_prompt: z.string().optional(),
@@ -87,7 +88,7 @@ function extractSource(raw: unknown) {
     ? orders.length === 0
       ? undefined
       : orders[0]?.identifier
-        ? [{ character_id: 100001, order: orders }]
+        ? [{ character_id: globalOrderId, order: orders }]
         : orders
     : orders
       ? [orders]
@@ -129,9 +130,25 @@ export function preparePresetImport(
   orderId?: string,
   includeGeneration = true,
   merge?: { preset: Preset; replace: boolean; useOrder: boolean },
-) {
+): PreparedPreset {
+  if (source && typeof source === 'object') {
+    const archive = 'spec' in source && source.spec === presetArchive
+    const native = 'order' in source && 'formats' in source
+    if (archive || native) {
+      if (merge || orderId !== undefined || !includeGeneration)
+        throw new DomainError('PRESET_IMPORT_INVALID', { field: 'spec' })
+      return readArchive(archive ? source : { spec: presetArchive, version: 1, preset: source }, name)
+    }
+  }
   const { file, bundle } = extractSource(source)
   const data = stPreset.parse(file)
+  const active = merge ? undefined : activeOrderId(file.extensions)
+  if (active !== undefined) {
+    if (!data.prompt_order?.some((g) => String(g.character_id) === String(globalOrderId)))
+      throw new DomainError('PROMPT_ORDER_MISSING')
+    data.prompt_order = exchangeOrder(data.prompt_order, active)
+    orderId ??= String(active)
+  }
   const extensions = presetExtensions(merge ? undefined : file.extensions)
   const { scripts, skipped: scriptsBlocked } = presetScripts(merge ? undefined : file.extensions)
   // Legacy presets store three prompts at the top level. Mixed presets use the same import path.
@@ -163,6 +180,10 @@ export function preparePresetImport(
       if (file.extensions && typeof file.extensions === 'object') {
         for (const name of Object.keys(file.extensions)) {
           if (name === 'regex_scripts') continue
+          if (name === 'nobot' && active !== undefined) {
+            applied.push('extensions.nobot.active_order')
+            continue
+          }
           if (name === 'tavern_helper' && scripts.length) {
             applied.push('extensions.tavern_helper.scripts')
             continue
@@ -225,13 +246,15 @@ export function preparePresetImport(
     merge && !merge.useOrder
       ? undefined
       : orderId === undefined
-        ? (data.prompt_order?.find((o) => String(o.character_id) === '100001') ?? data.prompt_order?.[0])
+        ? (data.prompt_order?.find((o) => String(o.character_id) === String(globalOrderId)) ?? data.prompt_order?.[0])
         : data.prompt_order?.find((o) => String(o.character_id) === orderId)
   if (orderId !== undefined && !selected && (!merge || merge.useOrder)) throw new DomainError('PROMPT_ORDER_MISSING')
-  const order = (selected?.order ?? base.order).filter((s) => {
+  const usable = (s: Preset['order'][number]) => {
     if (!definitions.has(s.identifier)) unsupported.add(s.identifier)
     return definitions.has(s.identifier) && !skipped.has(s.identifier)
-  })
+  }
+  const order = (selected?.order ?? base.order).filter(usable)
+  const orderProfiles = merge ? undefined : captureOrders(data.prompt_order, selected, usable)
   // A preset without prompt_order still needs its custom blocks, in their original relative order.
   if (!selected || (bundle && !order.some((s) => s.identifier === 'chatHistory'))) {
     if (selected) {
@@ -252,17 +275,10 @@ export function preparePresetImport(
   insert(['worldDefinition', 'groupMembers', 'location', 'authorsNote', 'charDepth', 'summary'], 'chatHistory')
   insert(['storyTime', 'follow', 'groupNudge', 'continueNudge'], 'jailbreak')
   const completion = includeGeneration && !merge ? completionFields(file, unsupported) : {}
-  const variableMacros = order.some(
-    (slot) =>
-      slot.enabled &&
-      /\{\{\s*(?:setvar|addvar|incvar|decvar|deletevar|flushvar|setvarkey|setvarindex)\b/i.test(
-        definitions.get(slot.identifier)?.content ?? '',
-      ),
-  )
   const report = {
     regex: extensions.summary,
     scriptsBlocked,
-    variableMacros,
+    variableMacros: hasVariableWrites(order, definitions),
     applied: applied.filter((k) => !unsupported.has(k)),
     blocked,
     unsupported: [...unsupported],
@@ -295,5 +311,5 @@ export function preparePresetImport(
     prompts: [...definitions.values()],
     order,
   })
-  return { preset, report, scripts }
+  return { preset: orderProfiles ? { ...preset, orderProfiles } : preset, report, scripts }
 }

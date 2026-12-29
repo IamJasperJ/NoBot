@@ -162,6 +162,49 @@ test('The fork endpoint checks revisions and keeps custom worlds linear', async 
   assert.equal(store.timeline.list(world.id).length, 1)
 })
 
+test('Only compatible dialogue differences on the copied path are rebound, including world-inherited presets', async (t) => {
+  const db = new DatabaseSync(':memory:')
+  const store = new ChatStore(db)
+  t.after(() => store.close())
+  const preset = store.prompts.create(store.prompts.get('tavern').preset, {
+    scripts: [{ name: 'test', content: 'void 0' }],
+  })
+  store.prompts.setWorldPreset(1, preset.id, store.worlds.get(1).updatedAt)
+  const state = { plugin: 'test', preset: preset.id, revision: preset.revision }
+  const add = (chat: ChatCursor, tag: string) =>
+    store.saveRound(
+      chat,
+      { role: 'user', content: 'request', timestamp: 1 },
+      [{ steps: [say('answer')], promptState: { ...state, dialogue: { user: tag, assistant: 'context' } } }],
+      1,
+    )
+  const actor = store.characters.create({ name: 'Guide', greeting: 'intro' })
+  const root = store.start(1, { actors: [actor.id], muted: [] })
+  const first = add(root, 'first')
+  const second = add(first, 'second')
+  const last = add(second, 'last')
+  const copied = await store.files.fork(last, second.leaf)
+  const read = (chat: ChatCursor, actor = state.plugin) =>
+    store.restoreDialogue(store.timeline.pluginHistory(chat, 3).messages, { ...state, plugin: actor })
+  assert.equal(read(copied)?.dialogue.user, 'second')
+  assert.equal(read(copied, 'unrelated'), undefined)
+  const earlier = await store.files.fork(copied, store.timeline.page(copied)[2]!.id)
+  assert.equal(read(earlier)?.dialogue.user, 'first')
+  const count = () => db.prepare('SELECT count(*) AS n FROM prompt_dialogue').get()!.n
+  assert.equal(count(), 6)
+
+  // A corrupt stamp must not become valid merely because the copied messages get new IDs.
+  db.prepare("UPDATE prompt_dialogue SET stamp='invalid' WHERE reply=?").run(last.leaf)
+  const hidden = store.play.visibility(last, first.leaf!, true)
+  const invalid = await store.files.fork(hidden)
+  assert.equal(count(), 6)
+  assert.equal(read(invalid), undefined)
+  store.prompts.update(preset.id, preset.revision, { ...preset.preset, name: 'Revised' })
+  await store.files.fork(copied)
+  assert.equal(count(), 6)
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
+})
+
 test('File-backed branches copy in a worker and keep readers available', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'nobot-branch-test-'))
   const db = new DatabaseSync(join(dir, 'db.sqlite'))

@@ -9,7 +9,7 @@ import type { ErrorCode } from '../i18n/en.ts'
 import { Conflict, DomainError, translator } from '../i18n/index.ts'
 import type { LocationData } from '../worlds/atlas.ts'
 import { worldRules } from '../worlds/world.ts'
-import { readChatFile } from './exchange.ts'
+import { type ChatImportReport, readChatFile } from './exchange.ts'
 import { type ForkRequest, forkChat } from './fork.ts'
 
 export interface NewChat {
@@ -40,7 +40,7 @@ export function createAndSelect(store: ChatStore, worldId: number, data: NewChat
     const chat = store.start(worldId, data.roster, options, data.greeting, history?.messages)
     if (data.location) store.atlas.edit(chat, data.location, 0)
     store.activate(worldId, chat.id)
-    return chat
+    return history ? { ...chat, importReport: history.report } : chat
   })
 }
 
@@ -80,7 +80,7 @@ export class ChatFiles {
     if (this.pending) await Promise.allSettled([this.pending])
   }
 
-  async create(worldId: number, data: NewChat) {
+  async create(worldId: number, data: NewChat): Promise<ChatCursor & { importReport?: ChatImportReport }> {
     const file = this.db.location()
     if (!file || data.history === undefined || data.history.length < 65536)
       return createAndSelect(this.store, worldId, data)

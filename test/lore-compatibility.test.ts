@@ -96,6 +96,22 @@ test('NovelAI JSON and PNG, Agnai Memory, and Risu books enter the same validate
   assert.equal((await api('1/books/read', Buffer.from('broken'))).status, 400)
 })
 
+test('PNG imports retain the standalone V3 declaration and its explicit regex mode', async (t) => {
+  const { api } = setup(t)
+  const data = {
+    entries: [
+      { keys: ['rain.+snow'], content: 'Storm', use_regex: true, extensions: { display_index: 0, selectiveLogic: 0 } },
+    ],
+  }
+  const file = { spec: 'lorebook_v3', data }
+  const result = await api('1/books/read', naiPng(file))
+  assert.equal(result.status, 200)
+  const source = await result.json()
+  assert.deepEqual(source, file)
+  assert.equal(decodeBook(source).entries[0]?.entry.useRegex, true)
+  assert.equal(decodeBook(data).entries[0]?.entry.useRegex, undefined)
+})
+
 test('Mapping filters rejects unknown restrictions and unmapped exclusions and reports each skipped item', () => {
   const raw = {
     entries: [

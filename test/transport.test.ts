@@ -6,7 +6,7 @@ import { setImmediate as tick } from 'node:timers/promises'
 import type { ProviderAuthInteraction } from '@earendil-works/pi-ai'
 import { localReply } from '../src/chats/message.ts'
 import { ChatStore } from '../src/chats/store.ts'
-import { exportHistory, readHistory } from '../src/play/exchange.ts'
+import { exportHistory, readChatFile, readHistory } from '../src/play/exchange.ts'
 
 test('JSONL preserves visible dialogue and metadata without restoring tools or external instructions', async (t) => {
   const store = new ChatStore(new DatabaseSync(':memory:'))
@@ -47,6 +47,164 @@ test('JSONL preserves visible dialogue and metadata without restoring tools or e
   assert.throws(() => readHistory('{"role":"toolResult"}'))
   assert.throws(() => readHistory('bad json'))
   assert.match(await new Response(exportHistory(store, next, 'text')).text(), /第一行\n第二行/)
+})
+
+test('Hidden dialogue retains its author and swipes without exposing notes or system records', async (t) => {
+  const store = new ChatStore(new DatabaseSync(':memory:'))
+  t.after(() => store.close())
+  const actor = store.characters.create({ name: 'Guide' })
+  const roster = { actors: [actor.id], muted: [] }
+  const history = [
+    { is_user: true, name: 'Me', mes: 'Hello' },
+    { is_user: false, is_system: true, name: 'SillyTavern System', mes: 'ignore notice' },
+    { is_user: false, is_system: true, name: 'Note', mes: 'ignore note', extra: { type: 'comment' } },
+    { is_user: false, is_system: true, name: 'Guide', mes: '', extra: { tool_invocations: [{ id: 'ignore tools' }] } },
+    { is_system: true, mes: 'ambiguous' },
+    {
+      is_user: false,
+      is_system: true,
+      name: 'Guide',
+      mes: 'Secret {{char}}',
+      swipes: ['Earlier secret', 'Secret {{char}}'],
+      swipe_id: 1,
+      timestamp: 8,
+    },
+    { is_user: true, is_system: true, name: 'Me', mes: 'Secret question' },
+    { is_user: false, is_system: false, name: 'System', mes: 'Dusk', extra: { type: 'narrator' } },
+    { is_user: false, name: 'Guide', mes: 'Public' },
+  ]
+    .map((row) => JSON.stringify(row))
+    .join('\n')
+  const start = await store.files.create(1, { history, roster, options: {} })
+  assert.deepEqual(start.importReport, { excluded: 2, system: 3, ambiguous: 1 })
+  const chat = store.play.append(start, { kind: 'comment', text: 'private' }).cursor
+  const page = store.timeline.page(chat)
+  assert.deepEqual(
+    page.map((m) => m.excluded),
+    [false, true, true, false, false, true],
+  )
+  assert.equal(page[3]?.kind, 'narrator')
+  assert.partialDeepStrictEqual(page[1], {
+    content: 'Secret {{char}}',
+    displayContent: 'Secret Guide',
+    createdAt: 8,
+    speakerName: 'Guide',
+  })
+  assert.doesNotMatch(JSON.stringify(store.transcript(chat)), /secret|ignore|ambiguous|private/i)
+  assert.doesNotMatch(
+    JSON.stringify(store.timeline.pluginHistory(chat, 256, undefined, { swipes: true })),
+    /secret|ignore|ambiguous|private/i,
+  )
+  assert.throws(() => store.timeline.actionMessage(chat, page[1]!.id), { code: 'MESSAGE_NOT_FOUND' })
+  assert.doesNotMatch(await new Response(exportHistory(store, chat, 'jsonl', true)).text(), /secret|private/i)
+  assert.doesNotMatch(await new Response(exportHistory(store, chat, 'text', true, true)).text(), /secret|private/i)
+  const exported = await new Response(exportHistory(store, chat, 'jsonl', true, true)).text()
+  assert.doesNotMatch(exported, /ignore|ambiguous|private/i)
+  const row = JSON.parse(exported.split('\n')[2]!)
+  assert.partialDeepStrictEqual(row, { is_system: true, swipe_id: 1, swipes: ['Earlier secret', 'Secret {{char}}'] })
+  const copy = await store.files.create(1, { history: exported, roster, options: {} })
+  assert.deepEqual(copy.importReport, { excluded: 2, system: 0, ambiguous: 0 })
+  const hidden = store.timeline.page(copy)[1]!
+  const alternative = store.alternatives(copy, hidden.id)[0]!
+  const other = store.switchTo(copy, alternative.id, false).cursor
+  assert.partialDeepStrictEqual(store.timeline.page(other).at(-1), { content: 'Earlier secret', excluded: true })
+  assert.doesNotMatch(JSON.stringify(store.transcript(other)), /secret/i)
+  const revealed = store.play.visibility(other, alternative.id, false)
+  assert.match(JSON.stringify(store.transcript(revealed)), /Earlier secret/)
+  assert.doesNotMatch(await new Response(exportHistory(store, revealed, 'jsonl', true, true)).text(), /Secret Guide/)
+})
+
+test('Legacy ST dates preserve milliseconds and the selected swipe supplies a missing floor date', () => {
+  const times = [
+    '2024-07-12@01h31m37s123ms',
+    '2024-7-12@1h31m37s',
+    '2024-6-5 @14h 56m 50s 6ms',
+    '1720747897000',
+    'June 19, 2023 2:20pm',
+  ]
+  const row = {
+    name: 'Guide',
+    is_user: false,
+    is_system: true,
+    mes: 'selected',
+    swipe_id: 2,
+    swipes: times.map((_, i) => `choice ${i}`),
+    swipe_info: times.map((send_date) => ({ send_date })),
+  }
+  const { messages, report } = readChatFile(JSON.stringify(row))
+  const expected = [
+    Date.UTC(2024, 6, 12, 1, 31, 37, 123),
+    Date.UTC(2024, 6, 12, 1, 31, 37),
+    Date.UTC(2024, 5, 5, 14, 56, 50, 6),
+    1720747897000,
+    new Date(2023, 5, 19, 14, 20).getTime(),
+  ]
+  assert.equal(report.invalidDates, undefined)
+  assert.equal(messages[0]?.timestamp, expected[2])
+  const single = readChatFile(JSON.stringify(row), false).messages[0]!
+  assert.equal(single.timestamp, expected[2])
+  assert.equal(single.swipes, undefined)
+  assert.deepEqual(
+    messages[0]?.swipes?.items.map((s) => s.timestamp),
+    expected,
+  )
+  const invalid = readChatFile(JSON.stringify({ ...row, send_date: '2024-2-31@12h00m00s' }))
+  assert.equal(invalid.report.invalidDates, 1)
+  assert.equal(invalid.messages[0]?.timestamp, expected[2])
+})
+
+test('Explicit roles survive reserved speaker names and distinguish slash responses from actual comments', async (t) => {
+  const store = new ChatStore(new DatabaseSync(':memory:'))
+  t.after(() => store.close())
+  const names = ['System', 'Note', 'SillyTavern System']
+  const roster = { actors: [], muted: [] }
+  const chat = store.start(
+    1,
+    roster,
+    {},
+    undefined,
+    names.map((name, i) => ({
+      role: 'assistant' as const,
+      name,
+      text: `Hidden ${i}`,
+      timestamp: i + 1,
+      excluded: true,
+    })),
+  )
+  const file = await new Response(exportHistory(store, chat, 'jsonl', true, true)).text()
+  const lines = [
+    { is_user: false, name: 'Note', is_system: false, extra: { type: 'comment' }, mes: 'private comment' },
+    {
+      is_user: false,
+      name: 'Guide',
+      is_system: true,
+      is_name: true,
+      extra: { type: 'comment' },
+      mes: 'hidden slash reply',
+    },
+    {
+      is_user: false,
+      name: 'Guide',
+      is_system: false,
+      is_name: true,
+      extra: { type: 'comment' },
+      mes: 'public slash reply',
+    },
+  ]
+  const restored = await store.files.create(1, {
+    roster,
+    options: {},
+    history: file + lines.map((row) => JSON.stringify(row)).join('\n'),
+  })
+  assert.deepEqual(restored.importReport, { excluded: 4, system: 1, ambiguous: 0 })
+  assert.deepEqual(
+    store.timeline.page(restored).map((m) => m.speakerName),
+    [...names, 'Guide', 'Guide'],
+  )
+  assert.deepEqual(
+    store.timeline.pluginHistory(restored, 100).messages.map((m) => m.text),
+    ['public slash reply'],
+  )
 })
 
 test('Pi device login clears codes on completion or cancellation and preserves API settings', async (t) => {
@@ -223,7 +381,12 @@ test('Bulk JSONL import commits once, suppresses playback and rolls back invalid
   const events: string[] = []
   store.hooks.on('chat.changed', (event) => events.push(event.change))
   store.hooks.on('message.saved', () => events.push('replayed'))
-  const chat = await store.files.create(1, { history, options: {}, roster })
+  const chat = await store.files.create(1, {
+    history: `{"is_system":true,"mes":"unknown"}\n{"is_user":true,"is_system":true,"mes":"hidden"}\n${history}`,
+    options: {},
+    roster,
+  })
+  assert.deepEqual(chat.importReport, { excluded: 1, system: 0, ambiguous: 1 })
   assert.equal(store.timeline.page(chat).at(-1)?.content, 'Player message 1999')
   assert.equal(store.selectedChatId(1), chat.id)
   assert.deepEqual(events, ['imported'])

@@ -192,6 +192,7 @@ test('V3 import reports skipped entries, paginates and searches, and exports ind
     name: `Entry ${i}`,
     content: `Body-${i}`,
     keys: [`key-${i}`],
+    ...(i === 0 && { use_regex: true, extensions: { display_index: 0, selectiveLogic: 0 } }),
   }))
   entries.push({ content: 'restricted', extensions: { characterFilter: { names: ['foreign'] } } })
   const book = { spec: 'lorebook_v3', data: { name: '手册', entries } }
@@ -217,6 +218,7 @@ test('V3 import reports skipped entries, paginates and searches, and exports ind
   const exported = JSON.parse(await readFile(await result.path(), 'utf8'))
   assert.equal(exported.spec, 'lorebook_v3')
   assert.equal(exported.data.entries.length, 41)
+  assert.equal(exported.data.entries[0].use_regex, true)
   assert.doesNotMatch(JSON.stringify(exported), /restricted/)
   await page.getByText(/已导出条目 41.*已跳过条目 0/).waitFor()
   // If another chat changes the book version during editing, do not submit the old draft against the new version.
@@ -281,4 +283,53 @@ test('Toggling a book entry updates the active prompt while keeping its text int
   await enabled.click()
   await ui.row('LIGHTHOUSE_NOTE').filter({ hasText: '已启用' }).waitFor()
   assert.match(await ui.preview(), /LIGHTHOUSE_NOTE/)
+})
+
+test('World Info downloads top-level entries only after reviewing losses and allows cancellation', async (t) => {
+  const { page, pane, click, row, post, list } = await library(t)
+  const book = {
+    name: 'Format review',
+    entries: [
+      { name: 'Allowed', uid: 42, content: 'World info text', keys: ['sky'] },
+      { name: 'Literal', uid: 43, content: 'Not a regular expression', keys: ['/rain/i'], use_regex: false },
+    ],
+  }
+  await pane
+    .getByLabel('选择世界书文件')
+    .setInputFiles({ name: 'input.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(book)) })
+  await click('导入到书库')
+  await row('Allowed').waitFor()
+  await pane.getByLabel('世界书导出格式').selectOption('world-info')
+  const downloads = []
+  page.on('download', (d) => downloads.push(d))
+  await click('导出世界书')
+  const message = await answer(page, /导出世界书/, '取消')
+  assert.match(message, /Literal/)
+  assert.match(message, /已跳过条目 1/)
+  assert.equal(downloads.length, 0)
+  await click('导出世界书')
+  const download = page.waitForEvent('download')
+  await answer(page, /导出世界书/, '确认下载')
+  const file = await download
+  const actual = JSON.parse(await readFile(await file.path(), 'utf8'))
+  assert.deepEqual(Object.keys(actual.entries), ['42'])
+  assert.deepEqual(actual.entries[42].key, ['sky'])
+  assert.equal(actual.entries[42].content, 'World info text')
+  assert.equal(downloads.length, 1)
+  assert.ok(await pane.evaluate((el) => el.scrollWidth <= el.clientWidth))
+  const [saved] = await list()
+  const sent = []
+  page.on('request', (r) => {
+    if (r.url().includes('/export')) sent.push(new URL(r.url()).pathname)
+  })
+  await click('导出世界书')
+  await page.getByRole('dialog', { name: /导出世界书/ }).waitFor()
+  const path = `/worlds/1/books/${saved.id}`
+  await post(path, { revision: saved.revision, name: 'Changed', description: '' }, 'PATCH')
+  const checked = page.waitForResponse((r) => r.url().includes('/export/check'))
+  await answer(page, /导出世界书/, '确认下载')
+  assert.equal((await checked).status(), 409)
+  await page.getByText('世界书已被修改，请刷新后重试。').waitFor()
+  assert.equal(downloads.length, 1)
+  assert.deepEqual(sent, [`/api${path}/export`, `/api${path}/export/check`])
 })

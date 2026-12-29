@@ -25,7 +25,7 @@ const words = z
   .array(z.string().trim().max(2048))
   .max(100)
   .transform((items) => items.filter(Boolean))
-const positions = [
+export const positions = [
   'before',
   'after',
   'noteBefore',
@@ -35,7 +35,8 @@ const positions = [
   'exampleAfter',
   'outlet',
 ] as const
-const logics = ['any', 'notAll', 'none', 'all'] as const
+export const logics = ['any', 'notAll', 'none', 'all'] as const
+export const roles = ['system', 'user', 'assistant'] as const
 const duration = z.number().int().min(0).max(maxEffectDuration).default(0)
 export const entrySchema = z.strictObject({
   title: z.string().trim().max(120).default(''),
@@ -151,7 +152,7 @@ export function readBook(raw: unknown, mappings?: 'defer' | (() => ReadonlyMap<s
     const position =
       typeof pos === 'number' ? positions[pos] : pos === 'before_char' ? 'before' : pos === 'after_char' ? 'after' : pos
     if (pos != null && !position) continue
-    const role = typeof extra.role === 'number' ? ['system', 'user', 'assistant'][extra.role] : extra.role
+    const role = typeof extra.role === 'number' ? roles[extra.role] : extra.role
     const delay = extra.delay_until_recursion ?? extra.delayUntilRecursion
     const depth = extra.scan_depth ?? extra.scanDepth ?? scan_depth
     const entry = entrySchema.safeParse({

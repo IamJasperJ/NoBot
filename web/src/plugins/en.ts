@@ -1,4 +1,6 @@
 export const pluginsEn = {
+  '插件将在后台运行，可在插件页停止。': 'The plugin will run in the background. Stop it in Plugins.',
+  '插件将在聊天区悬浮显示，可在插件页停止。': 'The plugin will float over the chat. Stop it in Plugins.',
   附加权限: 'Additional permissions',
   读取和选择其他备选回复: 'Read and select other reply variants',
   '读写世界、预设和公开消息变量': 'Read and write world, preset and public message variables',

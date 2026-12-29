@@ -1,7 +1,7 @@
 import { z } from 'zod'
+import { scanFields, scanKeys, strategies } from '../../shared/prompt-exchange.ts'
 
 const depth = z.number().int().min(0).max(1000)
-const strategies = ['evenly', 'characterFirst', 'globalFirst'] as const
 
 // SillyTavern calculates the lore percentage after reserving output tokens. A zero cap adds no limit.
 export const loreSettings = z.object({
@@ -25,22 +25,11 @@ export function loreBudget(settings: LoreSettings, maxContext: number) {
   return settings.loreBudget > 0 ? Math.min(allowance, settings.loreBudget) : allowance
 }
 
-// Import only scan settings. Character bindings, book names, and global selections stay local.
 export function importLoreSettings(raw: unknown) {
   const data = z.record(z.string(), z.unknown()).parse(raw)
   const strategy = data.world_info_character_strategy
   return loreSettings.parse({
-    scanDepth: data.world_info_depth,
-    includeNames: data.world_info_include_names,
-    matchWholeWords: data.world_info_match_whole_words,
-    caseSensitive: data.world_info_case_sensitive,
-    loreBudgetPercent: data.world_info_budget,
-    loreBudget: data.world_info_budget_cap,
-    recursive: data.world_info_recursive,
-    recursion: data.world_info_max_recursion_steps,
-    minActivations: data.world_info_min_activations,
-    minActivationDepth: data.world_info_min_activations_depth_max,
-    useGroupScoring: data.world_info_use_group_scoring,
+    ...Object.fromEntries(scanKeys.map((key) => [key, data[scanFields[key]]])),
     characterStrategy: typeof strategy === 'number' ? strategies[strategy] : undefined,
   })
 }

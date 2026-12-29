@@ -127,6 +127,8 @@ test('JSONL import creates a distinct conversation and restores swipes only in t
   const payload = [
     { chat_metadata: { title: 'Archive' } },
     { is_user: true, name: 'Me', mes: 'Q' },
+    { is_user: false, is_system: true, name: 'SillyTavern System', mes: 'system notice' },
+    { is_user: false, is_system: true, name: 'River', mes: 'Hidden reply' },
     { is_user: false, name: 'River', mes: 'A', swipe_id: 0, swipes: ['A', 'B'] },
   ]
     .map((v) => JSON.stringify(v))
@@ -147,8 +149,22 @@ test('JSONL import creates a distinct conversation and restores swipes only in t
     await panel.waitFor({ state: 'detached' })
     const { chat } = await get('/resume')
     assert.equal(chat.options.title, 'Archive')
-    assert.equal(chat.messages.length, 2)
+    assert.equal(chat.messages.length, 3)
     assert.equal(chat.messages[1].speakerId, chat.members.find((m) => m.characterId === a.id).id)
+    assert.equal(chat.messages[1].content, 'Hidden reply')
+    assert.equal(chat.messages[1].excluded, true)
+    await btn('管理会话').click()
+    const library = page.locator('#chats')
+    await library.getByText('会话设置', { exact: true }).click()
+    const link = library.getByRole('link', { name: '导出会话' })
+    assert.doesNotMatch(await link.getAttribute('href'), /excluded=true/)
+    await library.getByLabel('同时导出已排除的消息').check()
+    const res = await apiFetch(new URL(await link.getAttribute('href'), base))
+    const exported = await res.text()
+    assert.equal(res.status, 200)
+    assert.doesNotMatch(exported, /system notice/)
+    assert.partialDeepStrictEqual(JSON.parse(exported.split('\n')[2]), { mes: 'Hidden reply', is_system: true })
+    await btn('管理会话').click()
     if (allow) {
       await btn('下一版').click()
       await page.locator('#chat').getByText('B', { exact: true }).waitFor()

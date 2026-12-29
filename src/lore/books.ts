@@ -1,21 +1,47 @@
-import { randomUUID } from 'node:crypto'
+import { hash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
-import type { Mappings } from '../../shared/lorebook.ts'
+import type { BookFormat, Mappings } from '../../shared/lorebook.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
+import { WorkerQueue } from '../runtime/worker-queue.ts'
 import { transaction } from '../storage/database.ts'
 import { DEFAULT_WORLD_ID } from '../worlds/world.ts'
-import { type BookMeta, decodeBook, encodeBook } from './book-format.ts'
+import { type BookMeta, type BookReport, type BookSource, decodeBook, encodeBook } from './book-format.ts'
 import { bookEntries, bookView, catalog, pageEntries } from './book-view.ts'
 import { entrySchema, type LoreEntry, type LoreStore } from './store.ts'
+import { encodeWorldInfo } from './world-info-format.ts'
 
 export const bookName = z.string().trim().min(1).max(120)
 export const bookDescription = z.string().max(40000)
 export const bookDetails = z.strictObject({ name: bookName, description: bookDescription.default('') })
-type Source = { entry: LoreEntry; original?: Record<string, unknown> }
+
+export type BookDownload = { file: string; world: number; id: string; chat?: number; format: BookFormat }
+const downloads = new WorkerQueue<BookDownload, ArrayBuffer>({
+  url: new URL('./book-worker.ts', import.meta.url),
+  timeout: 30000,
+  busy: 'BOOK_EXPORT_BUSY',
+  failed: 'BOOK_EXPORT_FAILED',
+})
 
 type View = ReturnType<typeof bookView>
 type Change = 'edit' | 'add' | 'hide'
+
+// 删除关联会话或角色会级联删除绑定，未必改变书本身的版本。凭据只覆盖实际导出范围。
+function exportStamp(world: number, chat: number | undefined, info: View['info']) {
+  return hash(
+    'sha256',
+    JSON.stringify([
+      world,
+      chat,
+      info.id,
+      info.revision,
+      info.scope,
+      info.worldLinked,
+      info.cardId,
+      info.actors.toSorted(),
+    ]),
+  )
+}
 
 // Fields are scalars or arrays. JSON Merge Patch uses null to remove omitted fields.
 function diff(parent: Record<string, unknown>, next: Record<string, unknown>) {
@@ -86,7 +112,7 @@ export class BookLibrary {
       VALUES(?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET kind=excluded.kind,patch=excluded.patch,updated_at=excluded.updated_at`)
       .run(world, owner, info.id, entry, kind, JSON.stringify(patch), time)
   }
-  private insertEntries(world: number, book: string, sources: Source[], defer = false) {
+  private insertEntries(world: number, book: string, sources: BookSource[], defer = false) {
     const insert = this.db.prepare(
       'INSERT INTO book_entries(id,book_id,definition,original,updated_at) VALUES(?,?,?,?,?)',
     )
@@ -134,8 +160,15 @@ export class BookLibrary {
       const copy = randomUUID()
       this.db
         .prepare(`INSERT INTO lorebooks(id,world_id,name,description,metadata,revision,updated_at)
-        SELECT ?,world_id,?,?,metadata,1,? FROM lorebooks WHERE id=?`)
-        .run(copy, bookName.parse(name), info.description, Date.now(), id)
+        VALUES(?,?,?,?,?,1,?)`)
+        .run(
+          copy,
+          world,
+          bookName.parse(name),
+          info.description,
+          JSON.stringify(this.metadata(world, info)),
+          Date.now(),
+        )
       const insert = this.db.prepare(
         'INSERT INTO book_entries(id,book_id,definition,original,updated_at) VALUES(?,?,?,?,?)',
       )
@@ -294,22 +327,88 @@ export class BookLibrary {
     })
   }
 
-  export(world: number, id: string, chat?: number) {
-    const { info } = bookView(this.db, world, id, chat)
-    const row = this.db.prepare('SELECT metadata FROM lorebooks WHERE id=?').get(id)!
+  private metadata(world: number, info: View['info']) {
+    const row = this.db.prepare('SELECT metadata FROM lorebooks WHERE id=?').get(info.id)!
     const metadata = JSON.parse(String(row.metadata)) as Omit<BookMeta, 'name' | 'description'>
+    if (info.cardId) {
+      metadata.token_budget = info.cardBudget ?? undefined
+      metadata.bindings = this.lore.cardFilters(world, info.cardId).bindings
+    }
+    return metadata
+  }
+
+  private *sources(world: number, id: string, chat?: number): Generator<BookSource> {
     const rows = this.db
       .prepare(`${bookEntries} SELECT definition,original FROM resolved ORDER BY depth,seq`)
-      .all({ world, book: id, chat: chat ?? null })
-    if (info.cardId) metadata.token_budget = info.cardBudget ?? undefined
-    const book = encodeBook(
-      { ...metadata, name: info.name, description: info.description },
-      rows.map((row) => ({
+      .iterate({ world, book: id, chat: chat ?? null })
+    for (const row of rows) {
+      yield {
         entry: entrySchema.parse(JSON.parse(String(row.definition))),
         original: row.original ? JSON.parse(String(row.original)) : undefined,
-      })),
+      }
+    }
+  }
+
+  private writeExport<T>(
+    encode: (meta: BookMeta, entries: Iterable<BookSource>, report: BookReport) => T,
+    world: number,
+    id: string,
+    chat?: number,
+  ) {
+    const { info } = bookView(this.db, world, id, chat)
+    const meta = { ...this.metadata(world, info), name: info.name, description: info.description }
+    const report: BookReport = { issues: [], notices: new Set() }
+    if (info.actors.length && !info.worldLinked && !info.linked) report.notices.add('actor')
+    const book = encode(meta, this.sources(world, id, chat), report)
+    return {
+      book,
+      stamp: exportStamp(world, chat, info),
+      skipped: report.issues.length + info.unmapped,
+      unmapped: info.unmapped,
+      issues: report.issues,
+      notices: [...report.notices],
+    }
+  }
+
+  export(world: number, id: string, chat?: number) {
+    return this.writeExport(encodeBook, world, id, chat)
+  }
+
+  exportWorldInfo(world: number, id: string, chat?: number) {
+    return this.writeExport(encodeWorldInfo, world, id, chat)
+  }
+
+  serialize(world: number, id: string, chat: number | undefined, format: BookFormat) {
+    return JSON.stringify(
+      format === 'world-info' ? this.exportWorldInfo(world, id, chat) : this.export(world, id, chat),
     )
-    return { book, skipped: rows.length - book.data.entries.length }
+  }
+
+  checkExport(world: number, id: string, chat: number | undefined, expected?: string) {
+    if (chat !== undefined && !this.db.prepare('SELECT 1 FROM chats WHERE id=? AND world_id=?').get(chat, world))
+      throw new Conflict('BOOK_CONFLICT')
+    const stamp = exportStamp(world, chat, bookView(this.db, world, id, chat).info)
+    if (expected !== undefined && stamp !== expected) throw new Conflict('BOOK_CONFLICT')
+    return stamp
+  }
+
+  async download(world: number, id: string, chat: number | undefined, format: BookFormat, signal: AbortSignal) {
+    signal.throwIfAborted()
+    const file = this.db.location()
+    // 用索引探测规模，避免为小书启动线程，也避免在请求线程合并或排序大段正文。
+    const large =
+      file &&
+      this.db
+        .prepare(`SELECT 1 FROM book_entries WHERE book_id=?
+      UNION ALL SELECT 1 FROM lorebook_overrides WHERE book_id=? AND (chat_id IS NULL OR chat_id IS ?)
+      LIMIT 1 OFFSET 127`)
+        .get(id, id, chat ?? null)
+    if (!file || !large) return this.serialize(world, id, chat, format)
+    const stamp = this.checkExport(world, id, chat)
+    const body = await downloads.submit({ file, world, id, chat, format }, signal)
+    // 若导出过程中可见范围或覆写变化，拒绝发布旧文件。
+    this.checkExport(world, id, chat, stamp)
+    return body
   }
 
   publicPage(world: number, book: string, chat: number, offset: number) {

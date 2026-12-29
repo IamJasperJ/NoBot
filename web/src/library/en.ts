@@ -16,6 +16,15 @@ export const libraryEn = {
     'Selected members are matched by role and name. Unmatched lines retain their bylines without creating cards.',
   '自建世界只导入选中的剧情。': 'Custom worlds import only the selected story path.',
   已导入为独立会话: 'Imported as an independent chat',
+  保留已排除的消息: 'Excluded messages retained',
+  '跳过系统、工具和批注记录': 'System, tool and comment records skipped',
+  跳过身份不明的隐藏记录: 'Unidentified hidden records skipped',
+  '无法识别的时间，已使用备选、消息或导入时间': 'Unrecognized dates replaced by swipe, message or import time',
+  '隐藏的对话保留在聊天中，默认不发送给模型。系统通知、工具记录和批注不会导入。':
+    'Hidden dialogue stays in the chat and is excluded from model requests. System notices, tool records and comments are skipped.',
+  同时导出已排除的消息: 'Include messages excluded from the prompt',
+  '只导出当前路径。备选须与选中消息的可见性一致，私人批注始终不导出。':
+    'Only the active path and alternatives with matching visibility are exported. Private comments are always omitted.',
   同时导入备选回复: 'Include alternate replies',
   留空沿用文件标题: 'Leave blank to use the file title',
   聊天记录文件: 'Chat history file',

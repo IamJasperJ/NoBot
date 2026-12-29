@@ -10,13 +10,22 @@ import { expandTemplate, hasMacros } from '../macros/engine.ts'
 import { participantNames } from '../macros/names.ts'
 import { worldRules } from '../worlds/world.ts'
 
-const timestamp = z.number().int().nonnegative().max(8640000000000000)
+const maxTimestamp = 8640000000000000
+const timestamp = z.number().int().nonnegative().max(maxTimestamp)
 const sent = z.union([z.string().max(100), timestamp]).nullish()
 const messageSchema = z.object({
-  role: z.enum(['assistant', 'user']).optional(),
+  role: z.enum(['assistant', 'user', 'system', 'tool', 'toolResult']).optional(),
   name: z.string().trim().max(120).optional(),
   is_user: z.boolean().optional(),
-  is_system: z.boolean().optional(),
+  is_name: z.unknown().optional(),
+  is_system: z.union([z.boolean(), z.literal('')]).nullish(),
+  extra: z
+    .object({
+      type: z.unknown().optional(),
+      uses_system_ui: z.unknown().optional(),
+      tool_invocations: z.unknown().optional(),
+    })
+    .nullish(),
   content: z.string().max(80000).optional(),
   nobot_images: messageImages.optional(),
   nobot_rendered: z.string().max(80000).optional(),
@@ -36,8 +45,42 @@ type Swipe = { text: string; timestamp: number; original?: string }
 export interface ImportedMessage extends Swipe {
   images?: string[]
   name?: string
+  excluded?: boolean
+  kind?: 'narrator'
   role: 'user' | 'assistant'
   swipes?: { selected: number; items: Swipe[] }
+}
+export type ChatImportReport = { excluded: number; system: number; ambiguous: number; invalidDates?: number }
+
+// SillyTavern uses is_system both for hidden dialogue and for service records.
+// Inspect only authorship and structural markers. Never interpret an imported body as instructions.
+function classify(item: z.output<typeof messageSchema>) {
+  const { role, name, is_user: user, is_system: hidden, extra } = item
+  const narrator = extra?.type === 'narrator'
+  // Quiet-to-loud character replies also carry type=comment. ST names these lines explicitly.
+  const namedReply = item.is_name === true && user === false && !!name
+  if (
+    role === 'system' ||
+    role === 'tool' ||
+    role === 'toolResult' ||
+    extra?.uses_system_ui ||
+    extra?.tool_invocations ||
+    extra?.type === 'system' ||
+    (extra?.type === 'comment' && !namedReply && (hidden || name === 'Note')) ||
+    (!role && name === 'SillyTavern System' && !user && !namedReply)
+  )
+    return 'system'
+  if (hidden && !narrator) {
+    if (
+      (extra?.type && !(namedReply && extra.type === 'comment')) ||
+      (!role && user === undefined) ||
+      (!role && !user && !namedReply && (!name || name === 'System' || name === 'Note'))
+    )
+      return 'ambiguous'
+  }
+  if (role && user !== undefined && (role === 'user') !== user) throw new DomainError('INVALID_CHAT_FORMAT')
+  if (narrator && !user && role !== 'user') return 'narrator'
+  return role ?? (user ? 'user' : 'assistant')
 }
 
 // Restore frozen text without re-evaluating macros against a different persona, clock or variable state.
@@ -47,9 +90,23 @@ function dialogue(source: string, timestamp: number, rendered?: string, images =
   return rendered === undefined ? { text, timestamp } : { text, timestamp, original: source }
 }
 
-function sentAt(value: string | number | null | undefined, fallback: number) {
-  const time = typeof value === 'string' ? Date.parse(value) : value
-  return time != null && Number.isFinite(time) && time >= 0 ? time : fallback
+// Historical chat files use a UTC filename timestamp, local English AM/PM, or Unix milliseconds.
+const filenameDate = /^(\d{4})-(\d{1,2})-(\d{1,2})\s*@(\d{1,2})h\s*(\d{1,2})m\s*(\d{1,2})s(?:\s*(\d{1,3})ms)?$/
+function sentAt(value: z.output<typeof sent>, report: ChatImportReport) {
+  if (typeof value !== 'string') return value ?? undefined
+  const raw = value.trim()
+  if (!raw) return
+  const date = filenameDate.exec(raw)
+  let time: number
+  if (date) {
+    const parts = date.slice(1, 7).map((part) => part.padStart(2, '0'))
+    const iso = `${parts.slice(0, 3).join('-')}T${parts.slice(3).join(':')}.${(date[7] ?? '0').padStart(3, '0')}Z`
+    time = Date.parse(iso)
+    if (Number.isFinite(time) && new Date(time).toISOString() !== iso) time = Number.NaN
+  } else if (/^\d+$/.test(raw)) time = Number(raw)
+  else time = Date.parse(raw.replace(/(\d)(am|pm)$/i, '$1 $2'))
+  if (Number.isSafeInteger(time) && time >= 0 && time <= maxTimestamp) return time
+  report.invalidDates = (report.invalidDates ?? 0) + 1
 }
 
 // Import only dialogue from JSONL. Ignore external IDs, tool calls, hidden prompts, and branch references.
@@ -60,6 +117,7 @@ export function readHistory(source: string, swipes = true) {
 export function readChatFile(source: string, swipes = true) {
   let title: string | undefined
   const items: ImportedMessage[] = []
+  const report: ChatImportReport = { excluded: 0, system: 0, ambiguous: 0 }
   let remaining = 50000
   const lines = source.replace(/^\uFEFF/, '').split(/\r?\n/, 50003)
   if (lines.at(-1) === '') lines.pop()
@@ -73,11 +131,13 @@ export function readChatFile(source: string, swipes = true) {
     } catch {
       throw new DomainError('INVALID_JSONL')
     }
-    const row = (swipes ? swipeSchema : messageSchema).safeParse(input)
+    // 只导入当前正文时，仍要读取选中备选的时间。是否保留其余备选由写入策略决定。
+    const row = swipeSchema.safeParse(input)
     if (!row.success) throw new DomainError('INVALID_CHAT_FORMAT')
-    const item: z.output<typeof swipeSchema> = row.data
+    const item = row.data
     const content = item.mes ?? item.content
-    const metadata = header && content === undefined && item.role === undefined && item.is_user === undefined
+    const metadata =
+      header && !item.is_system && content === undefined && item.role === undefined && item.is_user === undefined
     header = false
     if (metadata) {
       const headerData = z
@@ -86,21 +146,32 @@ export function readChatFile(source: string, swipes = true) {
       if (headerData.success) title = headerData.data.chat_metadata.title
       continue
     }
-    if (item.is_system) continue
-    const role = item.role ?? (item.is_user ? 'user' : 'assistant')
+    const kind = classify(item)
+    if (kind === 'system' || kind === 'ambiguous') {
+      report[kind]++
+      continue
+    }
+    const role = kind === 'narrator' ? 'assistant' : kind
     if (item.nobot_images && role !== 'user') throw new DomainError('INVALID_CHAT_FORMAT')
     if (content === undefined || (!item.role && item.is_user === undefined))
       throw new DomainError('INCOMPLETE_CHAT_MESSAGE')
-    const time = item.timestamp ?? sentAt(item.send_date, Date.now())
+    const chosen = item.swipe_id ?? Math.max(0, item.swipes?.indexOf(content) ?? 0)
+    const time =
+      item.timestamp ??
+      sentAt(item.send_date, report) ??
+      sentAt(item.swipe_info?.[chosen]?.send_date, report) ??
+      Date.now()
     const message: ImportedMessage = {
       name: item.name || undefined,
       role,
+      ...(kind === 'narrator' && { kind }),
+      ...(item.is_system && { excluded: true }),
       ...(item.nobot_images && { images: item.nobot_images }),
       ...dialogue(content, time, item.nobot_rendered, !!item.nobot_images),
     }
-    if (message.role === 'assistant' && item.swipes && item.swipes.length > 1) {
+    if (message.excluded) report.excluded++
+    if (swipes && kind === 'assistant' && item.swipes && item.swipes.length > 1) {
       // The active message may have been edited since the swipe array was last synchronized.
-      const chosen = item.swipe_id ?? Math.max(0, item.swipes.indexOf(content))
       if (chosen >= item.swipes.length) throw new DomainError('INVALID_CHAT_FORMAT')
       const choices: Swipe[] = []
       let selected = 0
@@ -110,7 +181,7 @@ export function readChatFile(source: string, swipes = true) {
           choices.push(dialogue(content, time, item.nobot_rendered))
         } else if (text.trim()) {
           const info = item.swipe_info?.[i]
-          choices.push(dialogue(text, sentAt(info?.send_date, time), info?.nobot_rendered))
+          choices.push(dialogue(text, sentAt(info?.send_date, report) ?? time, info?.nobot_rendered))
         }
       }
       if (choices.length > 1) message.swipes = { selected, items: choices }
@@ -120,7 +191,7 @@ export function readChatFile(source: string, swipes = true) {
     items.push(message)
   }
   if (!items.length) throw new DomainError('EMPTY_CHAT_IMPORT')
-  return { title, messages: items }
+  return { title, messages: items, report }
 }
 
 // Build the name index once. Ambiguous names stay unbound rather than impersonating a local character.
@@ -140,9 +211,10 @@ export function importMessages(
     .map(({ id, muted, data }) => ({ id, muted, name: data.name, char: data.v3?.nickname || data.name }))
   const user =
     members.find((m) => m.controller === 'human')?.data.name ??
-    history.find((m) => m.role === 'user' && m.name)?.name ??
+    history.find((m) => !m.excluded && m.role === 'user' && m.name)?.name ??
     'User'
-  const defaultChar = actors[0]?.char ?? history.find((m) => m.role === 'assistant' && m.name)?.name ?? 'NoBot'
+  const defaultChar =
+    actors[0]?.char ?? history.find((m) => !m.excluded && !m.kind && m.role === 'assistant' && m.name)?.name ?? 'NoBot'
   const seed = `${chat.worldId}/${chat.id}`
   // Bound expansion to the JSONL input budget so small templates cannot exhaust storage during a bulk import.
   let remainingExpansion = 10_000_000
@@ -163,8 +235,8 @@ export function importMessages(
   let leaf: number | null = null
   for (const item of history) {
     const key = `${item.role === 'user' ? 'human' : 'ai'}/${item.name}`
-    const speaker = item.name ? (people.get(key) ?? undefined) : undefined
-    const author = { speaker, name: item.name, imported: true }
+    const speaker = item.name && !item.kind ? (people.get(key) ?? undefined) : undefined
+    const author = { speaker, name: item.name, kind: item.kind, imported: true, excluded: item.excluded }
     if (item.role === 'user') {
       const line = freeze(item, item, speaker)
       leaf = writer.save(chat, leaf, {
@@ -202,7 +274,13 @@ export function importMessages(
   return leaf
 }
 
-export function exportHistory(store: ChatStore, chat: ChatCursor, format: 'jsonl' | 'text', includeSwipes = false) {
+export function exportHistory(
+  store: ChatStore,
+  chat: ChatCursor,
+  format: 'jsonl' | 'text',
+  includeSwipes = false,
+  includeExcluded = false,
+) {
   const title = store.options(chat).title
   const members = store.participants.summary(chat)
   const user = members.find((p) => p.controller === 'human')?.data.name ?? 'User'
@@ -211,10 +289,10 @@ export function exportHistory(store: ChatStore, chat: ChatCursor, format: 'jsonl
     format === 'text'
       ? `${title}\n\n`
       : `${JSON.stringify({ user_name: user, character_name: actor, chat_metadata: { title } })}\n`
-  const rows = store.timeline.visible(
-    chat,
-    format === 'jsonl' && includeSwipes && worldRules(chat.worldId).allowBranches,
-  )
+  const rows = store.timeline.exportRows(chat, {
+    swipes: format === 'jsonl' && includeSwipes && worldRules(chat.worldId).allowBranches,
+    excluded: format === 'jsonl' && includeExcluded,
+  })
   const bytes = new TextEncoder()
   let yielded = performance.now()
   let cancelled = false
@@ -247,7 +325,9 @@ export function exportHistory(store: ChatStore, chat: ChatCursor, format: 'jsonl
                 nobot_rendered: value.rendered,
                 nobot_images: value.images,
                 is_user: value.user,
-                is_system: false,
+                role: value.user ? 'user' : 'assistant',
+                is_system: value.excluded,
+                ...(value.narrator && { extra: { type: 'narrator' } }),
                 send_date: new Date(value.timestamp).toISOString(),
                 timestamp: value.timestamp,
                 ...value.swipes,

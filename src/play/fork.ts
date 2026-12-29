@@ -5,6 +5,7 @@ import { segments } from '../chats/branch-path.ts'
 import { selectChat, selectWorld } from '../chats/selection.ts'
 import type { ChatCursor } from '../chats/store.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
+import { copyDialogue } from '../prompt/dialogue-view.ts'
 import type { LoreEvent } from '../prompt/store.ts'
 import { transaction } from '../storage/database.ts'
 import { worldRules } from '../worlds/world.ts'
@@ -103,6 +104,7 @@ function copyStory(db: DatabaseSync, chat: ChatCursor, to: number, target: numbe
     SELECT ?+f.ordinal,s.transcript,s.info FROM temp.fork_path f CROSS JOIN reply_steps s ON s.message_id=f.source`).run(
     base,
   )
+  copyDialogue(db, to, base)
   db.prepare(`INSERT INTO story_summaries(chat_id,message_id,text,updated_at)
     SELECT ?,?+f.ordinal,s.text,s.updated_at FROM story_summaries s JOIN temp.fork_path f ON f.source=s.message_id
     WHERE s.chat_id=?`).run(to, base, chat.id)

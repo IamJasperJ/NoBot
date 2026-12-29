@@ -98,6 +98,10 @@ const additionalSchema = `
   ${regexSchema}
   CREATE INDEX IF NOT EXISTS chats_by_preset ON chats(prompt_preset,world_id);
   CREATE INDEX IF NOT EXISTS worlds_by_preset ON worlds(prompt_preset) WHERE prompt_preset IS NOT NULL;
+  CREATE TABLE IF NOT EXISTS preset_orders (
+    preset_id TEXT PRIMARY KEY REFERENCES prompt_presets(id) ON DELETE CASCADE,
+    profiles TEXT NOT NULL CHECK(json_valid(profiles) AND json_type(profiles)='object')
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS preset_scripts (
     preset_id TEXT NOT NULL REFERENCES prompt_presets(id) ON DELETE CASCADE,
     position INTEGER NOT NULL CHECK(position >= 0),

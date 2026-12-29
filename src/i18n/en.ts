@@ -358,6 +358,8 @@ export const errors = {
   BOOK_NEEDS_SCOPE: ['请从已绑定的世界或会话编辑这本书。', 'Edit this book from a linked world or chat.'],
   BOOK_IN_USE: ['请先解除这本书的所有绑定。', 'Unlink this book before deleting it.'],
   BOOK_WORLD_DISABLED: ['默认世界只允许按会话绑定世界书。', 'The default world supports only chat-level lorebooks.'],
+  BOOK_EXPORT_FAILED: ['世界书导出失败，请重试。', 'Could not export the worldbook. Try again.'],
+  BOOK_EXPORT_BUSY: ['正在导出的世界书过多，请稍后重试。', 'Too many worldbook exports in progress. Try again later.'],
   BOOK_NOT_FOUND: ['未找到世界书或条目。', 'Lorebook or entry not found.'],
   BOOK_CONFLICT: ['世界书已被修改，请刷新后重试。', 'The lorebook was changed. Refresh before retrying.'],
   NO_EMBEDDED_BOOK: ['此角色未附带世界书。', 'This character has no embedded lorebook.'],

@@ -13,19 +13,20 @@ import {
 import { useQueryClient } from '@tanstack/react-query'
 import { Fragment, useRef, useState } from 'react'
 import { effectiveBudget } from '../../../shared/endpoints.ts'
-import { exportCompletion, type ImportReport } from '../../../shared/prompt-exchange.ts'
+import type { ImportReport } from '../../../shared/prompt-exchange.ts'
 import type { GenerationSettings, generationCapabilities } from '../../../src/prompt/generation.ts'
 import type { Preset } from '../../../src/prompt/preset.ts'
 import type { PresetRecord } from '../../../src/prompt/store.ts'
-import { chatPath, type PanelProps, request, useAction, useData } from '../api.ts'
+import { ApiError, chatPath, type PanelProps, request, useAction, useData } from '../api.ts'
 import type { Look } from '../appearance.ts'
 import { IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
 import { presetPath as path, usePreset } from '../queries/presets.ts'
 import { Completion, Reasoning } from './Completion.tsx'
-import { Amount, Choice, Drawer, readJSON, saveJSON, Toggle, useDraft } from './controls.tsx'
+import { Amount, Choice, Drawer, Toggle, useDraft } from './controls.tsx'
 import { CharacterFields, FormatGrid, MessageFields, QuickPrompts, StopSequences, Templates } from './Formats.tsx'
 import { MacroBrowser } from './MacroBrowser.tsx'
+import { usePresetFiles } from './PresetFiles.tsx'
 import { PresetRemoval, presetChoices } from './PresetRemoval.tsx'
 import { PromptList } from './PromptList.tsx'
 import { Report } from './PromptTools.tsx'
@@ -106,7 +107,20 @@ function PresetEditor({
   const [removing, askRemoval] = useState<(typeof list)[number]>()
   const cache = useQueryClient()
   const { app, world, chat, notify, refresh, busy } = props
-  const { pending, run } = useAction(props, 'presets', 'chat', 'world', 'regex')
+  const { pending, run } = useAction(
+    {
+      refresh,
+      notify,
+      onError(error) {
+        if (error instanceof ApiError && error.status === 409) void refresh(['presets']).catch(props.onError)
+        props.onError(error)
+      },
+    },
+    'presets',
+    'chat',
+    'world',
+    'regex',
+  )
   const [draft, set] = useDraft(drafts, cacheKey)
   const data = draft ?? record
   const { id, preset, builtin, revision } = data
@@ -114,7 +128,6 @@ function PresetEditor({
   const [unlocked, unlock] = useState(false)
   const nameField = useRef<HTMLInputElement>(null)
   const copyField = useRef<HTMLInputElement>(null)
-  const files = useRef<HTMLDetailsElement>(null)
   const manager = useRef<HTMLDetailsElement>(null)
   const model = chat?.options.model ?? app.settings.model ?? ''
   const { data: caps, error } = useData<Capabilities>(`/providers/capabilities?model=${encodeURIComponent(model)}`)
@@ -133,7 +146,8 @@ function PresetEditor({
   const defaultSampling = world.rules.isDefault ? 'standard' : 'extended'
   const editor = { preset, update }
   const blocked = pending || busy
-  const cannotSave = blocked || !draft || revision !== record.revision || !preset.name.trim()
+  const stale = revision !== record.revision
+  const cannotSave = blocked || !draft || stale || !preset.name.trim()
   const setWorld = (preset: string | null) =>
     request(`/worlds/${world.world.id}/prompt-preset`, 'PUT', { preset, updatedAt: world.world.updatedAt })
   const apply = (next: string | null) =>
@@ -181,7 +195,7 @@ function PresetEditor({
             await request<PresetRecord>(path, 'POST', {
               ...payload(),
               name: copy.trim(),
-              ...(record.scripts && { copyFrom: { id, revision } }),
+              ...(!builtin && !stale && { copyFrom: { id, revision } }),
             }),
           )
         } else {
@@ -193,45 +207,16 @@ function PresetEditor({
       asCopy ? t('副本已保存并启用') : t('预设已更新'),
     )
   }
-  const [incoming, chooseOrder] = useState<{ source: unknown; name?: string; ids: string[] }>()
-  function importData(source: unknown, name?: string, orderId?: string) {
-    run(
-      async () => {
-        const native = source && typeof source === 'object' && 'order' in source && 'formats' in source
-        if (native && 'copyFrom' in source) throw new Error(t('预设文件不能引用本地脚本。'))
-        const saved = await request<PresetRecord & Partial<ImportReport>>(
-          native ? path : `${path}/import`,
-          'POST',
-          native ? source : { source, name, orderId },
-        )
-        await activate(saved)
-        chooseOrder(undefined)
-        setReport(saved.applied ? (saved as PresetRecord & ImportReport) : undefined)
-        return [...(saved.unsupported ?? []), ...(saved.blocked ?? [])]
-      },
-      (skipped) =>
-        notify(
-          skipped.length ? `${t('部分字段未导入')} · ${skipped.join(', ').slice(0, 200)}` : t('预设已导入并启用'),
-          skipped.length ? 'warning' : 'success',
-        ),
-    )
-  }
-  async function importFile(file: File) {
-    chooseOrder(undefined)
-    const source = await readJSON(file, t)
-    const data = source && typeof source === 'object' ? source : null
-    const name =
-      data && 'name' in data && typeof data.name === 'string' && data.name.trim()
-        ? undefined
-        : file.name
-            .replace(/\.json$/i, '')
-            .trim()
-            .slice(0, 120) || undefined
-    const orders = data && 'prompt_order' in data && Array.isArray(data.prompt_order) ? data.prompt_order : []
-    const ids = orders.flatMap((o) => (o?.character_id != null ? [String(o.character_id)] : []))
-    if (ids.length > 1) chooseOrder({ source, name, ids })
-    else importData(source, name)
-  }
+  const { files, download, controls } = usePresetFiles({
+    props,
+    record,
+    draft,
+    stale,
+    payload,
+    run,
+    activate,
+    setReport,
+  })
   function unsupported(key: keyof GenerationSettings) {
     return caps && !caps.supported.includes(key) ? t('当前模型不采用') : undefined
   }
@@ -315,7 +300,11 @@ function PresetEditor({
         />
       )}
       <IconButton icon={faFileImport} label={t('导入预设')} onClick={() => expand(files.current)} />
-      <IconButton icon={faFileExport} label={t('导出预设')} onClick={() => saveJSON(preset.name, payload())} />
+      <IconButton
+        icon={faFileExport}
+        label={t('导出预设')}
+        onClick={() => (stale || record.scripts ? expand(files.current) : download('native'))}
+      />
       {(chat || others.length > 0) && (
         <IconButton icon={faGear} label={t('管理预设')} onClick={() => expand(manager.current)} />
       )}
@@ -519,51 +508,9 @@ function PresetEditor({
           className={builtin ? 'primary' : undefined}
           disabled={blocked || !copy.trim()}
         >
-          {t('另存并启用')}
+          {stale ? t('仅另存草稿并启用') : t('另存并启用')}
         </button>
-        <details ref={files}>
-          <summary>{t('导入与导出')}</summary>
-          <div className="stack">
-            <small>{t('自动导入预设中的采样参数。未指定的参数沿用默认值。')}</small>
-            <input
-              type="file"
-              accept=".json"
-              aria-label={t('导入预设文件')}
-              disabled={busy}
-              onChange={(e) => {
-                const file = e.target.files?.[0]
-                if (file) void importFile(file).catch(props.onError)
-                e.target.value = ''
-              }}
-            />
-            {incoming && (
-              <label className="field">
-                {t('选择提示词顺序')}
-                <select
-                  value=""
-                  onChange={(e) => {
-                    if (e.target.value) importData(incoming.source, incoming.name, e.target.value)
-                  }}
-                >
-                  <option disabled value="">
-                    {t('选择后导入')}
-                  </option>
-                  {incoming.ids.map((k) => (
-                    <option key={k} value={k}>
-                      {k}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            <button type="button" onClick={() => saveJSON(preset.name, exportCompletion(payload()))}>
-              {t('导出兼容聊天补全预设')}
-            </button>
-            <button type="button" onClick={() => saveJSON(preset.name, payload())}>
-              {t('下载 JSON')}
-            </button>
-          </div>
-        </details>
+        {controls}
         {(chat || others.length > 0) && (
           <details ref={manager}>
             <summary>{t('管理预设')}</summary>
@@ -588,7 +535,7 @@ function PresetEditor({
         )}
         {draft && (
           <div className="spread preset-actions">
-            <small>{revision === record.revision ? t('未保存') : t('预设已在别处更改，请另存。')}</small>
+            <small>{stale ? t('预设已在别处更改。另存草稿不含脚本和备用顺序。') : t('未保存')}</small>
             <div className="row">
               <button type="button" onClick={() => set(undefined)}>
                 {t('还原')}

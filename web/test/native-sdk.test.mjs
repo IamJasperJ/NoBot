@@ -31,15 +31,97 @@ async function setup(t, script, history) {
   const panel = page.frameLocator('iframe[title="NoBot Scripts"]')
   const button = (name) => page.getByRole('button', { name, exact: true })
   await button('插件').click()
-  assert.equal(await page.locator('.live-plugins iframe').count(), 0)
+  assert.equal(await page.locator('iframe[title="NoBot Scripts"]').count(), 0)
   await page.getByRole('checkbox', { name: '原生预设脚本' }).click()
   await panel.locator('#loaded').waitFor({ state: 'attached' })
   await button('插件').click()
+  assert.equal(await page.locator('iframe[title="NoBot Scripts"]').getAttribute('data-presentation'), 'floating')
+  assert.equal(await page.locator('.live-plugins').count(), 0)
+  assert.equal(await page.getByRole('button', { name: '预设脚本', exact: true }).count(), 0)
   const messages = async () =>
     (await (await apiFetch(`${base}/api/worlds/1/chats/${chat.id}`)).json()).messages.map((m) => m.content)
   return { page, calls, button, panel, messages }
 }
 const loaded = "document.body.append(Object.assign(document.createElement('span'),{id:'loaded'}))"
+
+test('A preset can float its own launcher and popup over scrollable chat without a host panel', async (t) => {
+  const history = Array.from({ length: 28 }, (_, i) =>
+    JSON.stringify({ name: 'Guide', is_user: false, mes: `Line ${i + 1}\n\nAnother paragraph` }),
+  ).join('\n')
+  const { page, panel, button } = await setup(
+    t,
+    `
+    const root = document.createElement('div')
+    root.style.cssText = 'position:fixed;inset:0;pointer-events:none'
+    root.innerHTML = '<div style="position:absolute;top:72px;left:24px">' +
+      '<button style="pointer-events:auto;touch-action:none;width:80px;height:44px">Tools</button>' +
+      '<div hidden style="position:absolute;top:56px"><button style="pointer-events:auto;width:120px">Action</button></div>' +
+      '</div>'
+    document.body.append(root)
+    const anchor = root.firstElementChild
+    const handle = anchor.firstElementChild
+    const popup = anchor.lastElementChild
+    let origin, moved
+    handle.onpointerdown = e => {
+      origin = [e.clientX - anchor.offsetLeft, e.clientY - anchor.offsetTop]
+      moved = false
+      handle.setPointerCapture(e.pointerId)
+    }
+    handle.onpointermove = e => {
+      if (!handle.hasPointerCapture(e.pointerId)) return
+      moved = true
+      anchor.style.left = e.clientX - origin[0] + 'px'
+      anchor.style.top = e.clientY - origin[1] + 'px'
+    }
+    handle.onclick = () => { if (!moved) popup.hidden = !popup.hidden }
+    popup.firstElementChild.onclick = () => {
+      handle.textContent = 'Applied'
+      popup.hidden = true
+    }
+    ${loaded}`,
+    history,
+  )
+  const handle = panel.getByRole('button', { name: 'Tools' })
+  const action = panel.getByRole('button', { name: 'Action' })
+  await handle.waitFor()
+  const box = await handle.boundingBox()
+  const x = box.x + box.width / 2
+  const y = box.y + box.height / 2
+  const hit = (x, y, floating) =>
+    page.waitForFunction(
+      ({ x, y, floating }) => document.elementFromPoint(x, y) instanceof HTMLIFrameElement === floating,
+      { x, y, floating },
+    )
+  await hit(x, y, true)
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x + 120, y + 64, { steps: 12 })
+  await page.mouse.up()
+  await hit(x, y, false)
+  await hit(x + 120, y + 64, true)
+  await handle.click()
+  await action.waitFor()
+  const popup = await action.boundingBox()
+  await hit(popup.x + 12, popup.y + 12, true)
+  await action.click()
+  await panel.getByRole('button', { name: 'Applied' }).waitFor()
+  await hit(popup.x + 12, popup.y + 12, false)
+  const chat = page.locator('#chat')
+  await page.waitForFunction(() => document.getElementById('chat').scrollTop > 0)
+  const before = await chat.evaluate((el) => el.scrollTop)
+  const viewport = await chat.boundingBox()
+  await page.mouse.move(viewport.x + viewport.width * 0.75, viewport.y + viewport.height / 2)
+  await page.mouse.wheel(0, -360)
+  await page.waitForFunction((position) => document.getElementById('chat').scrollTop < position, before)
+  const draft = page.getByLabel('消息草稿', { exact: true })
+  await draft.click()
+  await page.keyboard.type('hello')
+  assert.equal(await draft.inputValue(), 'hello')
+  await button('插件').click()
+  await page.getByRole('checkbox', { name: '原生预设脚本' }).click()
+  await page.locator('iframe[title="NoBot Scripts"]').waitFor({ state: 'detached' })
+  assert.equal(await draft.inputValue(), 'hello')
+})
 
 test('Native scripts run without a Bridge and receive synchronous snapshots and ordered write receipts', async (t) => {
   const { page, panel, messages } = await setup(

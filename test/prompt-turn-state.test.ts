@@ -43,8 +43,8 @@ async function fixture(t: TestContext) {
     store.prompts.create(store.prompts.get('tavern').preset, { scripts: [{ name: 'State', content: 'void 0' }] })
   const preset = createPreset()
   const actor = store.characters.create({ name: 'Guide', greeting })
-  const chat = store.start(1, { actors: [actor.id], muted: [] }, { model, promptPreset: preset.id }, 0)
-  const cursor = () => store.cursor(chat.id, 1)
+  store.start(1, { actors: [actor.id], muted: [] }, { model, promptPreset: preset.id }, 0)
+  const cursor = () => store.cursor(store.selectedChatId(1)!, 1)
   const rows = () => store.timeline.page(cursor())
   const count = () => db.prepare('SELECT count(*) AS n FROM prompt_dialogue').get()!.n
   await store.catalog.saveKey('compatible', { apiKey: 'fixture', baseUrl: 'http://127.0.0.1:1/v1' })
@@ -107,7 +107,7 @@ async function fixture(t: TestContext) {
       return result
     } finally {
       panels.finish(browser)
-      panels.revoke(token, 1, chat.id, plugin)
+      panels.revoke(token, 1, current.id, plugin)
     }
   }
   return { db, store, preset, createPreset, turn, rows, count, cursor, sent }
@@ -257,5 +257,53 @@ test('Dialogue cannot follow another preset or a new preset revision', async (t)
   store.configure(cursor(), { promptPreset: preset.id })
   assert.deepEqual((await turn('swipe')).restored, view)
   store.prompts.update(preset.id, preset.revision, { ...preset.preset, name: 'Revised' })
+  assert.equal((await turn('continue')).restored, undefined)
+})
+
+test('Forks preserve the selected prompt view for retries and continuation through a new panel grant', async (t) => {
+  const { store, turn, count, cursor, sent, rows } = await fixture(t)
+  await turn('ask', 'run', view)
+  await turn('swipe', 'run', other)
+  const source = cursor()
+  const before = await turn('continue')
+  const retry = await turn('regenerate')
+  const branch = await store.files.fork(source)
+  assert.equal(count(), 3)
+  assert.equal(cursor().id, branch.id)
+  assert.deepEqual(await turn('continue'), before)
+  assert.deepEqual(await turn('regenerate'), retry)
+  assert.deepEqual((await turn('swipe')).restored, other)
+  assert.deepEqual(
+    rows().map((m) => m.content),
+    [greeting, input, 'answer 2'],
+  )
+
+  store.remove(source)
+  assert.equal(count(), 1)
+  await turn('continue', 'run')
+  assert.match(sent.at(-1)!, /alternate user/)
+  assert.match(sent.at(-1)!, /alternate assistant/)
+  assert.doesNotMatch(sent.at(-1)!, /provisional user|alternative|draft-only/)
+  store.edit(cursor(), rows()[1]!.id, 'changed', false)
+  assert.equal(count(), 0)
+})
+
+test('Script state follows the public branch across comments and hidden dialogue, including a fork', async (t) => {
+  const { turn, store, cursor, count, sent, rows } = await fixture(t)
+  store.play.append(cursor(), { kind: 'comment', text: 'private note' })
+  const skipped = store.play.append(cursor(), { kind: 'player', text: 'excluded text' }).cursor
+  store.play.visibility(skipped, skipped.leaf!, true)
+  await turn('ask', 'run', view)
+  assert.equal(count(), 1)
+  assert.doesNotMatch(sent.at(-1)!, /private note|excluded text/)
+  assert.deepEqual((await turn('continue')).restored, view)
+  await store.files.fork(cursor())
+  assert.deepEqual((await turn('regenerate')).restored, view)
+  assert.equal(count(), 2)
+  const hidden = rows().find((r) => r.content === 'excluded text')!
+  store.play.visibility(cursor(), hidden.id, false)
+  assert.equal((await turn('continue')).restored, undefined)
+  await store.files.fork(cursor())
+  assert.equal(count(), 2)
   assert.equal((await turn('continue')).restored, undefined)
 })

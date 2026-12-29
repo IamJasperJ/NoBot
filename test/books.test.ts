@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
 import { fauxProvider } from '@earendil-works/pi-ai'
@@ -795,16 +798,186 @@ test('Card filters hide restricted rows until mapped, and remapping preserves lo
     revision: detail.revision,
     entry: { ...detail.entry, content: 'LOCAL_PRIVATE' },
   })
-  store.books.link(1, only.id, changed.revision, chat.id, true)
+  const linked = store.books.link(1, only.id, changed.revision, chat.id, true)
   assert.match(preview(chat, actor.id), /LOCAL_PRIVATE/)
   assert.doesNotMatch(preview(chat, other.id), /PRIVATE/)
   assert.deepEqual(store.books.publicPage(1, only.id, chat.id, 0).entries, [])
   assert.equal(store.books.export(1, only.id, chat.id).book.data.entries.length, 0)
+  const portable = store.books.exportWorldInfo(1, only.id, chat.id)
+  assert.deepEqual(portable.book.entries[0]?.characterFilter, [{ type: 'character', name: 'owner', state: 'oneOf' }])
+  assert.equal(portable.book.entries[0]?.content, 'LOCAL_PRIVATE')
+  assert.ok(!JSON.stringify(portable.book).includes(actor.id))
+  const duplicate = store.books.copy(1, only.id, linked.revision, 'Copy', chat.id)
+  assert.deepEqual(store.books.exportWorldInfo(1, duplicate.id).book.entries, portable.book.entries)
   await bind(1)
-  assert.equal(store.books.list(1, chat.id)[0]!.count, 0)
+  const blocked = store.books.exportWorldInfo(1, only.id, chat.id)
+  assert.equal(blocked.unmapped, 1)
+  assert.equal(blocked.skipped, 1)
+  assert.deepEqual(blocked.book.entries, {})
+  assert.equal(store.books.list(1, chat.id).find((b) => b.id === only.id)!.count, 0)
   assert.doesNotMatch(preview(chat, actor.id), /PRIVATE/)
   await bind(2, other.id)
   assert.doesNotMatch(preview(chat, actor.id), /PRIVATE/)
   assert.match(preview(chat, other.id), /LOCAL_PRIVATE/)
   assert.equal(store.books.page(1, only.id, '', 0, 10).entries[0]!.id, row.id)
+})
+
+test('World Info exports the selected layers and preserves foreign IDs, trigger semantics and usable filters', async (t) => {
+  const { api, store, request } = setup(t)
+  const actor = store.characters.create({ name: 'Actor', tags: ['local-topic'] })
+  const player = store.characters.create({ name: 'Persona' })
+  const chat = store.start(1, { actors: [actor.id], muted: [], player: player.id })
+  const rules = [
+    { type: 'character', name: 'A', state: 'oneOf' },
+    { type: 'persona', name: 'P.png', state: 'required' },
+    { type: 'tag', name: 'T', state: 'excluded' },
+  ]
+  const bindings = rules.map(({ type, name }, i) => ({
+    type,
+    source: name,
+    target: [actor.id, player.id, 'local-topic'][i],
+  }))
+  const source = {
+    uid: 17,
+    key: ['rain', '/sky/i'],
+    keysecondary: ['cloud', '/sea/'],
+    selective: true,
+    selectiveLogic: 3,
+    comment: 'Conditions',
+    content: 'BASE',
+    order: 0,
+    displayIndex: 13,
+    position: 4,
+    depth: 0,
+    role: 2,
+    disable: true,
+    constant: false,
+    probability: 0,
+    useProbability: true,
+    scanDepth: 0,
+    excludeRecursion: true,
+    preventRecursion: true,
+    delayUntilRecursion: 2,
+    sticky: 1,
+    cooldown: 2,
+    delay: 3,
+    matchWholeWords: false,
+    caseSensitive: true,
+    group: 'weather',
+    groupWeight: 20,
+    groupOverride: true,
+    matchScenario: true,
+    ignoreBudget: true,
+    characterFilter: rules,
+    triggers: ['normal'],
+  }
+  const saved = await api<Created>('1/books', 'POST', {
+    name: 'Sky',
+    bindings,
+    book: { entries: { 17: source, 48: { content: 'Second' } } },
+  })
+  assert.equal(saved.count, 2)
+  const path = `1/books/${saved.id}`
+  const url = `${path}/export?format=world-info`
+  const format = () => api<ReturnType<Books['exportWorldInfo']>>(url)
+  assert.equal((await request(`${path}/export?format=unsupported`)).status, 400)
+  const result = await format()
+  assert.equal(result.skipped, 0)
+  const verify = (stamp: string, scope = '') => request(`${path}/export/check${scope}`, 'POST', { stamp })
+  assert.equal((await verify(result.stamp)).status, 200)
+  assert.equal((await verify(result.stamp, `?chat=${chat.id}`)).status, 409)
+  assert.deepEqual(result.notices, ['filters'])
+  assert.partialDeepStrictEqual(result.book.entries[17]!, source)
+  assert.equal(result.book.entries[48]?.uid, 48)
+  assert.ok(!JSON.stringify(result).includes(actor.id))
+  assert.ok(!JSON.stringify(result).includes(player.id))
+  assert.doesNotMatch(JSON.stringify(result), /local-topic|bindings/)
+  const copy = await api<Created>('1/books', 'POST', { name: 'Copy', bindings, book: result.book })
+  assert.equal(copy.count, 2)
+  assert.deepEqual(store.books.exportWorldInfo(1, copy.id).book.entries, result.book.entries)
+  const v3 = await api<Exported>(`${path}/export?format=v3`)
+  assert.equal(v3.book.spec, 'lorebook_v3')
+  assert.equal(v3.issues[0]?.reason, 'visibility')
+  assert.doesNotMatch(JSON.stringify(v3.book), /BASE|local-topic|bindings/)
+  const revision = store.books.link(1, saved.id, 1, chat.id, true).revision
+  assert.equal((await verify(result.stamp)).status, 409)
+  const row = store.books.page(1, saved.id, 'BASE', 0, 1, chat.id).entries[0]!
+  const detail = store.books.entry(1, saved.id, row.id, chat.id)
+  const update = store.books.change(
+    1,
+    saved.id,
+    revision,
+    row.id,
+    { ...detail.entry, content: 'LOCAL', enabled: true },
+    chat.id,
+  )
+  const edited = await api<ReturnType<Books['exportWorldInfo']>>(`${url}&chat=${chat.id}`)
+  assert.equal(edited.book.entries[17]?.disable, false)
+  assert.equal(edited.book.entries[17]?.content, 'LOCAL')
+  assert.equal((await format()).book.entries[17]?.content, 'BASE')
+  store.books.change(1, saved.id, update.revision, row.id, { ...detail.entry, visibility: [] }, chat.id)
+  const denied = store.books.exportWorldInfo(1, saved.id, chat.id)
+  assert.equal(denied.skipped, 1)
+  assert.equal(denied.issues[0]?.reason, 'visibility')
+  assert.equal(denied.book.entries[17], undefined)
+})
+
+test('World Info assigns only missing and colliding UIDs and never widens local restrictions or regex matching', (t) => {
+  const { store } = setup(t)
+  const saved = store.books.create(
+    1,
+    { name: 'Library' },
+    {
+      entries: [
+        { content: 'NEW' },
+        { content: 'FIRST', uid: 0, useProbability: false, probability: 30 },
+        { content: 'SECOND', uid: 0 },
+        { content: 'REGEX', uid: 1, use_regex: true, keys: ['red.*blue'], case_sensitive: true },
+        { content: 'LITERAL', uid: 10, use_regex: false, keys: ['/red/i'] },
+      ],
+    },
+  )
+  const actor = store.characters.create({ name: 'Secret' })
+  store.books.change(1, saved.id, 1, undefined, entrySchema.parse({ content: 'PRIVATE', characterIds: [actor.id] }))
+  const result = store.books.exportWorldInfo(1, saved.id)
+  assert.deepEqual(Object.keys(result.book.entries), ['0', '1', '2', '3'])
+  assert.partialDeepStrictEqual(result.book.entries[0]!, { content: 'FIRST', useProbability: false, probability: 30 })
+  assert.deepEqual(result.book.entries[1]?.key, ['/red.*blue/'])
+  assert.equal(result.book.entries[2]?.content, 'NEW')
+  assert.deepEqual(result.notices, ['uid'])
+  assert.deepEqual(
+    result.issues.map((e) => e.reason),
+    ['regex', 'visibility'],
+  )
+  assert.equal(result.skipped, 2)
+  assert.doesNotMatch(JSON.stringify(result.book), /PRIVATE|LITERAL|characterIds/)
+})
+
+test('A large download takes a read-only snapshot, validates its version and never returns a stale override', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'nobot-books-'))
+  const store = new ChatStore(new DatabaseSync(join(dir, 'book.sqlite')))
+  t.after(() => {
+    store.close()
+    rmSync(dir, { force: true, recursive: true })
+  })
+  const entries = Array.from({ length: 150 }, (_, uid) => ({ uid, key: ['signal'], content: `row ${uid}` }))
+  const { id } = store.books.create(1, { name: 'Large' }, { entries })
+  const signal = new AbortController().signal
+  const pending = store.books.download(1, id, undefined, 'world-info', signal)
+  const row = store.books.page(1, id, '', 0, 1).entries[0]!
+  store.books.change(1, id, 1, row.id, entrySchema.parse({ content: 'revised' }))
+  await assert.rejects(pending, { code: 'BOOK_CONFLICT' })
+  for (const format of ['world-info', 'v3'] as const) {
+    const download = await store.books.download(1, id, undefined, format, signal)
+    assert.ok(download instanceof ArrayBuffer)
+    assert.equal(new TextDecoder().decode(download), store.books.serialize(1, id, undefined, format))
+  }
+  await assert.rejects(store.books.download(1, id, undefined, 'v3', AbortSignal.abort()), { name: 'AbortError' })
+  const chat = store.start(1, { actors: [], muted: [] })
+  const linked = store.books.link(1, id, 2, chat.id, true)
+  const hidden = store.books.change(1, id, linked.revision, row.id, undefined, chat.id)
+  const scoped = store.books.download(1, id, chat.id, 'world-info', signal)
+  store.remove(chat)
+  assert.equal(store.books.list(1)[0]!.revision, hidden.revision)
+  await assert.rejects(scoped, { code: 'BOOK_CONFLICT' })
 })

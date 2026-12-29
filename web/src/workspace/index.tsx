@@ -36,16 +36,24 @@ export function Workspace({ world, app, chat, look }: Pick<PanelProps, 'world' |
   const [selecting, transition] = useState(false)
   const [landing, locate] = useState<{ chat: number; messageId: number; revision: number }>()
   const [busy, setBusy] = useState(false)
+  const [readingArea, setReadingArea] = useState<HTMLDivElement | null>(null)
   const [manual, schedule] = useState<PanelSession[]>([])
   const automatic = usePresetPanels(safeMode ? null : chat)
   const sessions = [...manual, ...automatic]
   usePageEvents(world.world.id, chat, layout.active, prefs.pin ? [prefs.pin] : [])
   const stopPanel = (id: string) => schedule((old) => old.filter((p) => p.id !== id))
-  const launchPanel: PanelProps['launchPanel'] = (id, revision, permissions) => {
+  const launchPanel: PanelProps['launchPanel'] = (id, revision, permissions, presentation) => {
     const key = performance.now()
     schedule((old) => [
       ...old.filter((p) => p.id !== id),
-      { id, revision, world: world.world.id, chat: permissions.length ? chat?.cursor.id : undefined, permissions, key },
+      {
+        id,
+        revision,
+        world: world.world.id,
+        chat: permissions.length || presentation !== 'panel' ? chat?.cursor.id : undefined,
+        permissions,
+        key,
+      },
     ])
     layout.open(null)
   }
@@ -176,7 +184,7 @@ export function Workspace({ world, app, chat, look }: Pick<PanelProps, 'world' |
       <Toolbar layout={layout} chat={chat} world={world} disconnected={disconnected} />
       {rail('left', leftView)}
       {rail('right', rightView)}
-      <div className="work-area">
+      <div className="work-area" ref={setReadingArea}>
         {sheet && <PanelView key={sheet} id={sheet} layout={layout} look={look} props={props} />}
         {chat ? (
           <AsyncSection
@@ -225,7 +233,7 @@ export function Workspace({ world, app, chat, look }: Pick<PanelProps, 'world' |
             for (const session of automatic) panelReady(session.key, message)
           }}
         >
-          <LivePanels sessions={sessions} props={props} close={stopPanel} />
+          <LivePanels readingArea={readingArea} sessions={sessions} props={props} close={stopPanel} />
         </AsyncSection>
       )}
       {toast && <Toast key={toast.message} notice={toast} dismiss={dismissToast} />}

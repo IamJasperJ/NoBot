@@ -1,7 +1,15 @@
 import { z } from 'zod'
-import { bookData, externalFilter, filterKey, type ImportIssue, type Mappings } from '../../shared/lorebook.ts'
+import {
+  bookData,
+  type ExportIssue,
+  type ExportNotice,
+  externalFilter,
+  filterKey,
+  type ImportIssue,
+  type Mappings,
+} from '../../shared/lorebook.ts'
 import { patternFor } from './match.ts'
-import { type LoreEntry, mappingIndex, readBook, restricted } from './store.ts'
+import { type LoreEntry, logics, mappingIndex, readBook, restricted } from './store.ts'
 
 const record = z.record(z.string(), z.unknown())
 const metadata = z.object({
@@ -12,12 +20,14 @@ const metadata = z.object({
   token_budget: z.number().int().nonnegative().optional(),
   recursive_scanning: z.boolean().optional(),
 })
-export type BookMeta = z.infer<typeof metadata>
+export type BookMeta = z.infer<typeof metadata> & { bindings?: Mappings }
 const book = metadata.extend({
   spec: z.never().optional(),
   entries: z.union([z.array(z.unknown()), record]),
 })
 type Original = Record<string, unknown>
+export type BookSource = { entry: LoreEntry; original?: Original }
+export type BookReport = { issues: ExportIssue[]; notices: Set<ExportNotice> }
 
 function validPattern(key: string) {
   if (key.startsWith('/')) return !!patternFor(key)
@@ -55,7 +65,7 @@ export function decodeBook(raw: unknown, bindings: Mappings | 'defer' = []) {
   const issues: ImportIssue[] = []
   const resolved = bindings === 'defer' ? undefined : mappingIndex(bindings)
   const blocked = restricted(source)
-  for (const [index, item] of Object.values(items).entries()) {
+  for (const [index, [key, item]] of Object.entries(items).entries()) {
     const filter = externalFilter(item)
     const data = record.safeParse(item).data
     const label = data?.name || data?.comment
@@ -70,13 +80,22 @@ export function decodeBook(raw: unknown, bindings: Mappings | 'defer' = []) {
       if (!entry) reason = 'invalid'
       else if (entry.useRegex && !entry.keys.every(validPattern)) reason = 'regex'
       else {
+        if (!Array.isArray(items) && data.uid === undefined && data.id === undefined && /^(0|[1-9]\d*)$/.test(key))
+          data.uid = Number(key)
         entries.push({ entry, original: data })
         continue
       }
     }
     issues.push({ index, title, reason })
   }
-  return { ...meta, entries, skipped: issues.length, ...(issues.length && { issues }) }
+  // 外部名称与本地身份的对应关系只保留在书库元数据里，不能随原书公开。
+  return {
+    ...meta,
+    ...(bindings !== 'defer' && bindings.length && { bindings }),
+    entries,
+    skipped: issues.length,
+    ...(issues.length && { issues }),
+  }
 }
 
 // V3 has one regex flag per entry. Escape literal keys when an entry also contains regex keys.
@@ -124,9 +143,9 @@ const extraFields = [
 ] as const
 
 function encodeEntry(meta: BookMeta, entry: LoreEntry, original: Original = {}) {
-  if (entry.personaId || entry.characterIds.length || entry.visibility?.length || restricted(original)) return
   const match = keywords(entry)
-  if (!match || match.keys.some((k) => k.length > 2048) || (match.use_regex && !match.keys.every(validPattern))) return
+  if (!match || match.keys.some((k) => k.length > 2048) || (match.use_regex && !match.keys.every(validPattern)))
+    return 'regex'
   const extensions = record.parse(original.extensions ?? {})
   const id = original.id ?? original.uid
   const data = {
@@ -147,8 +166,8 @@ function encodeEntry(meta: BookMeta, entry: LoreEntry, original: Original = {}) 
   }
   // Decode the original first. Update only changed fields to preserve vendor extensions and spelling.
   const [base] = readBook({ ...meta, entries: [data] })
-  if (!base) return
-  if (base.logic !== entry.logic) extensions.selectiveLogic = ['any', 'notAll', 'none', 'all'].indexOf(entry.logic)
+  if (!base) return 'invalid'
+  if (base.logic !== entry.logic) extensions.selectiveLogic = logics.indexOf(entry.logic)
   if (base.probability !== entry.probability) delete extensions.useProbability
   if (base.caseSensitive !== entry.caseSensitive) {
     delete extensions.case_sensitive
@@ -165,11 +184,19 @@ function encodeEntry(meta: BookMeta, entry: LoreEntry, original: Original = {}) 
   return data
 }
 
-export function encodeBook(meta: BookMeta, entries: { entry: LoreEntry; original?: Original }[]) {
+export function encodeBook(meta: BookMeta, entries: Iterable<BookSource>, report?: BookReport) {
   const fields = metadata.parse(meta)
-  const items =
-    restricted(meta) || restricted(fields.extensions)
-      ? []
-      : entries.map(({ entry, original }) => encodeEntry(fields, entry, original)).filter((e) => e !== undefined)
+  const blocked = restricted(meta) || restricted(fields.extensions)
+  const items = []
+  let index = 0
+  for (const { entry, original } of entries) {
+    const result =
+      blocked || entry.personaId || entry.characterIds.length || entry.visibility?.length || restricted(original)
+        ? 'visibility'
+        : encodeEntry(fields, entry, original)
+    if (typeof result === 'string') report?.issues.push({ index, title: entry.title, reason: result })
+    else items.push(result)
+    index++
+  }
   return { spec: 'lorebook_v3' as const, data: { ...fields, entries: items } }
 }

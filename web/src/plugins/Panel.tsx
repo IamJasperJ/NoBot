@@ -34,15 +34,20 @@ function PanelInstance({ plugin, panel, values, patch, props, session, restart }
   const t = useT()
   const frame = useRef<HTMLIFrameElement>(null)
   const [channel, connect] = useState<MessagePort>()
-  const [error, fail] = useState('')
+  const [error, setError] = useState('')
   const { language } = props.app.settings
   const hasChat = !!props.chat
   const url = sessionURL(`/api/plugins/${plugin.id}/panel/${plugin.revision}`)
-  const floating = !!(session && panel.floating)
+  const { presentation } = panel
+  const headless = presentation === 'headless'
+  const fail = useEffectEvent((message: string) => {
+    if (presentation === 'panel') setError(message)
+    else if (message) props.onError(new Error(message))
+  })
   const access = useAccess(session, plugin, props, channel, restart)
   const receive = useEffectEvent((data: unknown) => {
     if (
-      floating &&
+      presentation === 'floating' &&
       frame.current &&
       data &&
       typeof data === 'object' &&
@@ -132,7 +137,7 @@ function PanelInstance({ plugin, panel, values, patch, props, session, restart }
     : undefined
   useEffect(() => {
     channel?.postMessage({
-      floating,
+      presentation,
       pluginId: plugin.id,
       automatic: !!session?.preset,
       contentRevision: revision,
@@ -152,6 +157,7 @@ function PanelInstance({ plugin, panel, values, patch, props, session, restart }
   }, [
     channel,
     plugin.id,
+    presentation,
     session?.preset,
     revision,
     books,
@@ -170,7 +176,11 @@ function PanelInstance({ plugin, panel, values, patch, props, session, restart }
     <>
       {error && <small role="alert">{error}</small>}
       <iframe
-        className={floating ? 'floating-plugin' : undefined}
+        data-presentation={presentation}
+        className={presentation === 'panel' ? undefined : `${presentation}-plugin`}
+        hidden={headless}
+        inert={headless}
+        tabIndex={headless ? -1 : undefined}
         title={panel.title}
         sandbox="allow-scripts"
         ref={frame}
@@ -186,8 +196,10 @@ export function PluginPanel(input: Props) {
   const ask = useConfirm()
   const launch = input.props.launchPanel
   const permissions = input.panel.permissions ?? []
+  const { presentation } = input.panel
+  const docked = presentation === 'panel'
   const running =
-    input.panel.floating &&
+    !docked &&
     input.props.runningPanels?.some((s) => s.id === input.plugin.id && s.chat === input.props.chat?.cursor.id)
   if (running)
     return (
@@ -197,18 +209,18 @@ export function PluginPanel(input: Props) {
     )
   return (
     <section className="plugin-surface">
-      {!input.panel.floating && (
+      {docked && (
         <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
           {open ? t('关闭插件界面') : input.panel.title}
         </button>
       )}
-      {launch && (!!input.panel.events?.length || permissions.length > 0) && (
+      {launch && (!docked || !!input.panel.events?.length || permissions.length > 0) && (
         <button
           type="button"
-          disabled={!!(input.panel.direct || input.panel.floating) && !input.props.chat}
+          disabled={(!!input.panel.direct || !docked) && !input.props.chat}
           onClick={async () => {
             if (input.panel.direct) {
-              launch(input.plugin.id, input.plugin.revision, permissions)
+              launch(input.plugin.id, input.plugin.revision, permissions, presentation)
               return
             }
             let selected: PanelSession['permissions'] = []
@@ -217,8 +229,21 @@ export function PluginPanel(input: Props) {
                 title: input.panel.title,
                 message: (
                   <>
-                    {t('运行时可接收以下交互事件，不含消息和输入正文。')}
-                    <p>{input.panel.events?.join(', ')}</p>
+                    {input.panel.events?.length ? (
+                      <>
+                        {t('运行时可接收以下交互事件，不含消息和输入正文。')}
+                        <p>{input.panel.events.join(', ')}</p>
+                      </>
+                    ) : null}
+                    {!docked && (
+                      <p>
+                        {t(
+                          presentation === 'headless'
+                            ? '插件将在后台运行，可在插件页停止。'
+                            : '插件将在聊天区悬浮显示，可在插件页停止。',
+                        )}
+                      </p>
+                    )}
                     {!!input.panel.filters?.length && (
                       <small>{t('读取消息还允许此插件处理显示和发送给模型的对话。')}</small>
                     )}
@@ -238,7 +263,7 @@ export function PluginPanel(input: Props) {
                 confirmLabel: t('运行'),
               })
             )
-              launch(input.plugin.id, input.plugin.revision, selected)
+              launch(input.plugin.id, input.plugin.revision, selected, presentation)
           }}
         >
           {t('在聊天中运行')}

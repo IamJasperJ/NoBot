@@ -4,10 +4,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
-import { type PluginValues, type PluginView, pluginManifest } from '../shared/plugins.ts'
+import { type PluginValues, type PluginView, pluginManifest, pluginPanel, presetRunnerId } from '../shared/plugins.ts'
 import { ChatStore } from '../src/chats/store.ts'
 import { PluginHost } from '../src/plugins/host.ts'
 import type { PluginContext } from '../src/plugins/instance.ts'
+import { registerScripts } from '../src/plugins/scripts.ts'
 import { createWorkspace } from '../src/server/workspace.ts'
 
 const manifest = pluginManifest.parse({
@@ -157,6 +158,40 @@ test('A new host restores enabled plugins from disk and leaves disabled plugins 
   assert.equal(host.loads(), 0)
   assert.equal(host.read(), 'hello')
 })
+test('Panel registration normalizes legacy options and rejects conflicting or unknown presentations', () => {
+  const options = { title: 'Sheet', html: '<div></div>' }
+  for (const presentation of ['panel', 'floating', 'headless']) {
+    const registered = pluginPanel.parse({ ...options, presentation })
+    assert.equal(registered.presentation, presentation)
+    assert.ok(!('floating' in registered))
+  }
+  assert.equal(pluginPanel.parse({ ...options, floating: false }).presentation, 'panel')
+  assert.equal(pluginPanel.safeParse({ ...options, presentation: 'drawer' }).success, false)
+  assert.equal(pluginPanel.safeParse({ ...options, presentation: 'headless', floating: true }).success, false)
+  assert.equal(pluginPanel.safeParse({ ...options, presentation: 'floating', floating: false }).success, false)
+  assert.equal(pluginPanel.safeParse({ title: 'Empty', presentation: 'headless' }).success, false)
+})
+
+test('Headless entries and automatic preset panels use the same restricted catalog', async (t) => {
+  const { service } = fixture()
+  t.after(() => service.close())
+  const { plugins } = service
+  await plugins.register({ ...manifest, assets: ['task.js'] }, () => ({
+    activate({ panel }) {
+      panel({ presentation: 'headless', title: 'Task', entry: 'task.js', events: ['editor.input'] })
+    },
+    panelScript: () => 'window.privateTask = true',
+  }))
+  const task = await plugins.update(manifest.id, { revision: 0, enabled: true, values: {} })
+  assert.equal(task.panel?.presentation, 'headless')
+  assert.match(plugins.panel(manifest.id, task.revision), /privateTask/)
+  assert.doesNotMatch(JSON.stringify(task), /privateTask/)
+  await registerScripts(plugins)
+  const preset = await plugins.update(presetRunnerId, { revision: 0, enabled: true, values: {} })
+  assert.equal(preset.panel?.presentation, 'floating')
+  assert.equal(preset.panel.start, 'preset')
+})
+
 test('Only successfully activated panels with declared settings are published', async (t) => {
   const { service } = fixture()
   t.after(() => service.close())
@@ -176,7 +211,7 @@ test('Only successfully activated panels with declared settings are published', 
   const save = (revision: number, prefix: string) =>
     plugins.update(manifest.id, { enabled: true, revision, values: { prefix } })
   assert.throws(() => plugins.panel(manifest.id, 0))
-  assert.deepEqual((await save(0, 'good')).panel, { title: panel.title, fields: panel.fields })
+  assert.deepEqual((await save(0, 'good')).panel, { title: panel.title, fields: panel.fields, presentation: 'panel' })
   for (const mode of ['unknown', 'oversize', 'duplicate']) {
     await assert.rejects(save(1, mode))
     assert.equal(plugins.panel(manifest.id, 1), panel.html)
@@ -416,7 +451,8 @@ test('A browser entry must be declared and remains private to the activated pane
   assert.deepEqual(loaded, [])
   entry = 'view.js'
   const view = await enable()
-  assert.equal(view.panel?.floating, true)
+  assert.equal(view.panel?.presentation, 'floating')
+  assert.ok(!('floating' in view.panel))
   assert.doesNotMatch(JSON.stringify(plugins.list()), /test marker/)
   assert.doesNotMatch(plugins.panel(manifest.id, view.revision), /<main>test marker/)
   assert.deepEqual(loaded, ['view.js'])

@@ -47,7 +47,7 @@ test('Only enabled panels serve HTML to an iframe, scoped to the saved revision'
     apiFetch(`${base}/api/plugins/palette/panel/${revision}`, { headers: { 'Sec-Fetch-Dest': 'iframe' } })
   assert.equal((await get(0)).status, 400)
   const enabled = await set(true, 0)
-  assert.deepEqual(enabled.panel, { title: '打开调色板', fields: ['color'] })
+  assert.deepEqual(enabled.panel, { title: '打开调色板', fields: ['color'], presentation: 'panel' })
   assert.doesNotMatch(JSON.stringify(await list()), /NoBot\.patch/)
   assert.equal((await get(0)).status, 409)
   assert.equal((await apiFetch(`${base}/api/plugins/palette/panel/1`)).status, 404)
@@ -123,7 +123,7 @@ test('Live panels observe approved editor and DOM commits only while running', a
     await writeFile(join(dir, 'manifest.json'), JSON.stringify(manifest))
     await writeFile(
       join(dir, 'index.mjs'),
-      `export function activate({panel}){panel(${JSON.stringify({ title: 'Events', html: body, events: ['editor.input', 'panel.changed', 'message.rendered'] })})}`,
+      `export function activate({panel}){panel(${JSON.stringify({ title: 'Events', presentation: 'panel', html: body, events: ['editor.input', 'panel.changed', 'message.rendered'] })})}`,
     )
   })
   const a = await post('/characters', { name: 'N', greeting: 'Private greeting' })
@@ -138,6 +138,14 @@ test('Live panels observe approved editor and DOM commits only while running', a
   await dialog.getByRole('button', { name: '运行', exact: true }).click()
   const frame = page.frameLocator('.live-plugins iframe')
   await frame.getByText('ready').waitFor()
+  const surface = page.locator('.live-plugins')
+  await surface.getByRole('button', { name: '放大插件界面' }).click()
+  await surface.getByRole('button', { name: '缩小插件界面' }).click()
+  const toggle = surface.getByRole('button', { name: 'Events' })
+  await toggle.click()
+  await surface.locator('iframe').waitFor({ state: 'hidden' })
+  await toggle.click()
+  await frame.getByText('ready').waitFor()
   await page.getByLabel('消息草稿', { exact: true }).fill('Private text')
   await frame.getByText(/editor.input.*composer/).waitFor()
   await page.locator('article').first().getByRole('button', { name: '编辑消息' }).click()
@@ -150,4 +158,46 @@ test('Live panels observe approved editor and DOM commits only while running', a
   assert.doesNotMatch(await frame.locator('body').innerText(), /editor\.focus|Private|Draft only/)
   await button('结束运行').click()
   assert.equal(await page.locator('.live-plugins iframe').count(), 0)
+})
+
+test('Headless scripts receive granted events without a visible surface or focus target', async (t) => {
+  const panel = {
+    title: 'Background listener',
+    presentation: 'headless',
+    events: ['editor.input'],
+    html: `<button style="position:fixed;inset:0">Inert</button>
+      <script>
+        NoBot.on('editor.input', ({target})=>{document.body.dataset.target=target})
+        NoBot.onState(()=>{document.body.dataset.ready='true'})
+      </script>`,
+  }
+  const { page, post, base } = await fixture(t, undefined, async (root) => {
+    const dir = join(root, manifest.id)
+    await mkdir(dir)
+    await writeFile(join(dir, 'manifest.json'), JSON.stringify(manifest))
+    await writeFile(join(dir, 'index.mjs'), `export function activate({panel}) {panel(${JSON.stringify(panel)})}`)
+  })
+  await post('/worlds/1/chats', { roster: { actors: [], muted: [] }, options: {} })
+  const view = await post('/plugins/palette', { revision: 0, enabled: true, values: {} }, 'PUT')
+  assert.equal(view.panel.presentation, 'headless')
+  await page.goto(base)
+  const plugins = page.locator('nav').getByRole('button', { name: '插件', exact: true })
+  await plugins.click()
+  assert.equal(await page.getByRole('button', { name: panel.title }).count(), 0)
+  await page.getByRole('button', { name: '在聊天中运行' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: '运行', exact: true }).click()
+  const sandbox = page.locator('iframe[title="Background listener"]')
+  const frame = sandbox.contentFrame()
+  await frame.locator('body[data-ready=true]').waitFor({ state: 'attached' })
+  assert.equal(await sandbox.getAttribute('data-presentation'), 'headless')
+  assert.equal(await sandbox.isVisible(), false)
+  assert.equal(await page.locator('.live-plugins, .floating-plugin').count(), 0)
+  const draft = page.getByLabel('消息草稿', { exact: true })
+  await draft.click()
+  await page.keyboard.type('hello')
+  await frame.locator('body[data-target=composer]').waitFor({ state: 'attached' })
+  assert.equal(await draft.inputValue(), 'hello')
+  await plugins.click()
+  await page.getByRole('button', { name: '结束运行' }).click()
+  await sandbox.waitFor({ state: 'detached' })
 })

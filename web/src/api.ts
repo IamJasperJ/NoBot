@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import type { DataPermission } from '../../shared/plugins.ts'
+import type { DataPermission, PanelPresentation } from '../../shared/plugins.ts'
 import type { chatView } from '../../src/server/chats.ts'
 import type { bootstrap } from '../../src/server/workspace.ts'
 import type { worldView } from '../../src/server/worlds.ts'
@@ -44,7 +44,7 @@ export interface PanelProps {
   busy: boolean
   runningPanels?: readonly PanelSession[]
   stopPanel?: (id: string) => void
-  launchPanel?: (id: string, revision: number, permissions: DataPermission[]) => void
+  launchPanel?: (id: string, revision: number, permissions: DataPermission[], presentation: PanelPresentation) => void
   open: (panel: Panel | null) => void
   select: (worldId: number, chatId?: number | null, hit?: { messageId: number; revision: number }) => Promise<void>
   changes: { books: number; regex: number; presets: number; variables: number }

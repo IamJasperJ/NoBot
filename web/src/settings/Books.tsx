@@ -11,8 +11,9 @@ import { Icon, IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
 import { Pagination } from '../library/controls.tsx'
 import { useVersioned } from '../queries/resources.ts'
+import { BookExport } from './BookExport.tsx'
 import { type Book, BookList, CardBudget, Management, scoped, scopeLabels } from './BookList.tsx'
-import { Drawer, saveJSON, Toggle } from './controls.tsx'
+import { Drawer, Toggle } from './controls.tsx'
 import { EntryFields } from './LoreFields.tsx'
 import { FilterMapping, ImportIssues, readLoreFile } from './LoreVisibility.tsx'
 import { CharacterLinks, RelatedBooks } from './RelatedBooks.tsx'
@@ -511,7 +512,7 @@ function Entries({
 export function Books({ props, back, initial }: { props: PanelProps; back: () => void; initial?: string }) {
   const t = useT()
   const confirm = useConfirm()
-  const { world, chat, busy, notify, onError } = props
+  const { world, chat, busy, onError } = props
   const { run, pending } = useAction(props, 'books')
   const base = `/worlds/${world.world.id}/books`
   const [selected, select] = useState<string | undefined>(initial)
@@ -539,16 +540,8 @@ export function Books({ props, back, initial }: { props: PanelProps; back: () =>
     })
   }
   async function load(file: File) {
-    const source = await readLoreFile(file, world.world.id, t)
+    const { source } = await readLoreFile(file, world.world.id, t)
     edit({ mode: 'import', source, name: proposedName(source, file.name.replace(/\.(?:json|png)$/i, '')) })
-  }
-  async function download(name: string) {
-    const { book, skipped } = await request<ReturnType<BookLibrary['export']>>(scoped(`${path}/export`, chatId))
-    saveJSON(name, book)
-    notify(
-      `${t('已导出条目')} ${book.data.entries.length} · ${t('已跳过条目')} ${skipped}`,
-      skipped ? 'warning' : 'success',
-    )
   }
   if (form)
     return (
@@ -758,13 +751,7 @@ export function Books({ props, back, initial }: { props: PanelProps; back: () =>
               <button type="button" disabled={disabled} onClick={() => edit({ mode: 'copy', book, chatId })}>
                 {t('复制世界书')}
               </button>
-              <button
-                type="button"
-                disabled={pending || loading}
-                onClick={() => void download(book.name).catch(onError)}
-              >
-                {t('导出世界书')}
-              </button>
+              <BookExport path={path} chatId={chatId} props={props} disabled={pending || loading} />
               <button
                 type="button"
                 disabled={disabled || book.worldLinked || book.links > 0 || book.actors.length > 0}

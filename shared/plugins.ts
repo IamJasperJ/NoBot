@@ -316,8 +316,12 @@ export const panelAccess = z
   .array(z.enum(dataPermissions))
   .max(dataPermissions.length)
   .refine((list) => new Set(list).size === list.length)
+export const panelPresentation = z.enum(['panel', 'floating', 'headless'])
+export type PanelPresentation = z.infer<typeof panelPresentation>
 export const pluginPanel = z
   .strictObject({
+    presentation: panelPresentation.optional(),
+    // 旧版插件只能在注册时提交此字段，宿主与客户端共用归一化后的展示模式。
     floating: z.boolean().optional(),
     title: text,
     entry: z
@@ -328,7 +332,8 @@ export const pluginPanel = z
     html: z
       .string()
       .min(1)
-      .max(512 * 1024),
+      .max(512 * 1024)
+      .optional(),
     fields: z
       .array(key)
       .max(100)
@@ -342,6 +347,8 @@ export const pluginPanel = z
     start: z.literal('preset').optional(),
     events: z.array(z.enum(frontendEvents)).max(frontendEvents.length).optional(),
   })
+  .refine((p) => (p.html === undefined ? !!p.entry : !!p.html.trim()))
+  .refine((p) => p.floating === undefined || !p.presentation || p.presentation === (p.floating ? 'floating' : 'panel'))
   .refine((p) => !p.start || p.permissions?.includes('preset.read'))
   .refine(
     (p) =>
@@ -350,9 +357,12 @@ export const pluginPanel = z
   )
   .refine((p) => !p.filters?.includes('history') || p.filters.includes('dialogue'))
   .refine((p) => !p.filters?.includes('injections') || p.permissions?.includes('prompt.inject'))
-  .refine(
-    (p) => !!p.html.trim() && (!p.filters?.some((f) => f !== 'injections') || p.permissions?.includes('messages.read')),
-  )
+  .refine((p) => !p.filters?.some((f) => f !== 'injections') || p.permissions?.includes('messages.read'))
+  .transform(({ floating, presentation, html, ...panel }) => {
+    const mode: PanelPresentation = presentation ?? (floating ? 'floating' : 'panel')
+    return { ...panel, presentation: mode, html: html ?? '' }
+  })
+export type PluginPanelInput = z.input<typeof pluginPanel>
 export type PluginPanel = z.infer<typeof pluginPanel>
 export type PluginView = PluginManifest &
   PluginChange & {

@@ -137,8 +137,9 @@ export function useDraft<T>(store: Map<string, T>, key: string) {
   return [draft, set] as const
 }
 
+export const jsonFileLimit = 10_000_000
 export async function readJSON(file: File, t: ReturnType<typeof useT>): Promise<unknown> {
-  if (file.size > 10_000_000) throw new Error(t('文件过大。'))
+  if (file.size > jsonFileLimit) throw new Error(t('文件过大。'))
   try {
     return JSON.parse(await file.text())
   } catch {

@@ -88,15 +88,16 @@ function stringOrNull(value: unknown) {
   return typeof value === 'string' ? value : null
 }
 
-// Fetch alternatives in the same indexed query as the selected message. Never export a hidden sibling,
-// a different group member's reply, or the continuation under an unselected alternative.
-const sibling = `s.chat_id=m.chat_id AND s.parent_id IS m.parent_id AND s.speaker_id IS m.speaker_id
+// One JSONL floor has one visibility flag for all swipes. A public row must never include hidden siblings.
+const sameSpeaker = `s.chat_id=m.chat_id AND s.parent_id IS m.parent_id AND s.speaker_id IS m.speaker_id
   AND (m.speaker_id IS NOT NULL OR s.speaker_name IS m.speaker_name)
-  AND s.role='assistant' AND s.kind IN ('dialogue','character') AND s.excluded=0`
+  AND s.role='assistant' AND s.kind IN ('dialogue','character')`
+const sibling = `${sameSpeaker} AND s.excluded=0`
+const sameVisibility = `${sameSpeaker} AND s.excluded=m.excluded`
 const swipeColumn = `CASE WHEN m.role='assistant' AND m.kind IN ('dialogue','character')
-  AND EXISTS (SELECT 1 FROM messages s WHERE ${sibling} AND s.id<>m.id)
+  AND EXISTS (SELECT 1 FROM messages s WHERE ${sameVisibility} AND s.id<>m.id)
   THEN (SELECT json_group_array(json_object('id',s.id,'text',s.content,'original',o.original,'time',s.created_at) ORDER BY s.id)
-        FROM messages s LEFT JOIN message_sources o ON o.message_id=s.id WHERE ${sibling}) END`
+        FROM messages s LEFT JOIN message_sources o ON o.message_id=s.id WHERE ${sameVisibility}) END`
 
 function swipeData(raw: unknown, selected: number) {
   if (typeof raw !== 'string') return
@@ -464,16 +465,22 @@ export class Timeline {
     return Number(row.id)
   }
 
-  *visible(chat: ChatCursor, includeSwipes = false) {
+  visible(chat: ChatCursor, includeSwipes = false) {
+    return this.exportRows(chat, { swipes: includeSwipes })
+  }
+
+  *exportRows(chat: ChatCursor, { swipes = false, excluded = false } = {}) {
     // Stream each segment in primary key order so the first page never waits for a full path sort.
     const statement =
-      this.db.prepare(`SELECT m.id,m.content,m.role,m.speaker_name,m.created_at,o.original,${imageColumn},
-      ${includeSwipes ? swipeColumn : 'NULL'} AS swipes FROM messages m LEFT JOIN message_sources o ON o.message_id=m.id
-      WHERE m.chat_id=? AND m.id BETWEEN ? AND ? AND m.excluded=0 ORDER BY m.id`)
+      this.db.prepare(`SELECT m.id,m.content,m.role,m.kind,m.excluded,m.speaker_name,m.created_at,o.original,${imageColumn},
+      ${swipes ? swipeColumn : 'NULL'} AS swipes FROM messages m LEFT JOIN message_sources o ON o.message_id=m.id
+      WHERE m.chat_id=? AND m.id BETWEEN ? AND ? AND m.kind<>'comment' ${excluded ? '' : 'AND m.excluded=0'} ORDER BY m.id`)
     for (const { first, last } of branchRanges(this.db, chat)) {
       for (const row of statement.iterate(chat.id, first, last))
         yield {
           user: row.role === 'user',
+          excluded: Boolean(row.excluded),
+          narrator: row.kind === 'narrator',
           name: stringOrNull(row.speaker_name),
           ...attachments(row.image_ids),
           text: String(row.original ?? row.content),

@@ -2,6 +2,7 @@ import {
   actionInput,
   type PluginManifest,
   type PluginPanel,
+  type PluginPanelInput,
   type PluginValues,
   pluginPanel,
   type ResourceRequest,
@@ -36,14 +37,7 @@ export interface PluginContext {
     scope?: HookScope,
   ) => () => void
   readonly variables: ReturnType<VariableDocuments['plugin']>
-  readonly panel: (
-    options: Pick<
-      PluginPanel,
-      'title' | 'html' | 'entry' | 'floating' | 'events' | 'permissions' | 'filters' | 'start'
-    > & {
-      fields?: string[]
-    },
-  ) => void
+  readonly panel: (options: PluginPanelInput) => void
   readonly resource: (handler: ResourceHandler) => void
   readonly secret: (key: string) => string | undefined
   readonly hooks: Hooks

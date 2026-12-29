@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync, StatementSync } from 'node:sqlite'
+import type { ExchangePreset, PresetFormat } from '../../shared/prompt-exchange.ts'
 import { branchRanges } from '../chats/branch-path.ts'
 import type { ChatCursor } from '../chats/store.ts'
 import { playerTurns } from '../chats/timeline.ts'
 import type { HookBus } from '../hooks/bus.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { transaction } from '../storage/database.ts'
+import { encodePreset, orderProfiles } from './archive.ts'
 import { builtins, defaultPreset, type Preset, presetSchema } from './preset.ts'
 import { type PresetRef, presetImpact, type Replacement, removePreset, verifyPreset } from './removal.ts'
 import type { PresetScript } from './scripts.ts'
@@ -106,7 +108,16 @@ export class PromptStore {
       .map((row) => ({ name: String(row.name), content: String(row.content) }))
   }
 
-  create(input: Preset, attachments?: Attachments) {
+  // 附件只在明确导出时读取。版本校验避免将新版本的附件和旧草稿拼成同一个文件。
+  export(ref: PresetRef, format: PresetFormat, includeScripts: boolean, draft?: Preset) {
+    verifyPreset(this.db, ref)
+    const row = this.db.prepare('SELECT profiles FROM preset_orders WHERE preset_id=?').get(ref.id)
+    const profiles = row ? orderProfiles.parse(JSON.parse(String(row.profiles))) : undefined
+    const scripts = includeScripts ? this.scripts(ref.id) : []
+    return encodePreset(draft ?? this.get(ref.id).preset, format, profiles, scripts)
+  }
+
+  create({ orderProfiles: profiles, ...input }: ExchangePreset, attachments?: Attachments) {
     const id = randomUUID()
     const definition = JSON.stringify(presetSchema.parse(input))
     return transaction(this.db, () => {
@@ -115,6 +126,9 @@ export class PromptStore {
         const source = attachments.copyFrom
         verifyPreset(this.db, source)
         this.db
+          .prepare('INSERT INTO preset_orders SELECT ?,profiles FROM preset_orders WHERE preset_id=?')
+          .run(id, source.id)
+        this.db
           .prepare(`INSERT INTO preset_scripts SELECT ?, position, name, content
           FROM preset_scripts WHERE preset_id=?`)
           .run(id, source.id)
@@ -122,6 +136,10 @@ export class PromptStore {
         const add = this.db.prepare('INSERT INTO preset_scripts VALUES (?,?,?,?)')
         for (const [position, item] of attachments.scripts.entries()) add.run(id, position, item.name, item.content)
       }
+      if (profiles)
+        this.db
+          .prepare('INSERT INTO preset_orders(preset_id,profiles) VALUES (?,?)')
+          .run(id, JSON.stringify(orderProfiles.parse(profiles)))
       const preset = this.get(id)
       this.hooks?.emit('preset.changed', { worldId: null, presetId: id, change: 'created' })
       return preset

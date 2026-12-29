@@ -138,7 +138,21 @@ export interface NativeApi extends MessageApi, VariableApi, InjectionApi {
   eventClearListener(listener: Listener): void
   eventClearAll(): void
 }
+export interface PanelState {
+  readonly mode: 'live' | 'settings'
+  readonly presentation: 'panel' | 'floating' | 'headless'
+  readonly automatic: boolean
+  readonly pluginId: string
+  readonly permissions: readonly string[]
+  readonly language: string
+  readonly theme: string
+  readonly hasChat: boolean
+  readonly busy: boolean
+  readonly values: Readonly<Record<string, boolean | number | string>>
+  readonly revision?: number
+}
 export interface NoBotSdk extends NativeApi {
+  onState(listener: (state: PanelState) => void): () => void
   initialize(): Promise<void>
   flush(): Promise<void>
   prefetchMessages(first?: number): Promise<void>

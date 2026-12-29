@@ -103,6 +103,22 @@ export const bookEn = {
   世界书已创建: 'Worldbook created',
   已创建独立副本: 'Separate copy created',
   导出世界书: 'Export worldbook',
+  世界书导出格式: 'Worldbook export format',
+  可导出条目: 'Entries ready for export',
+  确认下载: 'Download file',
+  目标格式无法保留当前可见范围: 'The selected format cannot preserve these visibility rules',
+  目标格式无法准确表达关键词条件: 'The selected format cannot preserve the keyword conditions',
+  '重复或无效的条目编号将重新分配。': 'Duplicate or invalid entry IDs will be reassigned.',
+  'World Info 使用同一顺序分配预算和排列内容，已采用插入顺序。':
+    'World Info uses one order for budget allocation and placement. The insertion order will be used.',
+  'World Info 不使用单本世界书预算，请在目标预设中检查总预算。':
+    'World Info ignores per-book budgets. Review the overall budget in the target preset.',
+  '已保留原始角色、人设或标签标识，请在目标端核对对应关系。':
+    'Original character, persona or tag identifiers are preserved. Check the mappings at the destination.',
+  '独立文件不包含本地角色关联，请在目标端将书绑定给对应角色。':
+    'The standalone file omits local character links. Link the book to the intended characters after import.',
+  '未指定大小写的正则将使用默认的不区分大小写模式。':
+    'Patterns without an explicit case setting will use case-insensitive matching.',
   已导出条目: 'Entries exported',
   已跳过条目: 'Entries skipped',
   '确认删除这本世界书？': 'Delete this worldbook?',

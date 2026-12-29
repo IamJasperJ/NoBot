@@ -8,8 +8,8 @@ export function readBookFile(file: Buffer) {
   try {
     const bytes = file[0] === 137 ? pngPayload(file, 'naidata') : file
     const raw: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
-    const book = bookData(raw)
-    if (book) return book
+    // 仅验证文件结构。解码器仍需要 V3 外壳来区分独立书和角色卡中的正则约定。
+    if (bookData(raw)) return raw
   } catch (e) {
     if (e instanceof DomainError) throw e
   }

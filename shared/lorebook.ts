@@ -15,6 +15,10 @@ export type ImportIssue = {
   title: string
   reason: 'unsupported' | 'unmapped' | 'invalid' | 'regex' | 'empty'
 }
+export const bookFormat = z.enum(['v3', 'world-info'])
+export type BookFormat = z.infer<typeof bookFormat>
+export type ExportIssue = Pick<ImportIssue, 'index' | 'title'> & { reason: 'visibility' | 'regex' | 'invalid' }
+export type ExportNotice = 'uid' | 'order' | 'budget' | 'filters' | 'actor' | 'regexCase'
 
 function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)

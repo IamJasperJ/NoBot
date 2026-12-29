@@ -23,6 +23,7 @@ export function registerScripts(host: PluginHost) {
       activate({ panel, config }) {
         panel({
           title: 'NoBot Scripts',
+          presentation: 'floating',
           start: 'preset',
           fields: [],
           permissions: [

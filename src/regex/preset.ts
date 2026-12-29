@@ -48,19 +48,21 @@ export function presetExtensions(value: unknown) {
     return Object.fromEntries(fields.filter((key) => Object.hasOwn(data, key)).map((key) => [key, data[key]]))
   })
   const regex: PresetRegex = { source, scripts, conflicts, truncated: raw.length - scripts.length }
+  return { regex, summary: summarizePresetRegex(regex) }
+}
+
+export function summarizePresetRegex(regex: PresetRegex) {
+  const { source, scripts, conflicts } = regex
   const views = parseImportedRules(scripts, { char: 'NoBot', user: 'User' }, 'preset').rules.map((r) => r.view)
   return {
-    regex,
-    summary: {
-      source,
-      count: scripts.length,
-      conflicts,
-      truncated: regex.truncated,
-      available: views.filter((v) => !v.problem).length,
-      defaults: views.filter((v) => v.defaultEnabled && !v.problem).length,
-      interactive: views.filter((v) => v.problem === 'interactive').length,
-      richText: views.filter((v) => v.richText).length,
-    },
+    source,
+    count: scripts.length,
+    conflicts,
+    truncated: regex.truncated,
+    available: views.filter((v) => !v.problem).length,
+    defaults: views.filter((v) => v.defaultEnabled && !v.problem).length,
+    interactive: views.filter((v) => v.problem === 'interactive').length,
+    richText: views.filter((v) => v.richText).length,
   }
 }
 

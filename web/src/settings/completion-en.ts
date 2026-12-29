@@ -86,6 +86,17 @@ export const completionEn = {
     'Uses this draft and the current branch without saving changes or contacting a model.',
   选择提示词顺序: 'Select prompt order',
   选择后导入: 'Select to import',
+  导出时包含助手脚本: 'Include helper scripts in this export',
+  '脚本默认不导出。勾选后，文件会包含可执行代码，分享前请检查。':
+    'Scripts are excluded by default. Review any executable code before sharing it.',
+  仅另存草稿并启用: 'Save and apply draft only',
+  '预设已在别处更改。另存草稿不含脚本和备用顺序。':
+    'Preset changed elsewhere. A draft copy excludes scripts and alternate orders.',
+  '下载本地草稿（不含脚本和备用顺序）': 'Download local draft without scripts or alternate orders',
+  '兼容格式导出采样参数和提示词顺序。世界书扫描设置可在 NoBot 恢复，SillyTavern 仍使用全局设置。':
+    'Compatible files include sampling and prompt orders. NoBot can restore world info scan settings, while SillyTavern uses its global settings.',
+  '下载 JSON 可保留 NoBot 专属设置和备用顺序。':
+    'Download JSON to preserve NoBot settings and alternate prompt orders.',
   导出兼容聊天补全预设: 'Export compatible chat completion preset',
   全部重试: 'All retries',
   生成新备选: 'New swipe',

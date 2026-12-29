@@ -7,7 +7,7 @@ import { WorkerQueue } from '../runtime/worker-queue.ts'
 import { transaction } from '../storage/database.ts'
 import { DEFAULT_WORLD_ID } from '../worlds/world.ts'
 import { type BookMeta, type BookReport, type BookSource, decodeBook, encodeBook } from './book-format.ts'
-import { bookEntries, bookView, catalog, pageEntries } from './book-view.ts'
+import { bookEntries, bookView, catalog, pageEntries, personaChoices } from './book-view.ts'
 import { entrySchema, type LoreEntry, type LoreStore } from './store.ts'
 import { encodeWorldInfo } from './world-info-format.ts'
 
@@ -24,6 +24,7 @@ const downloads = new WorkerQueue<BookDownload, ArrayBuffer>({
 })
 
 type View = ReturnType<typeof bookView>
+type BookRevision = Pick<View['info'], 'id' | 'revision'>
 type Change = 'edit' | 'add' | 'hide'
 
 // 删除关联会话或角色会级联删除绑定，未必改变书本身的版本。凭据只覆盖实际导出范围。
@@ -39,6 +40,7 @@ function exportStamp(world: number, chat: number | undefined, info: View['info']
       info.worldLinked,
       info.cardId,
       info.actors.toSorted(),
+      info.personas.toSorted(),
     ]),
   )
 }
@@ -64,19 +66,29 @@ export class BookLibrary {
     return catalog(this.db, world, chat)
   }
 
+  personaChoices(world: number) {
+    return personaChoices(this.db, world)
+  }
+
   active(world: number, chat?: number) {
     return catalog(this.db, world, chat, 'active').map(
-      ({ id, name, count, cardId, cardBudget, actors, worldLinked, linked }) => ({
+      ({ id, name, count, cardId, cardBudget, actors, personas, worldLinked, linked }) => ({
         id,
         name,
         count,
         cardId,
         cardBudget,
         actors,
+        personas,
         worldLinked,
         linked,
       }),
     )
+  }
+
+  private touch(world: number, id: string, time: number, owner: number | null) {
+    this.db.prepare('UPDATE lorebooks SET revision=revision+1,updated_at=? WHERE id=?').run(time, id)
+    this.lore.bookChanged(world, id, owner)
   }
 
   private modify(
@@ -93,8 +105,7 @@ export class BookLibrary {
       // A shared revision prevents saving stale edits after the book's inheritance changes.
       const time = Math.max(Date.now(), view.info.updatedAt + 1)
       fn(view, time)
-      this.db.prepare('UPDATE lorebooks SET revision=revision+1,updated_at=? WHERE id=?').run(time, id)
-      this.lore.bookChanged(world, id, binding ? (chat ?? null) : view.owner)
+      this.touch(world, id, time, binding ? (chat ?? null) : view.owner)
       return bookView(this.db, world, id, chat).info
     })
   }
@@ -228,6 +239,36 @@ export class BookLibrary {
     })
   }
 
+  private requireCharacter(world: number, character: string) {
+    const actor = this.db
+      .prepare(`SELECT 1 FROM characters c WHERE c.id=? AND c.archived_at IS NULL
+      AND (?=? OR EXISTS(SELECT 1 FROM world_characters w WHERE w.character_id=c.id AND w.world_id=?))`)
+      .get(character, world, DEFAULT_WORLD_ID, world)
+    if (!actor) throw new DomainError('WORLD_CHARACTER_UNAVAILABLE')
+  }
+
+  // 同时检查旧书与新书的版本，避免覆盖其他窗口刚修改的绑定。
+  linkPersona(world: number, persona: string, previous: BookRevision | null, next: BookRevision | null) {
+    return transaction(this.db, () => {
+      const current = this.db
+        .prepare('SELECT book_id FROM persona_lorebooks WHERE world_id=? AND character_id=?')
+        .get(world, persona)
+      if (current?.book_id !== previous?.id) throw new Conflict('BOOK_CONFLICT')
+      if (next) this.requireCharacter(world, persona)
+      const books = [previous, next].flatMap((ref) =>
+        ref ? [bookView(this.db, world, ref.id, undefined, ref.revision).info] : [],
+      )
+      if (previous?.id === next?.id) return
+      if (next)
+        this.db
+          .prepare(`INSERT INTO persona_lorebooks(world_id,character_id,book_id) VALUES(?,?,?)
+            ON CONFLICT(world_id,character_id) DO UPDATE SET book_id=excluded.book_id`)
+          .run(world, persona, next.id)
+      else this.db.prepare('DELETE FROM persona_lorebooks WHERE world_id=? AND character_id=?').run(world, persona)
+      for (const book of books) this.touch(world, book.id, Math.max(Date.now(), book.updatedAt + 1), null)
+    })
+  }
+
   linkCharacter(world: number, id: string, revision: number, character: string, enabled: boolean) {
     return this.modify(
       world,
@@ -236,11 +277,7 @@ export class BookLibrary {
       undefined,
       () => {
         if (enabled) {
-          const actor = this.db
-            .prepare(`SELECT 1 FROM characters c WHERE c.id=? AND c.archived_at IS NULL
-          AND (?=? OR EXISTS(SELECT 1 FROM world_characters w WHERE w.character_id=c.id AND w.world_id=?))`)
-            .get(character, world, DEFAULT_WORLD_ID, world)
-          if (!actor) throw new DomainError('WORLD_CHARACTER_UNAVAILABLE')
+          this.requireCharacter(world, character)
           this.db
             .prepare(
               'INSERT INTO character_lorebooks(world_id,character_id,book_id) VALUES(?,?,?) ON CONFLICT DO NOTHING',
@@ -321,7 +358,7 @@ export class BookLibrary {
     transaction(this.db, () => {
       const { info } = bookView(this.db, world, id, undefined, revision)
       if (info.worldLinked || info.links) throw new Conflict('BOOK_IN_USE')
-      if (info.actors.length) throw new Conflict('BOOK_HAS_CHARACTERS')
+      if (info.actors.length || info.personas.length) throw new Conflict('BOOK_HAS_CHARACTERS')
       this.db.prepare('DELETE FROM lorebooks WHERE id=?').run(id)
       this.lore.bookChanged(world, id)
     })
@@ -359,6 +396,7 @@ export class BookLibrary {
     const meta = { ...this.metadata(world, info), name: info.name, description: info.description }
     const report: BookReport = { issues: [], notices: new Set() }
     if (info.actors.length && !info.worldLinked && !info.linked) report.notices.add('actor')
+    if (info.personas.length) report.notices.add('persona')
     const book = encode(meta, this.sources(world, id, chat), report)
     return {
       book,

@@ -102,9 +102,11 @@ export function History({
     const overlap = lines.findIndex((line) => line.id === chat.messages[0]?.id)
     if (overlap <= 0) return
     const changed = editedLine !== appliedEdit.current ? editedLine?.id : undefined
+    let newer = 0
     const stale = lines.findLastIndex((line, i) => {
+      const depth = newer
+      if (!line.excluded) newer++
       if (i >= overlap) return false
-      const depth = lines.length - 1 - i
       return (
         line.id === changed ||
         line.displayRevision !== display ||

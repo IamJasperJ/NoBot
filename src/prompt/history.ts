@@ -1,5 +1,6 @@
 import { contentText, type Message } from '@earendil-works/pi-ai'
 import type { GenerationContext } from '../../shared/generation.ts'
+import { textSource } from '../chats/command-input.ts'
 import type { PlayerMessage } from '../chats/images.ts'
 import { localReply } from '../chats/message.ts'
 import { labelMessage, type Speakers, withSpeaker } from '../chats/participant.ts'
@@ -7,7 +8,7 @@ import type { HistoryRow, HistorySource } from '../chats/transcript.ts'
 import type { OutgoingMessage } from '../providers/prompt.ts'
 import type { MacroRenderer } from '../regex/apply.ts'
 import type { Line } from '../regex/execute.ts'
-import { createProjection } from '../regex/project.ts'
+import { contextProjections } from '../regex/project.ts'
 import type { Round } from './context.ts'
 import type { Preset, Trigger } from './preset.ts'
 
@@ -27,6 +28,7 @@ export interface HistoryInput {
   historySource?: HistorySource
   dialogue: ReturnType<typeof prepareDialogue>
   projectedInput?: string
+  commandInput?: true
 }
 
 // Read and render through one projection for this speaker. Persisted message IDs
@@ -40,7 +42,7 @@ export function prepareDialogue(
 ) {
   const { speakers } = round.participants[index]!
   const rules = round.regex.filter((rule) => !('speakerId' in rule) || rule.speakerId === speakers.assistant?.id)
-  const project = createProjection(rules, render)
+  const { project, projectWorld, hasDialogue } = contextProjections(rules, render)
   const { structured } = round.policy
   const preset = round.selected.preset
   const names = !structured && preset.names === 'completion' ? 'content' : preset.names
@@ -67,9 +69,10 @@ export function prepareDialogue(
     messages: Message[],
     initial: number,
     idAt: (m: Message, i: number) => number | undefined,
+    commands?: WeakSet<Message>,
     scan = false,
   ) {
-    if (!rules.length && !changes) return messages
+    if (!hasDialogue && !changes) return messages
     const result = messages.slice()
     const lines: Line[] = []
     const positions: number[] = []
@@ -87,8 +90,8 @@ export function prepareDialogue(
       }
       const edit = scan ? undefined : replacement
       const body = edit ?? (message.role === 'assistant' ? contentText(message.content) : message.content)
-      const add = (text: string) =>
-        lines.push({ role: message.role, text, depth: current, speakerId: message.speakerId })
+      const role = textSource(message.role, commands?.has(message))
+      const add = (text: string) => lines.push({ role, text, depth: current, speakerId: message.speakerId })
       positions.push(i)
       if (typeof body === 'string') add(body)
       else for (const part of body) if (part.type === 'text') add(part.text)
@@ -114,16 +117,17 @@ export function prepareDialogue(
 
   // The reader supplies descending pages. Depth counts filtered dialogue positions,
   // including staged group replies and the current input, independently of tokens.
-  function* measure(page: HistoryRow[], offset: number) {
+  function* measure(page: HistoryRow[], offset: number, commands?: WeakSet<Message>) {
     const ascending = page.slice().reverse()
     const messages = yield* projectMessages(
       ascending.map((r) => r.visible),
       offset,
       (_, i) => ascending[i]!.id,
+      commands,
     )
     return messages.reverse().map((message, i) => {
       const { id } = page[i]!
-      if (rules.length || changes) prepared.set(id, message)
+      if (hasDialogue || changes) prepared.set(id, message)
       return omitMeasured(message, id) ? undefined : format(message)
     })
   }
@@ -141,19 +145,22 @@ export function prepareDialogue(
         if (id !== undefined && omit(message, id)) removed.add(i)
       }
     }
-    const messages = yield* projectMessages(previous, depth, identify)
+    const messages = yield* projectMessages(previous, depth, identify, historySource?.commands)
     const separateScan = scanMessages ?? (rewritten && round.historyDepth ? previous : undefined)
-    const scan = separateScan ? yield* projectMessages(separateScan, depth, identify, true) : messages
+    const scan = separateScan
+      ? yield* projectMessages(separateScan, depth, identify, historySource?.commands, true)
+      : messages
     const inputs =
       text === undefined
         ? []
         : projectedInput === undefined || projectedInput === text
           ? [text]
           : [text, projectedInput]
-    const result = yield* project(inputs.map((text) => ({ role: 'user', text, depth: 0 })))
+    const role = textSource('user', input.commandInput)
+    const result = yield* project(inputs.map((text) => ({ role, text, depth: 0 })))
     return { messages, text: result.at(-1)?.text, scan: { messages: scan, text: result[0]?.text }, removed }
   }
-  return { measure, resolve, format, names, retain, windowStart }
+  return { measure, resolve, format, names, retain, windowStart, projectWorld }
 }
 
 // Keep all tool steps in storage. Show subsequent speakers only the final reply.

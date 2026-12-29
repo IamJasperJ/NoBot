@@ -21,7 +21,7 @@ export function BookList({ books, props, open }: { books: Summary[]; props: Pane
   return (
     <ul className="setting-entries">
       {books.map((book) => {
-        const linked = book.linked || book.worldLinked || book.actors.length > 0
+        const linked = book.linked || book.worldLinked || book.actors.length > 0 || book.personas.length > 0
         return (
           <li key={book.id}>
             <button type="button" className={`list-item${linked ? ' linked' : ''}`} onClick={() => open(book.id)}>
@@ -32,6 +32,7 @@ export function BookList({ books, props, open }: { books: Summary[]; props: Pane
                   {book.cardId && ` · ${names.get(book.cardId) ?? t('角色卡')}`}
                   {book.cardId && ` · ${book.cardBudget == null ? t('仅用总预算') : `${book.cardBudget} tokens`}`}
                   {!book.cardId && book.actors.length > 0 && ` · ${t('关联角色')} ${book.actors.length}`}
+                  {book.personas.length > 0 && ` · ${t('关联人设')} ${book.personas.length}`}
                   {book.worldLinked && ` · ${t('本世界启用')}`}
                   {book.linked && ` · ${t('本会话启用')}`}
                   {!linked && ` · ${t('未启用')}`}

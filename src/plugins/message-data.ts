@@ -102,6 +102,8 @@ export function messageData(
         chat,
         batch.map((e) => e.id),
       )
+      const firstEdit = batch.find((item) => item.text)
+      if (firstEdit) store.beforeEdit(chat, firstEdit.id)
       for (const { id, text, hide, document } of batch) {
         if (!text && !hide && !document) invalid()
         if (document) {

@@ -11,7 +11,7 @@ import type { Block } from './blocks.ts'
 import { dialogueExamples } from './card-fields.ts'
 import type { Round } from './context.ts'
 import { type Customization, selectLore } from './customize.ts'
-import { isDialogue, scanHistory } from './history.ts'
+import { type HistoryInput, isDialogue, scanHistory } from './history.ts'
 import type { Definition } from './preset.ts'
 import { promptRole } from './preset.ts'
 import { macros } from './templates.ts'
@@ -43,6 +43,7 @@ const injectionBlock: Record<LoreEntry['position'], string> = {
   outlet: '',
 }
 interface Context {
+  projectWorld?: HistoryInput['dialogue']['projectWorld']
   injections?: readonly PromptInjection[]
   state?: MacroState
   now: number
@@ -67,6 +68,7 @@ export function* prepareWorldInfo(
   round: Round,
   index: number,
   {
+    projectWorld,
     state,
     injections,
     previous,
@@ -168,7 +170,25 @@ export function* prepareWorldInfo(
       for (const item of unused)
         excluded.push({ id: item.key, reason: item.reason, label: titles.get(item.key) || undefined })
     }
-    for (const item of insertionOrder(accepted)) {
+    // 递归扫描和世界书预算依据激活原文。替换只影响最终上下文，不能触发新条目或改写书库。
+    const ordered = insertionOrder(accepted)
+    const projected =
+      projectWorld &&
+      (yield* projectWorld(
+        ordered.map(({ text, entry }) => ({
+          role: 'world',
+          text,
+          speakerId: speakers.assistant?.id,
+          depth: entry.position === 'depth' ? entry.depth : undefined,
+        })),
+      ))
+    for (const [i, original] of ordered.entries()) {
+      const text = projected?.[i]?.text ?? original.text
+      if (original.text && !text) {
+        excluded.push({ id: original.key, reason: 'regex', label: original.entry.title })
+        continue
+      }
+      const item = text === original.text ? original : { ...original, text }
       const { position, outletName } = item.entry
       const map = position === 'outlet' ? outlets : positions
       const name = position === 'outlet' ? outletName : position

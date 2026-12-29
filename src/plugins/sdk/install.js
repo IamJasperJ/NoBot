@@ -27,6 +27,7 @@ function install(host) {
     ...host,
     ...context,
     ...api,
+    executeProgram: ctx.executeProgram,
     prefetchMessages: ctx.prefetchMessages,
     initialize: ctx.initialize,
     flush: ctx.flush,

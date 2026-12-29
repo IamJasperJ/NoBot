@@ -98,7 +98,9 @@ const otherOperations = [
   }),
 ] as const
 export const operation = z.discriminatedUnion('type', [
-  ask.extend({ ...playerContent, expanded: z.literal(true).optional() }).refine(hasContent),
+  ask
+    .extend({ ...playerContent, expanded: z.literal(true).optional(), commandInput: z.literal(true).optional() })
+    .refine(hasContent),
   impersonate.extend({ hint: z.string().trim().max(4000).optional() }),
   ...otherOperations,
 ])

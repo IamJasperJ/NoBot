@@ -44,7 +44,9 @@ export function useRemoval() {
       action[target.mode],
       `${t('将删除的消息数')} · ${count}`,
       offPath > 0 && `${t('其中其他分支的消息')} · ${offPath}`,
-      t('此操作无法撤销。'),
+      count > offPath
+        ? t('删除前会自动保存版本。可在「历史会话 → 会话版本」中恢复为新会话。')
+        : t('空白会话不会新增版本。'),
     ]
     const label =
       target.mode === 'turn'
@@ -60,7 +62,7 @@ export function useRemoval() {
       !(await confirm({
         title: label,
         message: info.filter(Boolean).join('\n'),
-        confirmLabel: t('永久删除'),
+        confirmLabel: t(target.mode === 'turn' ? '确认撤回' : '确认删除'),
         danger: true,
       }))
     )

@@ -35,6 +35,8 @@ export interface HookScope {
   timeoutMs?: number
 }
 
+type ProgramName = string | { name: string; example: string }
+
 interface ChatTarget {
   worldId: number
   chatId: number | null
@@ -146,6 +148,7 @@ export interface Hooks {
   addPrompt(id: string, callback: Stages['prompt'], scope?: HookScope): Unsubscribe
   addAsyncPrompt(id: string, callback: Stages['asyncPrompt'], scope?: HookScope): Unsubscribe
   registerMacro(name: string, callback: Stages['macro'], scope?: HookScope): Unsubscribe
+  registerProgram(program: ProgramName, callback: Stages['program'], scope?: HookScope): Unsubscribe
   registerCommand(name: string, callback: Stages['command'], scope?: HookScope): Unsubscribe
   registerTool(tool: HookTool, scope?: HookScope): Unsubscribe
   registerTokenCounter: TokenCounters['register']
@@ -193,7 +196,13 @@ export class HookBus implements Hooks {
     return this.flow
   }
 
-  private register<K extends Stage>(stage: K, callback: Stages[K], scope: HookScope = {}, id?: string) {
+  private register<K extends Stage>(
+    stage: K,
+    callback: Stages[K],
+    scope: HookScope = {},
+    id?: string,
+    example?: string,
+  ) {
     if (
       typeof callback !== 'function' ||
       !Number.isFinite(scope.priority ?? 0) ||
@@ -213,14 +222,26 @@ export class HookBus implements Hooks {
       signal?.removeEventListener('abort', remove)
       replace(active.filter((item) => item !== registration))
     }
-    const registration = { order: scope[position] ?? this.sequence++, callback, scope: { ...scope }, id, remove }
+    const registration = {
+      order: scope[position] ?? this.sequence++,
+      callback,
+      scope: { ...scope },
+      id,
+      remove,
+      example,
+    }
     replace([...(this.entries[stage] ?? []), registration].sort(priority))
     signal?.addEventListener('abort', remove, { once: true })
     return remove
   }
 
-  private named<K extends NamedStage>(stage: K, id: string, handler: Stages[K], scope?: HookScope) {
-    const kinds: NamedStage[] = stage === 'asyncPrompt' || stage === 'prompt' ? ['prompt', 'asyncPrompt'] : [stage]
+  private named<K extends NamedStage>(stage: K, id: string, handler: Stages[K], scope?: HookScope, example?: string) {
+    const kinds: NamedStage[] =
+      stage === 'asyncPrompt' || stage === 'prompt'
+        ? ['prompt', 'asyncPrompt']
+        : stage === 'command' || stage === 'program'
+          ? ['command', 'program']
+          : [stage]
     const overlaps = (other: HookScope) =>
       (['worldId', 'chatId', 'characterId'] as const).every(
         (key) => scope?.[key] === undefined || other[key] === undefined || other[key] === scope[key],
@@ -230,7 +251,7 @@ export class HookBus implements Hooks {
       kinds.some((kind) => this.entries[kind]?.some((r) => r.id === id && overlaps(r.scope)))
     )
       throw new DomainError('INVALID_HOOK_NAME')
-    return this.register(stage, handler, scope, id)
+    return this.register(stage, handler, scope, id, example)
   }
 
   readonly api: Hooks = Object.freeze({
@@ -239,6 +260,7 @@ export class HookBus implements Hooks {
     transformReply: this.transformReply.bind(this),
     addPrompt: this.addPrompt.bind(this),
     addAsyncPrompt: this.addAsyncPrompt.bind(this),
+    registerProgram: this.registerProgram.bind(this),
     registerCommand: this.registerCommand.bind(this),
     registerTool: this.registerTool.bind(this),
     registerMacro: this.registerMacro.bind(this),
@@ -274,6 +296,11 @@ export class HookBus implements Hooks {
   }
   registerMacro(name: string, callback: Stages['macro'], scope?: HookScope) {
     return this.named('macro', name.toLowerCase(), callback, scope)
+  }
+  registerProgram(program: ProgramName, callback: Stages['program'], scope?: HookScope) {
+    const { name, example } = typeof program === 'string' ? { name: program, example: undefined } : program
+    if (builtinCommands.has(name.toLowerCase())) throw new DomainError('INVALID_HOOK_NAME')
+    return this.named('program', name.toLowerCase(), callback, scope, example)
   }
   registerCommand(name: string, callback: Stages['command'], scope?: HookScope) {
     if (builtinCommands.has(name.toLowerCase())) throw new DomainError('INVALID_HOOK_NAME')

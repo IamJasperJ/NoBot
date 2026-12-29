@@ -4,6 +4,7 @@ import { countMessage, prefetchMessages } from '../prompt/budget.ts'
 import type { TokenMeter } from '../prompt/token-counter.ts'
 import type { Steps } from '../prompt/work.ts'
 import { ancestors, visiblePathCount } from './branch-path.ts'
+import { commandColumn } from './command-input.ts'
 import { attachments, imageColumn } from './images.ts'
 import { localReply, readSteps } from './message.ts'
 import { withSpeaker } from './participant.ts'
@@ -11,7 +12,7 @@ import type { ChatCursor } from './store.ts'
 
 export type HistoryRow = { id: number; visible: Message }
 export interface HistoryWindow {
-  project?: (page: HistoryRow[], offset: number) => Steps<(Message | undefined)[]>
+  project?: (page: HistoryRow[], offset: number, commands?: WeakSet<Message>) => Steps<(Message | undefined)[]>
   whole?: boolean
   trackPositions?: boolean
   available: number
@@ -21,10 +22,16 @@ export interface HistoryWindow {
 
 export interface HistorySource {
   ids: WeakMap<Message, number>
+  commands?: WeakSet<Message>
   offsets?: WeakMap<Message, number>
   loaded: number
   total: number
   limit: number | null
+}
+
+export function markCommand(source: HistorySource, message: Message) {
+  source.commands ??= new WeakSet()
+  source.commands.add(message)
 }
 
 export interface Transcript {
@@ -50,7 +57,8 @@ export function* transcriptPages(
     : undefined
   if (chat.leaf === null || limit === 0) return { messages: [], truncated: false, source }
   const query = db.prepare(`${ancestors(historyPageSize)}
-    SELECT m.id,m.parent_id,m.excluded,m.role,CASE WHEN m.excluded=0 THEN m.content END AS content,
+    SELECT m.id,m.parent_id,m.excluded,m.role,${window ? commandColumn : '0 AS is_command'},
+      CASE WHEN m.excluded=0 THEN m.content END AS content,
       m.created_at,m.speaker_id,m.speaker_name,${imageColumn} ${full ? ',s.transcript' : ''}
     FROM path CROSS JOIN messages m ON m.id=path.id
     ${full ? 'LEFT JOIN reply_steps s ON s.message_id=m.id AND m.excluded=0' : ''}
@@ -89,6 +97,7 @@ export function* transcriptPages(
         name,
         speakerId,
       )
+      if (source && row.is_command) markCommand(source, visible)
       page.push({ id: Number(row.id), parent: cursor, visible, transcript: row.transcript })
       if (recent.length < scanDepth) recent.push(visible)
       chars += content.length
@@ -96,7 +105,8 @@ export function* transcriptPages(
     }
     if (!truncated) {
       const batch = page.length > count - visibleCount ? page.slice(0, count - visibleCount) : page
-      const projected = !window?.whole && window?.project ? yield* window.project(batch, visibleCount) : undefined
+      const projected =
+        !window?.whole && window?.project ? yield* window.project(batch, visibleCount, source?.commands) : undefined
       if (!window?.whole && window?.meter?.encoding)
         yield* prefetchMessages(projected ?? batch.map((row) => row.visible), window.meter)
       for (const [i, { id, visible, transcript, parent }] of page.entries()) {
@@ -105,6 +115,7 @@ export function* transcriptPages(
           const steps = readSteps(transcript)
           const { speakerName, speakerId } = visible as Message & { speakerName?: string; speakerId?: string }
           for (let j = steps.length - 1; j >= 0; j--) messages.push(withSpeaker(steps[j]!, speakerName, speakerId))
+          if (source?.commands?.has(visible)) source.commands.add(messages[finalIndex]!)
         } else messages.push(visible)
         source?.offsets?.set(messages[finalIndex]!, visibleCount)
         source?.ids.set(messages[finalIndex]!, id)

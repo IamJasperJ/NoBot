@@ -5,6 +5,7 @@ import type { ChatCursor, ChatStore } from '../chats/store.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { loreSettings } from '../lore/settings.ts'
 import type { LoreEntry } from '../lore/store.ts'
+import { executeProgram, programRequest } from '../play/program.ts'
 import { generationSchema } from '../prompt/generation.ts'
 import { builtins, definitionSchema } from '../prompt/preset.ts'
 import { messageData } from './message-data.ts'
@@ -77,6 +78,11 @@ export function pluginData(
   const activePreset = () => store.options(chat).promptPreset ?? store.prompts.worldPreset(worldId)
   const books = () => store.books.list(worldId, id).filter((book) => book.linked || book.worldLinked)
   switch (op) {
+    case 'commands.write': {
+      const completed = executeProgram(store, chat, programRequest.parse(args), '', permissions)
+      if (completed.type !== 'completed') throw new DomainError('PLUGIN_ACCESS_DENIED')
+      return completed.result
+    }
     case 'messages.read':
     case 'messages.write':
       return messageData(store, chat, op, args, permissions)

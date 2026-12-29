@@ -75,6 +75,7 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
   const trigger = generationType(operation, input.retryMode)
   const plan = planPrompts(preset, operation, input.retryMode)
   const info = yield* prepareWorldInfo(round, index, {
+    projectWorld: input.dialogue.projectWorld,
     injections: input.injections,
     variables: input.variables,
     state: input.state,

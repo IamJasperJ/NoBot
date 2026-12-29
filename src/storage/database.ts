@@ -52,6 +52,11 @@ export function isBusy(error: unknown) {
 type Callback = () => void
 const pending = new WeakMap<DatabaseSync, Map<object, Callback>>()
 
+// 同一事务中的嵌套操作共享标识。事务完成或回滚后，标识和临时状态均可回收。
+export function transactionToken(db: DatabaseSync): object | undefined {
+  return pending.get(db)
+}
+
 export function afterCommit(db: DatabaseSync, callback: Callback, key: object = callback) {
   const queue = pending.get(db)
   if (queue) queue.set(key, callback)

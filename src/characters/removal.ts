@@ -70,7 +70,7 @@ export function removeCard(db: DatabaseSync, request: CardRemoval) {
     const retire = db.prepare('INSERT INTO retired_speakers(chat_id,id) VALUES(?,?)')
     for (const { cursor, speaker, direct, grouped } of chats) {
       if (deleteDirect && direct) {
-        deleted.push(applyRemoval(db, cursor, { mode: 'chat' }))
+        deleted.push(applyRemoval(db, cursor, { mode: 'chat' }, 'purge'))
       } else {
         if (grouped) group.run(cursor.id)
         retire.run(cursor.id, speaker)

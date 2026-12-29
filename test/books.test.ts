@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
 import { fauxProvider } from '@earendil-works/pi-ai'
 import { type ChatCursor, ChatStore } from '../src/chats/store.ts'
+import { speakerLore } from '../src/lore/candidates.ts'
 import { entrySchema } from '../src/lore/store.ts'
 import { models } from '../src/providers/models.ts'
 import { ChatSession } from '../src/runtime/session.ts'
@@ -639,6 +640,171 @@ test('Actor-only links never widen entry restrictions, survive chat overrides an
   store.books.linkCharacter(world.id, id, info().revision, other.id, true)
   assert.match(preview(chat, other.id), /PRIVATE_KEY/)
   assert.doesNotMatch(preview(chat, actor.id), /PRIVATE_KEY/)
+})
+
+test('Persona books follow the selected human, keep character books private and invalidate warm prompts', async (t) => {
+  const { store, request, api, preview } = setup(t)
+  const player = store.characters.create({
+    name: 'Reader',
+    characterBook: { name: 'Private', entries: [{ content: 'PRIVATE_CARD', constant: true }] },
+  })
+  const actor = store.characters.create({ name: 'Guide' })
+  const peer = store.characters.create({ name: 'Peer' })
+  const roster = { actors: [actor.id, peer.id], muted: [], player: player.id }
+  const chat = store.start(1, roster)
+  const other = store.start(1, { actors: [player.id], player: null, muted: [] })
+  const world = store.worlds.create('Other')
+  for (const person of [actor, peer, player]) store.cast.add(world.id, person.id)
+  const elsewhere = store.start(world.id, roster)
+  const { id } = store.books.create(
+    1,
+    { name: 'Journal', description: 'HIDDEN_DESCRIPTION' },
+    {
+      entries: [{ constant: true, content: 'PLAYER_JOURNAL' }],
+    },
+  )
+  const allowed = store.books.change(
+    1,
+    id,
+    1,
+    undefined,
+    entrySchema.parse({ content: 'GUIDE_ONLY', constant: true, characterIds: [actor.id] }),
+  )
+  const info = store.books.change(
+    1,
+    id,
+    allowed.revision,
+    undefined,
+    entrySchema.parse({ content: 'DIFFERENT_PERSONA', constant: true, personaId: peer.id }),
+  )
+  const path = `1/books/personas/${player.id}`
+  const next = { id, revision: info.revision }
+  const active = () => api<ReturnType<Books['active']>>(`1/books/active?chat=${chat.id}`)
+  assert.deepEqual(await active(), [])
+  assert.doesNotMatch(preview(chat, actor.id), /PRIVATE_CARD|PLAYER_JOURNAL/)
+  const check = store.prompts.snapshot(1, chat, [actor.id])
+  assert.equal((await request(path, 'PUT', { previous: null, next })).status, 200)
+  assert.throws(check, { code: 'PROMPT_CONTEXT_CONFLICT' })
+  assert.equal((await request(path, 'PUT', { previous: null, next })).status, 409)
+  assert.deepEqual(
+    (await active()).map((item) => item.id),
+    [id],
+  )
+  const options = await api<ReturnType<Books['personaChoices']>>('1/books/personas')
+  assert.doesNotMatch(JSON.stringify(options), /HIDDEN_DESCRIPTION|PLAYER_JOURNAL|PRIVATE_CARD/)
+  assert.deepEqual(options.find((book) => book.id === id)?.personas, [player.id])
+  const contents = preview(chat, actor.id)
+  assert.match(contents, /PLAYER_JOURNAL/)
+  assert.match(contents, /GUIDE_ONLY/)
+  assert.doesNotMatch(contents, /PRIVATE_CARD|DIFFERENT_PERSONA/)
+  assert.match(preview(chat, peer.id), /PLAYER_JOURNAL/)
+  assert.doesNotMatch(preview(chat, peer.id), /PRIVATE_CARD|GUIDE_ONLY|DIFFERENT_PERSONA/)
+  assert.doesNotMatch(preview(elsewhere, actor.id), /PLAYER_JOURNAL|PRIVATE_CARD/)
+  assert.match(preview(other), /PRIVATE_CARD/)
+  assert.doesNotMatch(preview(other), /PLAYER_JOURNAL/)
+  assert.throws(() => store.books.publicPage(1, id, chat.id, 0), { code: 'BOOK_NOT_FOUND' })
+  assert.ok(store.books.export(1, id).notices.includes('persona'))
+  const speaker = store.participants.list(chat).find((p) => p.characterId === actor.id)
+  const read = (chat: ChatCursor) => store.lore.forPrompt(1, chat, [actor.id])
+  assert.deepEqual(
+    speakerLore(read(chat), speaker, player.id).map((item) => item.source),
+    ['persona', 'persona'],
+  )
+  assert.deepEqual(speakerLore(read(chat), speaker, peer.id), [])
+  const unselected = store.changeParticipant(chat, 1, { type: 'select', controller: 'human', characterId: null })
+  assert.deepEqual(read(unselected), [])
+  assert.deepEqual(await active(), [])
+  const restored = store.changeParticipant(unselected, 1, {
+    type: 'select',
+    controller: 'human',
+    characterId: player.id,
+  })
+  assert.match(preview(restored, actor.id), /PLAYER_JOURNAL/)
+})
+
+test('A book linked at several scopes resolves once and respects chat, world, persona and character priority', (t) => {
+  const { store, preview } = setup(t)
+  const world = store.worlds.create('Story').id
+  const actor = store.characters.create({ name: 'A' })
+  const peer = store.characters.create({ name: 'B' })
+  const player = store.characters.create({ name: 'P' })
+  for (const person of [actor, peer, player]) store.cast.add(world, person.id)
+  const chat = store.start(world, { actors: [actor.id, peer.id], muted: [], player: player.id })
+  const { id } = store.books.create(world, { name: 'Notes' }, { entries: [{ content: 'BASE_NOTE', constant: true }] })
+  const info = () => store.books.list(world, chat.id)[0]!
+  const speaker = store.participants.list(chat).find((p) => p.characterId === actor.id)
+  const sources = () =>
+    speakerLore(store.lore.forPrompt(world, chat, [actor.id]), speaker, player.id).map((s) => s.source)
+  store.books.linkCharacter(world, id, info().revision, actor.id, true)
+  assert.deepEqual(sources(), ['character'])
+  assert.doesNotMatch(preview(chat, peer.id), /BASE_NOTE/)
+  store.books.linkPersona(world, player.id, null, info())
+  assert.deepEqual(sources(), ['persona'])
+  assert.match(preview(chat, peer.id), /BASE_NOTE/)
+  const entry = store.books.page(world, id, '', 0, 1).entries[0]!.id
+  store.books.link(world, id, info().revision, null, true)
+  store.books.change(world, id, info().revision, entry, entrySchema.parse({ content: 'WORLD_NOTE', constant: true }))
+  assert.deepEqual(sources(), ['world'])
+  assert.deepEqual(preview(chat, actor.id).match(/\w+_NOTE/g), ['WORLD_NOTE'])
+  store.books.link(world, id, info().revision, chat.id, true)
+  store.books.change(
+    world,
+    id,
+    info().revision,
+    entry,
+    entrySchema.parse({ content: 'CHAT_NOTE', constant: true }),
+    chat.id,
+  )
+  assert.deepEqual(sources(), ['chat'])
+  assert.deepEqual(preview(chat, actor.id).match(/\w+_NOTE/g), ['CHAT_NOTE'])
+  store.books.link(world, id, info().revision, chat.id, false)
+  assert.deepEqual(sources(), ['world'])
+  store.books.link(world, id, info().revision, null, false)
+  assert.deepEqual(sources(), ['persona'])
+  assert.deepEqual(preview(chat, actor.id).match(/\w+_NOTE/g), ['BASE_NOTE'])
+  store.books.linkPersona(world, player.id, info(), null)
+  assert.deepEqual(sources(), ['character'])
+  assert.doesNotMatch(preview(chat, peer.id), /BASE_NOTE/)
+})
+
+test('Persona links replace atomically, reject stale and foreign choices, and detach on cast removal', async (t) => {
+  const { store, request } = setup(t)
+  const player = store.characters.create({ name: 'Player' })
+  const world = store.worlds.create('Custom').id
+  const book = (scope: number, name: string) => ({ id: store.books.create(scope, { name }).id, revision: 1 })
+  const one = book(world, 'First')
+  const two = book(world, 'Second')
+  const foreign = book(1, 'Other')
+  const ref = (id: string) => ({ id, revision: store.books.personaChoices(world).find((b) => b.id === id)!.revision })
+  const bound = () =>
+    store.books
+      .personaChoices(world)
+      .filter((b) => b.personas.includes(player.id))
+      .map((b) => b.id)
+  type Ref = ReturnType<typeof ref> | null
+  const set = async (previous: Ref, next: Ref) =>
+    (await request(`${world}/books/personas/${player.id}`, 'PUT', { previous, next })).status
+  assert.equal(await set(null, one), 400)
+  store.cast.add(world, player.id)
+  assert.equal(await set(null, one), 200)
+  assert.throws(() => store.books.remove(world, one.id, ref(one.id).revision), { code: 'BOOK_HAS_CHARACTERS' })
+  assert.equal(await set(ref(one.id), foreign), 400)
+  assert.equal(await set(null, two), 409)
+  assert.equal(await set(one, two), 409)
+  store.books.rename(world, two.id, two.revision, { name: 'New', description: '' })
+  assert.equal(await set(ref(one.id), two), 409)
+  assert.deepEqual(bound(), [one.id])
+  const before = ref(one.id)
+  assert.equal(await set(before, ref(two.id)), 200)
+  assert.ok(ref(one.id).revision > before.revision)
+  assert.deepEqual(bound(), [two.id])
+  assert.equal(await set(before, null), 409)
+  assert.equal(await set(ref(two.id), null), 200)
+  assert.deepEqual(bound(), [])
+  assert.equal(await set(null, ref(one.id)), 200)
+  store.cast.remove(world, player.id)
+  store.cast.add(world, player.id)
+  assert.deepEqual(bound(), [])
 })
 
 test('The card budget follows the selected book scope, including a zero limit and an explicit unlimited override', async (t) => {

@@ -50,6 +50,7 @@ import { applyRemoval, publishRemoval, type RemovalTarget, removalPreview } from
 import { advanceChat, selectChat, selectWorld } from './selection.ts'
 import { Timeline } from './timeline.ts'
 import { finish, type HistoryWindow, transcriptPages } from './transcript.ts'
+import { forgetVersions, listVersions, previewVersion, saveVersion } from './versions.ts'
 
 export interface ChatCursor {
   id: number
@@ -126,6 +127,26 @@ export class ChatStore {
       this.preferences.read().model?.startsWith(prefix) ||
       !!this.db.prepare('SELECT 1 FROM chats WHERE instr(model, ?) = 1 LIMIT 1').get(prefix)
     )
+  }
+
+  versions(world: number, chat?: number) {
+    return listVersions(this.db, world, chat)
+  }
+
+  previewVersion(world: number, version: number) {
+    return previewVersion(this.db, world, version)
+  }
+
+  beforeEdit(chat: ChatCursor, id: number) {
+    return saveVersion(this.db, chat, 'edit', id)
+  }
+
+  saveVersion(chat: ChatCursor) {
+    return saveVersion(this.db, chat, 'manual')
+  }
+
+  forgetVersions(world: number, chat: number, through: number) {
+    return forgetVersions(this.db, world, chat, through)
   }
 
   saveSnapshot(destination: string) {
@@ -552,7 +573,7 @@ export class ChatStore {
   // Commit the player's message, all replies, and tool records together once every speaker succeeds.
   saveRound(
     chat: ChatCursor | undefined,
-    question: PlayerMessage | undefined,
+    question: (PlayerMessage & { commandInput?: true }) | undefined,
     replies: Reply[],
     worldId: number,
     user?: ChatParticipant,
@@ -583,6 +604,7 @@ export class ChatStore {
           images: imageRefs(question),
           original: originalQuestion,
         })
+        if (question.commandInput) this.db.prepare('INSERT INTO command_inputs(message_id) VALUES(?)').run(parent)
       }
       if (!chat || !parent) throw new DomainError('USER_MESSAGE_REQUIRED')
       for (const reply of replies) {
@@ -680,8 +702,9 @@ export class ChatStore {
             )
       if (!text.trim() && !this.db.prepare('SELECT 1 FROM message_images WHERE message_id=?').get(id))
         throw new DomainError('MISSING_MESSAGE_TEXT')
-      this.writer.updateSource(id, source === text ? undefined : source)
+      this.beforeEdit(chat, id)
       this.db.prepare('UPDATE messages SET content = ?, edited_at = ? WHERE id = ?').run(text, Date.now(), id)
+      this.writer.updateSource(id, source === text ? undefined : source)
       if (row.parent_id === null)
         this.db
           .prepare('UPDATE chats SET title = ? WHERE id = ? AND custom_title=0')

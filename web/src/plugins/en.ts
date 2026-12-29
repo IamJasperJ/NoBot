@@ -59,6 +59,7 @@ export const pluginsEn = {
   '请刷新后重试。': 'Refresh and try again.',
   已取消: 'Cancelled',
   读取当前分支的公开对话: 'Read public dialogue on this branch',
+  运行已注册的命令并可恢复隐藏楼层: 'Run registered commands and restore hidden floors',
   修改当前分支的消息: 'Edit messages on this branch',
   读取会话共享变量: 'Read shared chat variables',
   修改会话共享变量: 'Edit shared chat variables',

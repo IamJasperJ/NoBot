@@ -43,6 +43,26 @@ async function chat(t, count = 1) {
   return { page, button, open, pane, field, add }
 }
 
+test('A world info rule is context-only, retains depth limits and cannot change visible dialogue', async (t) => {
+  const { page, button, open, pane, field } = await chat(t)
+  await open()
+  await button('新建规则').click()
+  await field('规则名称').fill('Book test')
+  await pane.getByRole('combobox', { name: '消息来源' }).selectOption('world')
+  const scope = pane.getByRole('combobox', { name: '应用位置' })
+  assert.equal(await scope.inputValue(), 'context')
+  assert.ok(await scope.isDisabled())
+  await field('最小深度').fill('2')
+  await field('最大深度').fill('4')
+  await field('匹配表达式').fill('raw')
+  await field('替换为').fill('changed')
+  await pane.getByRole('button', { name: '保存', exact: true }).click()
+  await pane.getByRole('button', { name: /Book test/ }).click()
+  assert.equal(await field('最小深度').inputValue(), '2')
+  assert.equal(await field('最大深度').inputValue(), '4')
+  await page.locator('#chat .prose').getByText('raw-0', { exact: true }).waitFor()
+})
+
 test('Editing and disabling display rules refreshes loaded pages while editing and copying use originals', async (t) => {
   const { page, button, open, pane, field, add } = await chat(t, 62)
   const rows = page.locator('article[data-id]')

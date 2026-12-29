@@ -4,6 +4,7 @@ import {
   importedPatternLimit,
   importedReplacementLimit,
   type RegexRule,
+  type RegexSource,
 } from '../../shared/regex.ts'
 import { DomainError } from '../i18n/index.ts'
 import { expandTemplate, hasMacros, splitTemplate } from '../macros/engine.ts'
@@ -12,8 +13,8 @@ import { validRead } from '../variables/macros.ts'
 import type { Bindings } from './bindings.ts'
 import type { ProjectionCache } from './cache.ts'
 
-type Role = 'user' | 'assistant'
-type Transform = (role: Role, text: string, depth?: number, speakerId?: string | null) => string
+export type ProjectionSource = RegexSource | 'commandInput'
+type Transform = (source: ProjectionSource, text: string, depth?: number, speakerId?: string | null) => string
 const limit = 128 * 1024
 
 export interface MacroRenderer {
@@ -29,7 +30,7 @@ export interface MacroRenderer {
   ): string
 }
 
-export type ProjectionRule = Pick<CardRuleView, 'role' | 'scope' | 'minDepth' | 'maxDepth'> &
+export type ProjectionRule = Pick<CardRuleView, 'role' | 'sources' | 'scope' | 'minDepth' | 'maxDepth'> &
   Pick<RegexRule, 'pattern' | 'flags' | 'replacement' | 'substituteRegex'> & {
     origin?: 'card' | 'preset'
     name?: string
@@ -38,6 +39,30 @@ export type ProjectionRule = Pick<CardRuleView, 'role' | 'scope' | 'minDepth' | 
     trimStrings: string[]
   }
 export type Rule = RegexRule | ProjectionRule
+export function targets(rule: Rule, source: RegexSource) {
+  if ('sources' in rule) return rule.sources.includes(source)
+  return rule.role === 'both' ? source === 'user' || source === 'assistant' : rule.role === source
+}
+
+// 只处理公开正文中有明确标记的片段。服务商的隐藏推理不进入这里。
+function publicReasoning(text: string, transform: (body: string) => string) {
+  let open: RegExpMatchArray | undefined
+  let output = ''
+  let start = 0
+  for (const tag of text.matchAll(/<(\/?)(think|reasoning)>/gi)) {
+    if (!tag[1]) open = tag
+    else if (open && open[2]!.toLowerCase() === tag[2]!.toLowerCase()) {
+      const body = open.index! + open[0].length
+      output += text.slice(start, body) + transform(text.slice(body, tag.index))
+      start = tag.index!
+      open = undefined
+      if (output.length > limit) throw new DomainError('REGEX_OUTPUT_LIMIT')
+    }
+  }
+  if (!start) return text
+  if (output.length + text.length - start > limit) throw new DomainError('REGEX_OUTPUT_LIMIT')
+  return output + text.slice(start)
+}
 type Capture = number | { group: string }
 const matchToken = /^\{\{\s*match\s*\}\}$/i
 const containsMatch = /\{\{\s*match\s*\}\}/i
@@ -71,6 +96,9 @@ function standalone(rule: Rule, validate = false): MacroRenderer {
 }
 
 export function validateRule(rule: Rule) {
+  if (rule.minDepth != null && rule.maxDepth != null && rule.minDepth > rule.maxDepth)
+    throw new DomainError('REGEX_INVALID')
+  if (rule.role === 'world' && rule.scope === 'display') throw new DomainError('REGEX_INVALID')
   compileRule(rule, standalone(rule, true))
 }
 
@@ -207,7 +235,11 @@ export function ruleProjector(rules: Rule[], render?: MacroRenderer) {
   let actors: readonly string[] | undefined
   const compiled = rules.map((rule) => {
     current = rule
-    if (('trimStrings' in rule && rule.origin !== 'preset') || rule.role === 'user' || !dynamic(rule)) {
+    if (
+      ('trimStrings' in rule && rule.origin !== 'preset') ||
+      (!('sources' in rule) && rule.role === 'user') ||
+      !dynamic(rule)
+    ) {
       const apply = dynamic(rule) ? compileRule(rule, render) : staticRule(rule)
       return { rule, select: () => apply }
     }
@@ -221,30 +253,48 @@ export function ruleProjector(rules: Rule[], render?: MacroRenderer) {
       }
       return apply
     }
-    if (rule.role === 'both' || !actors.length) select(null)
+    if (targets(rule, 'user') || targets(rule, 'command') || !actors.length) select(null)
     for (const id of actors) select(id)
     return { rule, select }
   })
+  const forSource = (source: RegexSource) => compiled.filter(({ rule }) => targets(rule, source))
+  const programs = {
+    user: forSource('user'),
+    assistant: forSource('assistant'),
+    command: forSource('command'),
+    world: forSource('world'),
+    reasoning: forSource('reasoning'),
+  }
+  // 整条回复上的规则已经覆盖内嵌片段，避免重复执行。
+  const inline = programs.reasoning.filter(({ rule }) => !targets(rule, 'assistant'))
   let remaining = growthLimit
-  const transform: Transform = (role, text, depth, speakerId) => {
-    for (const { rule, select } of compiled) {
-      if (rule.role !== 'both' && rule.role !== role) continue
-      if ('trimStrings' in rule) {
-        if (role === 'assistant' && rule.speakerId !== undefined && speakerId !== rule.speakerId) continue
-        if (
-          depth !== undefined &&
-          ((rule.minDepth !== null && depth < rule.minDepth) || (rule.maxDepth !== null && depth > rule.maxDepth))
-        )
-          continue
-      }
+  function apply(program: typeof compiled, text: string, depth?: number, speakerId?: string | null) {
+    for (const { rule, select } of program) {
+      if ('speakerId' in rule && rule.speakerId && speakerId !== undefined && speakerId !== rule.speakerId) continue
+      if (
+        depth !== undefined &&
+        ((rule.minDepth != null && depth < rule.minDepth) || (rule.maxDepth != null && depth > rule.maxDepth))
+      )
+        continue
       // Cache chat rules by original speaker. Card rules stay bound to the character that enabled them.
       current = rule
-      const next = select(role === 'assistant' ? (speakerId ?? null) : null)(text)
+      const next = select(speakerId ?? null)(text)
       remaining -= Math.max(0, next.length - text.length)
       if (remaining < 0) throw new DomainError('REGEX_OUTPUT_LIMIT')
       text = next
     }
     return text
+  }
+  const transform: Transform = (source, text, depth, speakerId) => {
+    if (source === 'world' && !text) return text
+    if (source === 'commandInput') {
+      const command = apply(programs.command, text, depth)
+      return apply(programs.user, command, depth)
+    }
+    const owner = source === 'user' || (source === 'command' && !speakerId) ? undefined : (speakerId ?? null)
+    if (source === 'assistant' && inline.length && text.includes('<'))
+      text = publicReasoning(text, (body) => apply(inline, body, depth, owner))
+    return apply(programs[source], text, depth, owner)
   }
   const context = compiled.length ? createContext({}, { codeGeneration: { strings: false, wasm: false } }) : undefined
   function run<T>(work: (apply: Transform) => T): T {

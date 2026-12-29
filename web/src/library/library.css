@@ -285,6 +285,24 @@
 .chat-library .library-list {
   gap: 5px;
 }
+.version-preview {
+  margin: 0;
+  padding: 0 8px;
+  list-style: none;
+  max-height: 35dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  border-block: 1px solid var(--line);
+}
+.version-preview li {
+  padding-block: 7px;
+}
+.version-preview :where(li + li) {
+  border-top: 1px solid var(--line);
+}
+.version-preview li > div {
+  white-space: pre-wrap;
+}
 .group-picture {
   --portrait: 2.6rem;
 }

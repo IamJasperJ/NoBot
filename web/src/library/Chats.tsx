@@ -7,8 +7,9 @@ import {
   faThumbtack,
   faTrashCan,
 } from '@fortawesome/free-solid-svg-icons'
-import { type FormEvent, useState } from 'react'
+import { type FormEvent, lazy, useState } from 'react'
 import type { ChatSummary } from '../../../src/chats/timeline.ts'
+import { AsyncSection } from '../AsyncSection.tsx'
 import { sessionURL } from '../accounts/session.ts'
 import { type Chat, chatPath, type PanelProps, request, useAction } from '../api.ts'
 import { useRemoval } from '../chat/removal.ts'
@@ -20,6 +21,8 @@ import { Avatar, ChatPreview, Listing, start } from './controls.tsx'
 import { GroupMembers, planFor } from './GroupMembers.tsx'
 import { GroupPortrait, Groups } from './Groups.tsx'
 import { WorldSearch } from './WorldSearch.tsx'
+
+const ChatVersions = lazy(() => import('./ChatVersions.tsx'))
 
 const noteFields = [
   ['interval', '间隔轮数', 0, 1000, 1],
@@ -176,6 +179,7 @@ export function Chats(props: PanelProps) {
   const { pending, run } = useAction(props, ...selection, 'roster')
   const id = world.world.id
   const remove = useRemoval()
+  const [versions, showVersions] = useState(false)
   const locked = pending || props.busy
   return (
     <section className="stack chat-library" key={id}>
@@ -211,6 +215,14 @@ export function Chats(props: PanelProps) {
       </div>
       <Groups key={id} {...props} />
       {chat && <Settings key={`${chat.cursor.id}:${chat.cursor.revision}`} {...props} chat={chat} />}
+      <details onToggle={(event) => showVersions(event.currentTarget.open)}>
+        <summary className="standout">{t('会话版本')}</summary>
+        {versions && (
+          <AsyncSection loading={<small>{t('加载中…')}</small>} message={t('设置面板加载失败。')}>
+            <ChatVersions key={chat?.cursor.id} {...props} busy={locked} />
+          </AsyncSection>
+        )}
+      </details>
       <WorldSearch {...props} disabled={locked} />
       <Listing<ChatSummary>
         path={`/worlds/${id}/chats`}

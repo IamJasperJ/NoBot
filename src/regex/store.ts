@@ -78,10 +78,7 @@ export function projections(db: DatabaseSync, chat: ChatCursor, scope: RegexRule
   const preset = presetRules(db, chat)
   for (const rule of preset?.active ?? []) if (rule.scope === scope || rule.scope === 'both') active.push(rule)
   // Names, personas and rules affect earlier pages. Only depth-sensitive rules depend on new messages.
-  const depthLimit = active.reduce(
-    (max, r) => ('minDepth' in r ? Math.max(max, r.minDepth ?? 0, (r.maxDepth ?? -1) + 1) : max),
-    0,
-  )
+  const depthLimit = active.reduce((max, r) => Math.max(max, r.minDepth ?? 0, (r.maxDepth ?? -1) + 1), 0)
   const dynamic = scope === 'display' && usesRegexMacros(active)
   // Display macros can reference a default model even when the chat itself did not change.
   const defaultModel = dynamic ? new PreferenceStore(db).read().model : null

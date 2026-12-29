@@ -180,6 +180,27 @@ export function createSession(host) {
         draft = undefined
       }
     },
+    async executeProgram(name, source) {
+      if (!state) await initialize()
+      if (!can('commands.write')) throw Error('Missing commands.write permission')
+      if (draft) throw Error('Commands are unavailable while preparing a turn')
+      const batch = epoch
+      return schedule(async () => {
+        if (syncError) throw syncError
+        if (draft || epoch !== batch) throw Error('Chat has changed')
+        const response = await host.data('commands.write', { name, source }, revision)
+        if (response.revision !== revision) {
+          revision = response.revision
+          try {
+            await update(['messages', 'variables', 'documents', 'characterVariables'], revision)
+          } catch (error) {
+            syncError = error
+            throw error
+          }
+        }
+        return response.result
+      })
+    },
     async history(through) {
       return (await host.data('messages.read', { ...argsFor('messages'), through }, revision)).result
     },

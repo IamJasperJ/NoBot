@@ -17,6 +17,7 @@ const subscription = z.strictObject({
     'addPrompt',
     'addAsyncPrompt',
     'registerMacro',
+    'registerProgram',
     'registerCommand',
     'registerTool',
     'registerTokenCounter',
@@ -91,6 +92,13 @@ export function bindPlugin(context: PluginContext, value: unknown, invoke: Invok
       return hooks.addAsyncPrompt(name(), run as Parameters<typeof hooks.addAsyncPrompt>[1], scope)
     case 'registerTokenCounter':
       return hooks.registerTokenCounter(name(), run as (text: string) => number)
+    case 'registerProgram': {
+      const program =
+        typeof key === 'string'
+          ? name()
+          : z.strictObject({ name: z.string().min(1).max(64), example: z.string().trim().min(1).max(240) }).parse(key)
+      return hooks.registerProgram(program, run as Parameters<typeof hooks.registerProgram>[1], scope)
+    }
     case 'registerCommand':
       return hooks.registerCommand(name(), run as Parameters<typeof hooks.registerCommand>[1], scope)
     case 'registerMacro':

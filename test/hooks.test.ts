@@ -246,6 +246,7 @@ test('Only the final committed text and selection are visible to observers', (t)
     'on',
     'registerCommand',
     'registerMacro',
+    'registerProgram',
     'registerTokenCounter',
     'registerTool',
     'transformInput',

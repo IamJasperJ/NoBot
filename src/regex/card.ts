@@ -5,6 +5,7 @@ import {
   importedPatternLimit,
   importedReplacementLimit,
   presetRuleLimit,
+  type RegexSource,
   ruleLimit,
 } from '../../shared/regex.ts'
 import { DomainError } from '../i18n/index.ts'
@@ -12,6 +13,13 @@ import { type ProjectionRule, validateRule } from './apply.ts'
 
 type Names = { char: string; user: string }
 type ParsedRule = { view: CardRuleView; rule?: ProjectionRule }
+const placements = new Map<number, RegexSource>([
+  [1, 'user'],
+  [2, 'assistant'],
+  [3, 'command'],
+  [5, 'world'],
+  [6, 'reasoning'],
+])
 const depth = z
   .number()
   .int()
@@ -44,6 +52,7 @@ function parse(raw: unknown, index: number, names: Names, preset: boolean): Pars
     pattern: '',
     replacement: '',
     role: 'both',
+    sources: [],
     scope: 'both',
     minDepth: null,
     maxDepth: null,
@@ -83,11 +92,14 @@ function parse(raw: unknown, index: number, names: Names, preset: boolean): Pars
   view.maxDepth = maxDepth
   // When neither flag is set, project onto both display and context while preserving the original message.
   view.scope = markdownOnly === promptOnly ? 'both' : markdownOnly ? 'display' : 'context'
-  const user = placement.includes(1)
-  const assistant = placement.includes(2)
-  if (!user && !assistant) return skip('placement')
-  view.role = user && assistant ? 'both' : user ? 'user' : 'assistant'
-  if (placement.some((p) => p !== 1 && p !== 2)) view.partial = true
+  for (const position of new Set(placement)) {
+    const source = placements.get(position)
+    if (!source || (source === 'world' && view.scope === 'display')) view.partial = true
+    else view.sources.push(source)
+  }
+  if (!view.sources.length) return skip('placement')
+  view.role = view.sources.includes('user') && view.sources.includes('assistant') ? 'both' : view.sources[0]!
+  if (view.sources.length === 1 && view.role === 'world') view.scope = 'context'
   if (minDepth !== null && maxDepth !== null && minDepth > maxDepth) return skip('invalid')
   if (findRegex.length > importedPatternLimit + 7 || replaceString.length > importedReplacementLimit)
     return skip('limit')
@@ -107,6 +119,7 @@ function parse(raw: unknown, index: number, names: Names, preset: boolean): Pars
   const rule: ProjectionRule = {
     name: view.name,
     role: view.role,
+    sources: view.sources,
     scope: view.scope,
     minDepth,
     maxDepth,

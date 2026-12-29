@@ -9,12 +9,13 @@ export function projectionKey(rules: Rule[]) {
   const boundaries = new Set<number>()
   for (const rule of rules) {
     if (!('minDepth' in rule)) continue
-    if (rule.minDepth !== null) boundaries.add(rule.minDepth)
-    if (rule.maxDepth !== null) boundaries.add(rule.maxDepth + 1)
+    if (rule.minDepth != null) boundaries.add(rule.minDepth)
+    if (rule.maxDepth != null) boundaries.add(rule.maxDepth + 1)
   }
   const sorted = [...boundaries].sort((a, b) => b - a)
   return (line: Line) => {
-    const bucket = sorted.find((n) => line.depth >= n) ?? -1
+    const { depth } = line
+    const bucket = depth === undefined ? null : (sorted.find((n) => depth >= n) ?? -1)
     return JSON.stringify([
       fingerprint,
       line.role,

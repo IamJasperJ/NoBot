@@ -117,7 +117,9 @@ export function WorldSettings(props: PanelProps) {
     if (
       !(await confirm({
         title: `${t('删除世界')} · ${base.name}`,
-        message: t('这个世界的设定、世界书、地图、变量和群组资料将被永久删除。角色库中的原卡会保留。'),
+        message: t(
+          '这个世界的设定、世界书、地图、变量、群组资料及全部会话版本将永久删除，无法撤销。角色库中的原卡会保留。',
+        ),
         confirmLabel: t('永久删除'),
         danger: true,
       }))

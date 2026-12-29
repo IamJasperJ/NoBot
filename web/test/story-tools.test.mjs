@@ -234,7 +234,7 @@ test('Removing the last turn confirms the branch impact and keeps the prompt unt
   await button('取消', dialog).click()
   assert.equal((await get()).messages.length, 2)
   await undo()
-  await answer(page, '撤回本轮问答', '永久删除')
+  assert.match(await answer(page, '撤回本轮问答', '确认撤回'), /历史会话 → 会话版本/)
   await page.locator('#chat').getByText('Other', { exact: true }).waitFor()
   assert.deepEqual(
     (await get()).messages.map((m) => m.content),
@@ -243,7 +243,7 @@ test('Removing the last turn confirms the branch impact and keeps the prompt unt
   await undo()
   await dialog.getByText(/唯一的回复/).waitFor()
   assert.match(await dialog.innerText(), /将删除的消息数 · 2/)
-  await answer(page, '撤回本轮问答', '永久删除')
+  await answer(page, '撤回本轮问答', '确认撤回')
   await page.locator('#chat article').first().waitFor({ state: 'detached' })
   assert.equal((await get()).messages.length, 0)
 })

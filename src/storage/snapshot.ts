@@ -2,7 +2,10 @@ import { link, lstat, mkdir, mkdtemp, open, rm, rmdir } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
+import { commandInputSchema } from '../chats/command-input.ts'
+import { versionSchema } from '../chats/version-schema.ts'
 import { DomainError } from '../i18n/index.ts'
+import { personaBookSchema } from '../lore/book-schema.ts'
 import { DEFAULT_WORLD_ID } from '../worlds/world.ts'
 import { greetingSchema, initializeChatDatabase, readIndexes } from './schema.ts'
 
@@ -20,7 +23,7 @@ function verify(file: string) {
   const reference = new DatabaseSync(':memory:')
   try {
     initializeChatDatabase(reference)
-    copy.exec(readIndexes + greetingSchema)
+    copy.exec(readIndexes + greetingSchema + commandInputSchema + versionSchema + personaBookSchema)
     if (JSON.stringify(schema(copy)) !== JSON.stringify(schema(reference))) return false
     if (!copy.prepare('SELECT 1 FROM worlds WHERE id=?').get(DEFAULT_WORLD_ID)) return false
     if (copy.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') return false

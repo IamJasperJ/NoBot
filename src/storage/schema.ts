@@ -1,8 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { assetSchema } from '../characters/asset-schema.ts'
+import { commandInputSchema } from '../chats/command-input.ts'
 import { generatedImageSchema } from '../chats/generated-images.ts'
 import { groupSchema } from '../chats/group-schema.ts'
 import { illustrationSchema } from '../chats/illustrations.ts'
+import { versionSchema } from '../chats/version-schema.ts'
 import { bookSchema } from '../lore/book-schema.ts'
 import { receiptSchema } from '../prompt/receipts.ts'
 import { regexSchema } from '../regex/schema.ts'
@@ -69,6 +71,8 @@ export const greetingSchema = `
 const additionalSchema = `
   ${readIndexes}
   ${greetingSchema}
+  ${commandInputSchema}
+  ${versionSchema}
   ${modelLibrarySchema}
   ${illustrationSchema}
   ${generatedImageSchema}

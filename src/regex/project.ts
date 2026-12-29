@@ -2,7 +2,7 @@ import { ruleSources } from '../../shared/regex.ts'
 import { DomainError } from '../i18n/index.ts'
 import { compute, type Steps } from '../prompt/work.ts'
 import { WorkerQueue } from '../runtime/worker-queue.ts'
-import { growthLimit, type MacroRenderer, type Rule, usesRegexMacros } from './apply.ts'
+import { growthLimit, type MacroRenderer, type Rule, targets, usesRegexMacros } from './apply.ts'
 import { projectionKey } from './cache.ts'
 import { execute, type Line, type Projected, type ProjectionRequest } from './execute.ts'
 
@@ -15,11 +15,15 @@ const queue = new WorkerQueue<ProjectionRequest, Projected[]>({
 
 // The same per-turn expansion budget covers all pages, including cache hits.
 // Do not send rows already projected for this account to another thread.
-export function createProjection(rules: Rule[], render?: MacroRenderer, display = false) {
+export function createProjection(
+  rules: Rule[],
+  render?: MacroRenderer,
+  display = false,
+  budget = { remaining: growthLimit },
+) {
   const dynamic = usesRegexMacros(rules)
   const cache = !dynamic && rules.length ? render?.cache : undefined
   const key = cache && projectionKey(rules)
-  let remaining = growthLimit
 
   return function* project(lines: Line[]): Steps<Projected[]> {
     if (!rules.length) return lines.map(({ text }) => ({ text, growth: 0 }))
@@ -61,8 +65,8 @@ export function createProjection(rules: Rule[], render?: MacroRenderer, display 
           const { code, name, origin } = row.error
           throw new DomainError(code, {}, name ? { label: ruleSources[origin], name } : undefined)
         }
-        remaining -= row.growth
-        if (remaining < 0) {
+        budget.remaining -= row.growth
+        if (budget.remaining < 0) {
           if (!display) throw new DomainError('REGEX_OUTPUT_LIMIT')
           result[i] = { text: lines[i]!.text, growth: 0, error: { code: 'REGEX_OUTPUT_LIMIT', origin: 'chat' } }
         } else if (keys) cache!.set(keys[i]!, row)
@@ -70,5 +74,19 @@ export function createProjection(rules: Rule[], render?: MacroRenderer, display 
       if (cursor < lines.length) yield
     }
     return result
+  }
+}
+
+// 同一发言人的不同文本来源共享增长上限。只有世界书规则时无需把对话传到工作线程。
+export function contextProjections(rules: Rule[], render: MacroRenderer) {
+  const budget = { remaining: growthLimit }
+  const world = rules.filter((rule) => targets(rule, 'world'))
+  const dialogue = world.length
+    ? rules.filter((rule) => ('sources' in rule ? rule.sources.some((s) => s !== 'world') : rule.role !== 'world'))
+    : rules
+  return {
+    hasDialogue: dialogue.length > 0,
+    project: createProjection(dialogue, render, false, budget),
+    projectWorld: world.length ? createProjection(world, render, false, budget) : undefined,
   }
 }

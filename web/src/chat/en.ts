@@ -151,6 +151,11 @@ export const chatEn = {
   已排除: 'Omitted',
   '[图片]': '[Image]',
   删除会话: 'Delete chat',
+  确认删除: 'Confirm deletion',
+  确认撤回: 'Confirm undo',
+  '删除前会自动保存版本。可在「历史会话 → 会话版本」中恢复为新会话。':
+    'A version is saved before deletion. Restore it as a new chat in Chat history → Chat versions.',
+  '空白会话不会新增版本。': 'Deleting an empty chat does not create a version.',
   会话已删除: 'Chat deleted',
   删除此消息: 'Delete this message',
   从此处删除后续剧情: 'Delete from here',

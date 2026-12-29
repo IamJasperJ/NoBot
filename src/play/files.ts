@@ -4,6 +4,7 @@ import type { NewRoster } from '../characters/persona.ts'
 import { type CardRemoval, type CardRemovalResult, publishCardRemoval, removeCard } from '../characters/removal.ts'
 import type { ChatOptions } from '../chats/group.ts'
 import { publishRemoval, type RemovalResult, type RemovalTarget } from '../chats/removal.ts'
+import { type RestoreRequest, restoreVersion } from '../chats/restore.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
 import type { ErrorCode } from '../i18n/en.ts'
 import { Conflict, DomainError, translator } from '../i18n/index.ts'
@@ -23,6 +24,7 @@ export interface NewChat {
 
 type ChatJob =
   | { kind: 'fork'; request: ForkRequest }
+  | { kind: 'restore'; request: RestoreRequest }
   | { kind: 'import'; worldId: number; request: NewChat }
   | { kind: 'remove'; chat: ChatCursor; target: RemovalTarget }
 export type HistoryJob = ChatJob | { kind: 'card'; request: CardRemoval }
@@ -103,6 +105,10 @@ export class ChatFiles {
     return this.run({ kind: 'fork', request }, large ? file : null)
   }
 
+  restore(request: RestoreRequest) {
+    return this.run({ kind: 'restore', request }, this.db.location())
+  }
+
   removing(chat: ChatCursor) {
     return this.removingIds.has(chat.id)
   }
@@ -132,6 +138,7 @@ export class ChatFiles {
       for (const id of ids) this.removingIds.add(id)
       if (file) this.pending = background(file, job)
       else if (job.kind === 'card') this.pending = Promise.resolve(removeCard(this.db, job.request))
+      else if (job.kind === 'restore') this.pending = Promise.resolve({ cursor: restoreVersion(this.db, job.request) })
       else if (job.kind === 'fork') this.pending = Promise.resolve({ cursor: forkChat(this.db, job.request) })
       else throw new DomainError('HISTORY_WRITE_FAILED')
       return await this.pending

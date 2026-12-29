@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { presetApi } from '../../src/plugins/sdk/presets.js'
 import { apiFetch, fixture } from './fixture.mjs'
 
 const display = {
@@ -47,6 +48,26 @@ async function setup(t, extensions) {
   await open()
   return { page, panel, button, rule, open, toggle, get, line, preview }
 }
+
+test('Imported command, book and reasoning placements agree in the panel and SDK', async (t) => {
+  const { panel, get, rule } = await setup(t, {
+    regex_scripts: [{ ...display, placement: [3, 5, 6], markdownOnly: false, promptOnly: true }],
+  })
+  await panel.getByText(/命令文本.*世界书条目.*公开推理片段/).waitFor()
+  assert.ok(await rule('屏幕颜色').isChecked())
+  const state = await get('/regex')
+  const api = presetApi({ read: () => state })
+  const [script] = api.getTavernRegexes()
+  assert.deepEqual(script.source, {
+    user_input: false,
+    ai_output: false,
+    slash_command: true,
+    world_info: true,
+    reasoning: true,
+  })
+  assert.deepEqual(script.destination, { display: false, prompt: true })
+  assert.equal((await get()).messages[0].displayContent, undefined)
+})
 
 test('Preset defaults apply immediately and a chat pause preserves selected rules', async (t) => {
   const scripts = [

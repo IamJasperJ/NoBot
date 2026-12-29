@@ -1,9 +1,9 @@
 import type { ErrorCode } from '../i18n/en.ts'
 import { DomainError } from '../i18n/index.ts'
-import { type Rule, ruleProjector } from './apply.ts'
+import { type ProjectionSource, type Rule, ruleProjector } from './apply.ts'
 import { type Bindings, restoreRenderer } from './bindings.ts'
 
-export type Line = { role: 'assistant' | 'user'; text: string; depth: number; speakerId?: string | null }
+export type Line = { role: ProjectionSource; text: string; depth?: number; speakerId?: string | null }
 export type ProjectionRequest = { rules: Rule[]; lines: Line[]; bindings?: Bindings; display: boolean }
 export type Projected = {
   text: string

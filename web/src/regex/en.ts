@@ -35,7 +35,19 @@ export const regexEn = {
   仅在支持的位置生效: 'Supported placements only',
   '超出上限，未加载的规则': 'Rules above the limit',
   '规则格式或表达式无效。': 'Invalid rule format or pattern.',
-  '仅支持玩家和角色消息。': 'Only player and assistant messages are supported.',
+  '该规则没有可用的执行位置。': 'No supported placement for this rule.',
+  命令文本: 'Command text',
+  公开推理片段: 'Public reasoning',
+  最小深度: 'Minimum depth',
+  最大深度: 'Maximum depth',
+  不限: 'Unlimited',
+  正则处理后为空: 'Empty after regex processing',
+  '只处理已激活的条目。仅按深度插入的条目受深度限制。':
+    'Applies to activated entries. Depth limits apply only to entries inserted at a specific depth.',
+  '处理旁白、手写角色台词和批注。/ask 先应用命令规则，再应用玩家规则。批注只用于显示。':
+    'Applies to narration, manually written character lines and comments. /ask runs command rules before player rules. Comments are display only.',
+  '只处理公开回复中成对的 <think> 或 <reasoning> 标签内的文字。':
+    'Applies only to visible reply text inside paired <think> or <reasoning> tags.',
   '包含不支持的宏。': 'Contains an unsupported macro.',
   '规则超出长度或数量限制。': 'The rule exceeds the length or count limit.',
   消息深度: 'Message depth',

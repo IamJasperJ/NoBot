@@ -6,6 +6,7 @@ import { transaction } from '../storage/database.ts'
 import { segments } from './branch-path.ts'
 import { advanceChat } from './selection.ts'
 import type { ChatCursor } from './store.ts'
+import { saveVersion } from './versions.ts'
 
 export type RemovalTarget = Removal | { mode: 'turn'; id: number }
 export type RemovalResult = { cursor: ChatCursor; deselected?: boolean; root?: number }
@@ -89,9 +90,17 @@ function splice(db: DatabaseSync, chat: number, root: number, ids: number[]) {
   db.exec('DELETE FROM temp.removal_effects')
 }
 
-export function applyRemoval(db: DatabaseSync, chat: ChatCursor, target: RemovalTarget): RemovalResult {
+export function applyRemoval(
+  db: DatabaseSync,
+  chat: ChatCursor,
+  target: RemovalTarget,
+  retention: 'save' | 'purge' = 'save',
+): RemovalResult {
   return transaction(db, () => {
     if (target.mode === 'chat') {
+      if (retention === 'purge')
+        db.prepare('DELETE FROM chat_versions WHERE world_id=? AND chat_id=?').run(chat.worldId, chat.id)
+      else if (chat.leaf !== null) saveVersion(db, chat, 'chat')
       const cursor = advanceChat(db, chat, null)
       db.prepare('DELETE FROM messages WHERE chat_id=?').run(chat.id)
       const deleted = db
@@ -128,6 +137,7 @@ export function applyRemoval(db: DatabaseSync, chat: ChatCursor, target: Removal
               .get(chat.id, root)
       if (alternative?.id) leaf = Number(alternative.id)
     }
+    saveVersion(db, chat, target.mode, root)
     const cursor = advanceChat(db, chat, leaf)
     if (target.mode === 'messages') splice(db, chat.id, root, target.ids)
     else

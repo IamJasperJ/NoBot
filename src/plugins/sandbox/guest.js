@@ -49,6 +49,7 @@
     'use',
     'addPrompt',
     'addAsyncPrompt',
+    'registerProgram',
     'registerCommand',
     'registerMacro',
     'registerTokenCounter',

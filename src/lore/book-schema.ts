@@ -1,3 +1,19 @@
+// 人设在每个世界可绑定一本世界书，角色绑定仍仅对发言角色生效。
+export const personaBookSchema = `
+  CREATE TABLE IF NOT EXISTS persona_lorebooks (
+    world_id INTEGER NOT NULL,
+    character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+    book_id TEXT NOT NULL,
+    PRIMARY KEY(world_id,character_id),
+    FOREIGN KEY(book_id,world_id) REFERENCES lorebooks(id,world_id) ON DELETE CASCADE
+  ) STRICT, WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS personas_by_book ON persona_lorebooks(book_id);
+  CREATE TRIGGER IF NOT EXISTS unlink_persona_books AFTER DELETE ON world_characters
+  BEGIN
+    DELETE FROM persona_lorebooks WHERE world_id=OLD.world_id AND character_id=OLD.character_id;
+  END;
+`
+
 export const bookSchema = `
   CREATE TABLE IF NOT EXISTS card_book_filters (
     world_id INTEGER NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
@@ -22,6 +38,7 @@ export const bookSchema = `
   ) STRICT;
   CREATE INDEX IF NOT EXISTS books_by_world ON lorebooks(world_id,updated_at DESC,id);
   CREATE INDEX IF NOT EXISTS books_by_name ON lorebooks(world_id,name);
+  ${personaBookSchema}
   CREATE TABLE IF NOT EXISTS character_lorebooks (
     world_id INTEGER NOT NULL,
     character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,

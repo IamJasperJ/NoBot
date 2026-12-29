@@ -18,7 +18,7 @@ import { promptRole } from '../prompt/preset.ts'
 import { finish } from '../prompt/work.ts'
 import { transaction } from '../storage/database.ts'
 import { DEFAULT_WORLD_ID } from '../worlds/world.ts'
-import { promptEntries } from './book-view.ts'
+import { activePersona, promptEntries } from './book-view.ts'
 import type { LoreVectorIndex } from './vectors.ts'
 
 const words = z
@@ -83,6 +83,7 @@ export const entrySchema = z.strictObject({
 export type LoreEntry = z.infer<typeof entrySchema>
 export interface StoredEntry extends LoreEntry {
   bookActors?: readonly string[]
+  bookPersona?: string
   bookBudget?: Readonly<{ id: string; tokens: number }>
   id: string
   worldId: number
@@ -205,7 +206,7 @@ export { matchLore } from './activation.ts'
 // Stores sharing a connection must invalidate the same cache on write.
 const lastRead = new WeakMap<
   DatabaseSync,
-  { worldId: number; chatId?: number; actors: string; version: number; entries: StoredEntry[] }
+  { worldId: number; chatId?: number; actors: string; persona: string | null; version: number; entries: StoredEntry[] }
 >()
 
 export class LoreStore {
@@ -246,6 +247,7 @@ export class LoreStore {
           bookBudget: Object.freeze({ id: String(row.book_id), tokens: row.card_budget }),
         }),
         ...(row.actors && { bookActors: JSON.parse(String(row.actors)) as string[] }),
+        ...(row.persona && { bookPersona: String(row.persona) }),
         ...entrySchema.parse(JSON.parse(String(row.definition))),
       }
       if (actors !== undefined) {
@@ -268,13 +270,19 @@ export class LoreStore {
     const actors = JSON.stringify(speakers)
     if (chat && chat.worldId !== worldId) throw new DomainError('CHAT_WORLD_MISMATCH')
     if (this.db.isTransaction) return finish(this.read(worldId, chat, actors))
-    const version = Number(this.db.prepare('PRAGMA data_version').get()?.data_version)
+    // 切换人设可能改变书目，即使发言人没变也需重新判断。
+    const state = this.db
+      .prepare(`SELECT data_version,${activePersona} AS persona FROM pragma_data_version`)
+      .get({ chat: chat?.id ?? null })!
+    const version = Number(state.data_version)
+    const persona = state.persona === null ? null : String(state.persona)
     const cache = lastRead.get(this.db)
     if (
       cache &&
       cache.worldId === worldId &&
       cache.chatId === chat?.id &&
       cache.version === version &&
+      cache.persona === persona &&
       cache.actors === actors
     )
       return cache.entries
@@ -283,7 +291,8 @@ export class LoreStore {
     const entries = yield* this.read(worldId, chat, actors)
     Object.freeze(entries)
     // A local write can invalidate the cache while this snapshot is being decoded.
-    if (changes.get()?.n === start) lastRead.set(this.db, { worldId, chatId: chat?.id, actors, version, entries })
+    if (changes.get()?.n === start)
+      lastRead.set(this.db, { worldId, chatId: chat?.id, actors, persona, version, entries })
     return entries
   }
 

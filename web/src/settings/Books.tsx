@@ -16,7 +16,8 @@ import { type Book, BookList, CardBudget, Management, scoped, scopeLabels } from
 import { Drawer, Toggle } from './controls.tsx'
 import { EntryFields } from './LoreFields.tsx'
 import { FilterMapping, ImportIssues, readLoreFile } from './LoreVisibility.tsx'
-import { CharacterLinks, RelatedBooks } from './RelatedBooks.tsx'
+import { usePersonaBook } from './PersonaBook.tsx'
+import { AudienceLinks, RelatedBooks } from './RelatedBooks.tsx'
 import './books.css'
 
 type Page = ReturnType<BookLibrary['page']>
@@ -514,6 +515,7 @@ export function Books({ props, back, initial }: { props: PanelProps; back: () =>
   const confirm = useConfirm()
   const { world, chat, busy, onError } = props
   const { run, pending } = useAction(props, 'books')
+  const personaBook = usePersonaBook(props)
   const base = `/worlds/${world.world.id}/books`
   const [selected, select] = useState<string | undefined>(initial)
   const [worldOnly, setWorldOnly] = useState(false)
@@ -529,7 +531,7 @@ export function Books({ props, back, initial }: { props: PanelProps; back: () =>
   const book = showWorld ? worldBooks.data?.find((b) => b.id === selected && b.revision === active?.revision) : active
   const error = list.error ?? worldBooks.error
   const loading = list.isFetching || worldBooks.isFetching
-  const disabled = busy || pending || loading
+  const disabled = busy || pending || personaBook.pending || loading
   const chatId = showWorld ? undefined : chat?.cursor.id
   const path = `${base}/${selected}`
   function link(chat: number | null, enabled: boolean) {
@@ -631,7 +633,7 @@ export function Books({ props, back, initial }: { props: PanelProps; back: () =>
           path={path}
           chatId={chatId}
           book={book}
-          loading={pending || loading}
+          loading={pending || personaBook.pending || loading}
           props={props}
         >
           {book.cardId && (
@@ -672,13 +674,25 @@ export function Books({ props, back, initial }: { props: PanelProps; back: () =>
               </small>
             )}
             <Drawer title={`${t('关联角色')} · ${book.actors.length}`}>
-              <CharacterLinks
+              <AudienceLinks
                 cast={world.cast}
-                actors={book.actors}
+                ids={book.actors}
                 disabled={disabled}
                 change={(actor, enabled) =>
                   run(() => request(`${path}/characters/${actor}`, 'PUT', { revision: book.revision, enabled }))
                 }
+              />
+            </Drawer>
+            <Drawer title={`${t('关联人设')} · ${book.personas.length}`}>
+              <AudienceLinks
+                persona
+                cast={world.cast}
+                ids={book.personas}
+                disabled={disabled}
+                change={(persona, enabled) => {
+                  const previous = list.data.find((item) => item.personas.includes(persona))
+                  void personaBook.change(persona, previous, enabled ? book : undefined)
+                }}
               />
             </Drawer>
             {dual && (
@@ -754,7 +768,9 @@ export function Books({ props, back, initial }: { props: PanelProps; back: () =>
               <BookExport path={path} chatId={chatId} props={props} disabled={pending || loading} />
               <button
                 type="button"
-                disabled={disabled || book.worldLinked || book.links > 0 || book.actors.length > 0}
+                disabled={
+                  disabled || book.worldLinked || book.links > 0 || book.actors.length > 0 || book.personas.length > 0
+                }
                 className="danger"
                 onClick={async () => {
                   const message = book.hasOverrides ? '确认删除原书及所有已停用的覆写？' : '确认删除这本世界书？'

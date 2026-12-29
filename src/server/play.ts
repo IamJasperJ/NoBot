@@ -2,6 +2,7 @@ import type { Hono } from 'hono'
 import { z } from 'zod'
 import { DomainError } from '../i18n/index.ts'
 import { parseCommand } from '../play/commands.ts'
+import { executeProgram } from '../play/program.ts'
 import { checkpointName, lineText, manualLine, summaryText } from '../play/schema.ts'
 import { cursor, id, input, key, rev, type Services, uuid } from './input.ts'
 
@@ -61,6 +62,12 @@ export function playRoutes(app: Hono, services: Services) {
     const { revision, line } = await input(c, z.strictObject({ revision: rev, line: manualLine }))
     return c.json(play.append(cursor(c, services, revision), line), 201)
   })
+  app.get(`${root}/commands`, (c) => {
+    const chat = cursor(c, services)
+    const target = { worldId: chat.worldId, chatId: chat.id }
+    const programs = store.hooks.snapshot().matching('program', target)
+    return c.json(programs.map(({ id, example }) => ({ name: id!, example })))
+  })
   app.post(`${root}/commands`, async (c) => {
     const data = await input(
       c,
@@ -79,7 +86,8 @@ export function playRoutes(app: Hono, services: Services) {
         ? data.command
         : store.options(chat).quickReplies.find((item) => item.label === data.quickReply)?.text
     if (!template) throw new DomainError('QUICK_REPLY_NOT_FOUND')
-    const action = parseCommand(store, chat, template, 'input' in data ? data.input : undefined)
+    const command = parseCommand(store, chat, template, 'input' in data ? data.input : undefined)
+    const action = command.type === 'program' ? executeProgram(store, chat, command, command.input) : command
     switch (action.type) {
       case 'line':
         return c.json(play.append(chat, action.line, true), 201)
@@ -88,7 +96,10 @@ export function playRoutes(app: Hono, services: Services) {
       case 'checkpoint':
         return c.json(play.mark(chat, action.name), 201)
       case 'visibility':
-        return c.json({ cursor: play.visibility(chat, action.id, action.excluded) })
+        return c.json({ cursor: play.visibility(chat, action.target, action.excluded) })
+      case 'completed':
+        c.header('Cache-Control', 'no-store')
+        return c.json(action)
       case 'run':
         // Only POST /runs starts generation, after the client has prepared its script context.
         c.header('Cache-Control', 'no-store')

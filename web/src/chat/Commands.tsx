@@ -2,7 +2,7 @@ import { faArrowDown, faArrowUp, faPlus, faTrashCan } from '@fortawesome/free-so
 import { useEffect, useRef, useState } from 'react'
 import { commandRun, type Operation } from '../../../shared/generation.ts'
 import type { QuickReply } from '../../../src/play/schema.ts'
-import { type Chat, chatPath, request, sendRequest } from '../api.ts'
+import { type Chat, chatPath, request, sendRequest, useData } from '../api.ts'
 import { useConfirm } from '../Confirm.tsx'
 import { Icon, IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
@@ -12,20 +12,20 @@ import './commands.css'
 
 // Help is descriptive only. The service resolves macros, participant names and effects.
 const examples = [
-  ['/ask', '提问并生成回复'],
+  ['/ask', '提问，可用 name= 指定角色'],
   ['/send', '只写入玩家台词'],
   ['/sendas', '写入指定角色的台词'],
   ['/sys', '写入旁白'],
   ['/narrator', '写入旁白'],
   ['/comment', '写入私密批注'],
-  ['/trigger', '让角色接话，可追加角色名'],
+  ['/trigger', '让角色接话，可用角色名或从 0 开始的序号'],
   ['/continue', '续写最后一条回复'],
   ['/regenerate', '重新生成，可追加消息编号'],
   ['/auto', '自动接话，指定 1 到 8 条'],
   ['/impersonate', '代拟我的台词'],
   ['/summarize', '生成摘要草稿'],
-  ['/hide', '按消息编号排除上下文'],
-  ['/unhide', '按消息编号恢复上下文'],
+  ['/hide', '隐藏楼层或范围，如 0-2，可用 name= 筛选'],
+  ['/unhide', '恢复楼层或范围，如 0-2，可用 name= 筛选'],
   ['/checkpoint', '以指定名称创建检查点'],
   ['/setvar', '设置变量，填写变量名和值'],
   ['/delvar', '删除指定变量'],
@@ -33,6 +33,7 @@ const examples = [
 const branchCommands = new Set(['/checkpoint', '/regenerate'])
 type Choice = 'command' | 'quick' | 'edit'
 type Props = {
+  notify: (message: string) => void
   task: DialogTask
   invalidateHistory: () => void
   chat: Chat
@@ -45,6 +46,7 @@ type Props = {
   literal: () => void
 }
 export function Commands({
+  notify,
   task,
   invalidateHistory,
   chat,
@@ -66,6 +68,7 @@ export function Commands({
   const [input, fill] = useState('')
   const [replies, set] = useState<QuickReply[]>(saved)
   const path = chatPath(chat)
+  const programs = useData<{ name: string; example?: string }[]>(tab === 'command' ? `${path}/commands` : null)
   const resolving = useRef<AbortController | null>(null)
   useEffect(() => () => resolving.current?.abort(), [path])
   const { pending, submit, problem } = task
@@ -107,6 +110,7 @@ export function Commands({
         await refresh()
         // Non-append commands may change visibility or variables on pages outside the current window.
         if (response.status === 200) invalidateHistory()
+        if (result.type === 'completed' && result.result) notify(result.result)
       }
       close()
     })
@@ -148,7 +152,22 @@ export function Commands({
                   </button>
                 ))}
             </div>
+            <small>{t('楼层从 0 开始，含隐藏消息，不含私密批注。省略楼层取最后一条。按编号操作请用 id=。')}</small>
           </details>
+          {programs.error && <small role="alert">{programs.error.message || t('读取失败，请重试。')}</small>}
+          {!!programs.data?.length && (
+            <details>
+              <summary>{t('插件命令')}</summary>
+              <div className="command-catalog">
+                {programs.data.map(({ name, example }) => (
+                  <button key={name} type="button" onClick={() => insert(`/${name}`)}>
+                    <code>/{name}</code>
+                    {example && <span>{example}</span>}
+                  </button>
+                ))}
+              </div>
+            </details>
+          )}
           <small>{t('只有点击执行才会运行命令。普通文字将作为提问发送给模型。')}</small>
         </>
       )}

@@ -10,6 +10,7 @@ import { Conflict, DomainError } from '../i18n/index.ts'
 import { chatMacros } from '../macros/chat.ts'
 import { transaction } from '../storage/database.ts'
 import { worldRules } from '../worlds/world.ts'
+import { locate, type Selection } from './floors.ts'
 import { checkpointName, type ManualLine, manualLine, summaryText } from './schema.ts'
 
 type Advance = (chat: ChatCursor, leaf: number | null, change: ChatChange, messageId?: number) => ChatCursor
@@ -79,14 +80,16 @@ export class PlayStore {
     })
   }
 
-  visibility(chat: ChatCursor, id: number, excluded: boolean) {
+  visibility(chat: ChatCursor, target: number | Selection, excluded: boolean) {
     return transaction(this.db, () => {
-      const row = this.db
-        .prepare(`UPDATE messages SET excluded=$excluded
-        WHERE chat_id=$chat AND id=$id AND kind<>'comment'`)
-        .run({ chat: chat.id, id, excluded: Number(excluded) })
-      if (!row.changes) throw new DomainError('MESSAGE_UNAVAILABLE')
-      return this.advance(chat, chat.leaf, 'visibility', id)
+      // 按 ID 编辑时可以定位已有备选。按楼层操作只允许访问当前路径。
+      const ids = typeof target === 'number' ? [target] : locate(this.db, chat, target)
+      const result = this.db
+        .prepare(`UPDATE messages SET excluded=? WHERE chat_id=? AND kind<>'comment'
+          AND id IN (SELECT value FROM json_each(?))`)
+        .run(Number(excluded), chat.id, JSON.stringify(ids))
+      if (Number(result.changes) !== ids.length) throw new DomainError('MESSAGE_UNAVAILABLE')
+      return this.advance(chat, chat.leaf, 'visibility', ids.length === 1 ? ids[0] : undefined)
     })
   }
 
@@ -133,6 +136,7 @@ export class PlayStore {
         LEFT JOIN message_sources s ON s.message_id=m.id WHERE m.id=?`)
         .get(chat.leaf)
       const packed = extendReply(readSteps(old?.transcript), reply.steps, reply.separator)
+      this.db.prepare('UPDATE messages SET content=? WHERE chat_id=? AND id=?').run(packed.text, chat.id, chat.leaf)
       if (old && (old.original != null || reply.original !== undefined)) {
         const source =
           String(old.original ?? old.content) +
@@ -143,7 +147,6 @@ export class PlayStore {
         this.writer.updateSource(chat.leaf!, source)
       }
       const next = this.advance(chat, chat.leaf, 'extended', chat.leaf ?? undefined)
-      this.db.prepare('UPDATE messages SET content=? WHERE chat_id=? AND id=?').run(packed.text, chat.id, chat.leaf)
       this.db
         .prepare('UPDATE reply_steps SET transcript=?,info=? WHERE message_id=?')
         .run(packed.transcript, packed.info, chat.leaf)

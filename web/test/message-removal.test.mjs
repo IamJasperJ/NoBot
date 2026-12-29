@@ -29,7 +29,8 @@ async function setup(t, story) {
     await cancel.waitFor()
     assert.ok(await cancel.evaluate((el) => el === document.activeElement))
     const text = await dialog.innerText()
-    if (accept) await button('永久删除', dialog).click()
+    assert.match(text, /历史会话 → 会话版本/)
+    if (accept) await button('确认删除', dialog).click()
     else await page.keyboard.press('Escape')
     await dialog.waitFor({ state: 'detached' })
     return text

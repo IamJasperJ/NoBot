@@ -83,15 +83,23 @@ export interface Stages {
   asyncPrompt: (event: Readonly<PromptContext>, signal: AbortSignal) => Promise<Result<PromptContribution>>
   toolDefinition: ReturnType<typeof defineTool>
   macro: Filter<Chat & { characterId: string | null; name: string; args: readonly string[] }, string>
+  program: Filter<Chat & { source: string }, import('../play/program.ts').Program | null>
   command: Filter<Chat & { name: string; text: string }, CustomAction>
   request: Guard<Running & { model: string; request: number; tokens: number }>
   tool: Guard<Running & { name: string }>
   commit: Guard<Running & { text: string }>
 }
-export type NamedStage = 'toolDefinition' | 'macro' | 'command' | 'prompt' | 'asyncPrompt'
+export type NamedStage = 'toolDefinition' | 'macro' | 'command' | 'program' | 'prompt' | 'asyncPrompt'
 export type Stage = keyof Stages
 export type Unsubscribe = () => void
-export type Registration<T> = { order: number; callback: T; scope: HookScope; remove: Unsubscribe; id?: string }
+export type Registration<T> = {
+  order: number
+  callback: T
+  scope: HookScope
+  remove: Unsubscribe
+  id?: string
+  example?: string
+}
 
 export function subscribe<T>(set: Set<Registration<T>>, callback: T, scope: HookScope, order: number) {
   const { signal } = scope

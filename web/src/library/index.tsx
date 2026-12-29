@@ -32,6 +32,7 @@ import { drafts } from '../chat/drafts.ts'
 import { Icon, IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
 import { people } from '../queries/resources.ts'
+import { PersonaBook } from '../settings/PersonaBook.tsx'
 import { Card } from './Card.tsx'
 import { cardFiles, useCardImport } from './CardImport.tsx'
 import { Avatar, type Face, Listing, Pagination, start } from './controls.tsx'
@@ -105,7 +106,7 @@ function ConfirmRemoval({
                     <input type="checkbox" checked={include} onChange={(e) => toggle(e.target.checked)} />
                     {t('同时删除关联单聊及其全部分支')} · {data.direct}
                   </label>
-                  <small>{t('仅包括该角色作为唯一 AI 的单聊。单聊绑定的地点和地标也会删除。')}</small>
+                  <small>{t('仅包括该角色作为唯一 AI 的单聊。单聊的所有版本、关联地点和地标也会永久删除。')}</small>
                 </>
               )}
               {data.chats > 0 && <small>{t('群聊始终保留。保留的会话中，历史消息和原署名不变。')}</small>}
@@ -164,18 +165,14 @@ export function Personas(props: PanelProps) {
   return <People {...props} persona editor={editor} edit={edit} />
 }
 
-function CurrentPersona({
-  world,
-  chat,
-  app,
-  edit,
-  clear,
-  disabled,
-}: Pick<PanelProps, 'world' | 'chat' | 'app'> & {
-  edit: (id: string) => void
-  clear: () => void
-  disabled: boolean
-}) {
+function CurrentPersona(
+  props: PanelProps & {
+    edit: (id: string) => void
+    clear: () => void
+    disabled: boolean
+  },
+) {
+  const { world, chat, app, edit, clear, disabled } = props
   const t = useT()
   const human = chat?.members.find((m) => m.controller === 'human')
   const id = chat ? human?.characterId : app.settings.defaultPersona
@@ -205,6 +202,7 @@ function CurrentPersona({
           <textarea readOnly rows={8} value={profile?.description ?? ''} placeholder={t('暂无描述')} />
         </label>
       )}
+      {person && <PersonaBook props={props} persona={person.id} disabled={disabled} />}
       <h4 className="standout">{t('人设选择')}</h4>
       <small>{chat ? t('点选本次人设。星标设为新对话的默认人设。') : t('点选或取消默认人设。')}</small>
       {chat && (

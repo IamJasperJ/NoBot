@@ -1,5 +1,5 @@
 import type { RegexRule } from '../../shared/regex.ts'
-import type { ProjectionRule } from './apply.ts'
+import { type ProjectionRule, targets } from './apply.ts'
 
 type Section = {
   name: string
@@ -26,7 +26,7 @@ function delimiter(pattern: string, flags: string) {
 export function streamSections(rules: readonly (RegexRule | ProjectionRule)[]) {
   const sections: Section[] = []
   for (const rule of rules) {
-    if (rule.role === 'user' || ('minDepth' in rule && rule.minDepth)) continue
+    if (!targets(rule, 'assistant') || rule.minDepth) continue
     const name = delimiter(rule.pattern, rule.flags)
     if (!name) continue
     const speakerId = 'speakerId' in rule ? rule.speakerId : undefined

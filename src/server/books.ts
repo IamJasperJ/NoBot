@@ -16,6 +16,10 @@ const create = bookDetails
   })
   .refine(({ book, characterId }) => book === undefined || characterId === undefined)
 const version = z.strictObject({ revision: id })
+const bookRef = version.extend({ id: key }).nullable()
+const personaLink = z
+  .strictObject({ previous: bookRef, next: bookRef })
+  .refine(({ previous, next }) => !!(previous || next))
 const page = z.object({
   q: z.string().trim().max(500).default(''),
   limit: pageSize,
@@ -70,6 +74,16 @@ export function bookRoutes(app: Hono, { store, bookImports }: Services) {
   app.put(`${path}/characters/:card`, async (c) => {
     const { revision, enabled } = await input(c, version.extend({ enabled: z.boolean() }))
     return c.json(books.linkCharacter(worldId(c), uuid(c), revision, uuid(c, 'card'), enabled))
+  })
+  app.get(`${base}/personas`, (c) => {
+    const world = worldId(c)
+    store.worlds.get(world)
+    return c.json(books.personaChoices(world))
+  })
+  app.put(`${base}/personas/:card`, async (c) => {
+    const { previous, next } = await input(c, personaLink)
+    books.linkPersona(worldId(c), uuid(c, 'card'), previous, next)
+    return c.json({ ok: true })
   })
   app.post(`${base}/cards/:card/related`, async (c) => {
     const { key, enabled } = await input(c, z.strictObject({ key: z.string().length(64), enabled: z.boolean() }))

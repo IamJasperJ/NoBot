@@ -27,6 +27,7 @@ import { regexRoutes } from './regex.ts'
 import { settingsRoutes } from './settings.ts'
 import { themeRoutes } from './themes.ts'
 import { variableRoutes } from './variables.ts'
+import { versionRoutes } from './versions.ts'
 import { worldRoutes } from './worlds.ts'
 
 export function bootstrap(store: ChatStore) {
@@ -76,6 +77,7 @@ export function createWorkspace(store: ChatStore, downloader = createDownloader(
   atlasRoutes(app, services)
   worldRoutes(app, services)
   chatRoutes(app, services)
+  versionRoutes(app, services)
   groupRoutes(app, services)
   loreRoutes(app, services)
   macroRoutes(app, services)

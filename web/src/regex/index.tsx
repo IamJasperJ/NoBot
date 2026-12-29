@@ -13,11 +13,18 @@ import './rules.css'
 const macroModes = ['原样匹配', '直接替换宏', '转义后替换宏'] as const
 const scopes = { display: '仅显示', context: '模型上下文' }
 const cardScopes = { ...scopes, both: '显示和模型上下文' }
-const roles = { both: '玩家和角色', user: '玩家消息', assistant: '角色消息' }
+const roles = {
+  both: '玩家和角色',
+  user: '玩家消息',
+  assistant: '角色消息',
+  command: '命令文本',
+  world: '世界书条目',
+  reasoning: '公开推理片段',
+}
 const problems = {
   interactive: '包含交互脚本，无法在此运行。',
   invalid: '规则格式或表达式无效。',
-  placement: '仅支持玩家和角色消息。',
+  placement: '该规则没有可用的执行位置。',
   macro: '包含不支持的宏。',
   limit: '规则超出长度或数量限制。',
 }
@@ -129,7 +136,9 @@ function CardRules({
                   {rule.name}
                   <br />
                   <small>
-                    {rule.problem ? t(problems[rule.problem]) : `${t(cardScopes[rule.scope])} · ${t(roles[rule.role])}`}
+                    {rule.problem
+                      ? t(problems[rule.problem])
+                      : `${t(cardScopes[rule.scope])} · ${rule.sources.map((source) => t(roles[source])).join(' / ')}`}
                     {rule.partial && ` · ${t('仅在支持的位置生效')}`}
                     {!rule.defaultEnabled && !rule.problem && ` · ${t(preset ? '预设已停用' : '原卡已停用')}`}
                     {rule.richText &&
@@ -340,8 +349,44 @@ function Rules({ path, props }: { path: string; props: PanelProps }) {
           {t('规则名称')}
           <input value={rule.name} required maxLength={80} onChange={(e) => update({ name: e.target.value })} />
         </label>
-        <Choice label={t('应用位置')} options={scopes} value={rule.scope} change={(scope) => update({ scope })} />
-        <Choice label={t('消息来源')} options={roles} value={rule.role} change={(role) => update({ role })} />
+        {rule.role === 'world' ? (
+          <label className="field">
+            {t('应用位置')}
+            <select disabled value="context">
+              <option value="context">{t(scopes.context)}</option>
+            </select>
+          </label>
+        ) : (
+          <Choice label={t('应用位置')} options={scopes} value={rule.scope} change={(scope) => update({ scope })} />
+        )}
+        <Choice
+          label={t('消息来源')}
+          options={roles}
+          value={rule.role}
+          change={(role) => update({ role, scope: role === 'world' ? 'context' : rule.scope })}
+        />
+        {rule.role === 'world' && <small>{t('只处理已激活的条目。仅按深度插入的条目受深度限制。')}</small>}
+        {rule.role === 'command' && (
+          <small>{t('处理旁白、手写角色台词和批注。/ask 先应用命令规则，再应用玩家规则。批注只用于显示。')}</small>
+        )}
+        {rule.role === 'reasoning' && (
+          <small>{t('只处理公开回复中成对的 <think> 或 <reasoning> 标签内的文字。')}</small>
+        )}
+        <div className="regex-options">
+          {(['minDepth', 'maxDepth'] as const).map((key) => (
+            <label key={key} className="field">
+              {t(key === 'minDepth' ? '最小深度' : '最大深度')}
+              <input
+                type="number"
+                min={0}
+                max={10000}
+                placeholder={t('不限')}
+                value={rule[key] ?? ''}
+                onChange={(e) => update({ [key]: e.target.value === '' ? undefined : Number(e.target.value) })}
+              />
+            </label>
+          ))}
+        </div>
         <label className="field">
           {t('匹配表达式')}
           <textarea

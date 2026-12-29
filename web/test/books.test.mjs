@@ -67,6 +67,44 @@ async function createBook({ click, field, pane, row, link }) {
   await row('LIGHTHOUSE_NOTE').waitFor()
 }
 
+test('Persona and library panels share a world-specific book without silently exposing a private card', async (t) => {
+  const { page, base, post } = await fixture(t)
+  const player = await post('/characters', {
+    name: 'Lin',
+    characterBook: { name: 'Private', entries: [{ constant: true, content: 'SECRET' }] },
+  })
+  const guide = await post('/characters', { name: 'Guide' })
+  const journal = await post('/worlds/1/books', { name: 'Journal' })
+  await post('/worlds/1/chats', { roster: { actors: [guide.id], player: player.id, muted: [] }, options: {} })
+  const library = async () => (await apiFetch(`${base}/api/worlds/1/books`)).json()
+  const card = (await library()).find((book) => book.cardId === player.id)
+  await page.goto(base)
+  const open = (name) => page.locator('nav').getByRole('button', { name, exact: true }).click()
+  await open('我的人设')
+  const selector = page.getByRole('combobox', { name: '人设世界书' })
+  assert.equal(await selector.inputValue(), '')
+  await selector.selectOption(card.id)
+  await answer(page, '绑定人设世界书 · Private', '取消')
+  assert.equal(await selector.inputValue(), '')
+  assert.ok((await library()).every((book) => book.personas.length === 0))
+  await selector.selectOption(journal.id)
+  await page.getByText('人设世界书已更新').waitFor()
+  assert.equal(await selector.inputValue(), journal.id)
+  await open('世界书')
+  const pane = page.getByRole('complementary', { name: '世界书', exact: true })
+  await pane.getByRole('button', { name: /Journal.*关联人设/ }).click()
+  await pane.locator('summary').filter({ hasText: '关联人设 · 1' }).click()
+  const toggle = pane.getByRole('checkbox', { name: 'Lin', exact: true })
+  assert.ok(await toggle.isChecked())
+  const remove = pane.getByRole('button', { name: '删除世界书' })
+  assert.ok(await remove.isDisabled())
+  await toggle.click()
+  await pane.locator('summary').filter({ hasText: '关联人设 · 0' }).waitFor()
+  assert.ok(await remove.isEnabled())
+  assert.equal(await selector.inputValue(), '')
+  assert.deepEqual((await library()).find((b) => b.id === card.id).actors, [player.id])
+})
+
 test('A named worldbook is linked explicitly and a separately edited copy never alters its source', async (t) => {
   const ui = await library(t)
   const { page, pane, list, preview, click, field, row, link, worldLink } = ui

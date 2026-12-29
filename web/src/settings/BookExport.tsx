@@ -19,6 +19,7 @@ const notices: Record<ExportNotice, string> = {
   budget: 'World Info 不使用单本世界书预算，请在目标预设中检查总预算。',
   filters: '已保留原始角色、人设或标签标识，请在目标端核对对应关系。',
   actor: '独立文件不包含本地角色关联，请在目标端将书绑定给对应角色。',
+  persona: '独立文件不包含本地人设关联，请在目标端重新绑定。',
   regexCase: '未指定大小写的正则将使用默认的不区分大小写模式。',
 }
 

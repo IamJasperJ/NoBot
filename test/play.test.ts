@@ -67,7 +67,7 @@ test('Offline dialogue and narration keep comments out of prompts and exports', 
   await command('/sendas name="Alice" 请进。')
   await command('/comment 暗线：雾港')
   const comment = current().leaf!
-  await command(`/unhide ${comment}`, 400)
+  await command(`/unhide id=${comment}`, 400)
   await command('/sendas name=陌生人 你好', 400)
   await command('/unknown', 400)
   assert.equal(mock.state.callCount, 0)
@@ -95,7 +95,7 @@ test('Hidden messages stay out of lore scans and summary requests', async (t) =>
   const show = () => JSON.stringify(new ChatSession(store, current()).preview(model, { type: 'follow' }).messages)
   assert.match(show(), /藏在架子后的地图/)
   const before = current().revision
-  await command(`/hide ${id}`, 200)
+  await command(`/hide id=${id}`, 200)
   assert.equal((await call(`/messages/${id}`, 'PATCH', { revision: before, excluded: false })).status, 409)
   assert.doesNotMatch(show(), /暗门|藏在架子后的地图/)
   mock.setResponses([
@@ -105,7 +105,7 @@ test('Hidden messages stay out of lore scans and summary requests', async (t) =>
     },
   ])
   await new ChatSession(store, current()).summarize(model)
-  await command(`/unhide ${id}`, 200)
+  await command(`/unhide id=${id}`, 200)
   assert.match(show(), /藏在架子后的地图/)
 })
 
@@ -355,12 +355,78 @@ test('Quick replies execute only the selected command and treat macro input and 
 test('Resolved commands do not start generation or cross chat revisions', async (t) => {
   const { command, current, api, call, mock } = setup(t)
   const intent = commandRun.parse(await command('/ask Hello {{char}}', 200))
-  assert.deepEqual(intent.operation, { type: 'ask', text: 'Hello Alice', expanded: true })
+  assert.deepEqual(intent.operation, { type: 'ask', text: 'Hello Alice', expanded: true, commandInput: true })
   assert.equal(api.jobs.current(current()), undefined)
   await command('/send Changed')
   assert.equal((await call('/runs', 'POST', { revision: intent.revision, operation: intent.operation })).status, 409)
   assert.equal(mock.state.callCount, 0)
 })
+test('An explicit ask projects command then player text across speakers, forks and restores without rewriting input', async (t) => {
+  const { store, current, command, generate, mock, db } = setup(t)
+  const chat = store.configure(current(), { mode: 'all' })
+  let revision = 0
+  for (const scope of ['display', 'context'] as const) {
+    const base = { flags: 'g', enabled: true, scope }
+    store.regex.change(chat, revision++, undefined, {
+      ...base,
+      name: 'Player',
+      role: 'user',
+      pattern: '(seed|phase)',
+      replacement: `$1-${scope}`,
+      priority: 1,
+    })
+    store.regex.change(chat, revision++, undefined, {
+      ...base,
+      name: 'Command',
+      role: 'command',
+      pattern: 'seed',
+      replacement: 'phase',
+      priority: 2,
+    })
+  }
+  await command('/send seed')
+  const ask = await command('/ask seed', 200)
+  const unregister = store.hooks.registerProgram('script', ({ source }) => [{ type: 'generate', text: source }])
+  const program = commandRun.parse(await command('/script seed', 200))
+  unregister()
+  assert.partialDeepStrictEqual(program.operation, { type: 'ask', text: 'seed', commandInput: true })
+  const bodies: string[][] = []
+  mock.setResponses(
+    ['First', 'Second'].map((value) => (ctx) => {
+      bodies.push(ctx.messages.filter((m) => m.role === 'user').map((m) => contentText(m.content)))
+      return say(value)
+    }),
+  )
+  assert.equal((await generate(ask)).phase, 'completed')
+  assert.equal(bodies.length, 2)
+  for (const body of bodies) assert.match(body.join(' '), /seed-context.*phase-context/)
+  const source = current()
+  const check = async (cursor: ChatCursor) => {
+    const players = store.timeline.page(cursor).filter((m) => m.role === 'user')
+    assert.deepEqual(
+      players.map((m) => m.content),
+      ['seed', 'seed'],
+    )
+    assert.deepEqual(
+      players.map((m) => m.displayContent),
+      ['seed-display', 'phase-display'],
+    )
+    for (const mode of ['visible', 'full'] as const) {
+      const preview = await new ChatSession(store, cursor, null, mode).previewAsync(model, {
+        type: 'ask',
+        text: 'seed',
+      })
+      assert.match(preview.messages.map((m) => m.content).join(' '), /seed-context.*phase-context.*seed-context/)
+    }
+  }
+  await check(source)
+  await check(await store.files.fork(source))
+  const version = store.saveVersion(source)
+  store.remove(source)
+  await check(await store.files.restore({ world: 1, version, title: 'Restored' }))
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
+})
+
 test('Alternate greetings preserve personas and branches and are limited to the default world', async (t) => {
   const { store, a, call, command, current, roster } = setup(t)
   store.characters.update(a.id, { alternateGreetings: ['欢迎回来，{{user}}。'] })
@@ -387,4 +453,107 @@ test('Alternate greetings preserve personas and branches and are limited to the 
   for (const id of [...roster.actors, roster.player]) store.cast.add(world.id, id)
   const isolated = store.start(world.id, roster)
   assert.equal((await call('/greetings', 'POST', { revision: isolated.revision, index: 0 }, isolated)).status, 400)
+})
+
+test('Command floors keep hidden rows, omit private comments and never cross a branch', async (t) => {
+  const { command, current, store, call } = setup(t)
+  await command('/send Start')
+  const first = current().leaf!
+  await command('/sendas name=Alice Another branch')
+  const sibling = current().leaf!
+  store.switchTo(current(), first, false)
+  await command('/comment private')
+  await command('/sendas name=Alice Hello')
+  await command('/send Again')
+  const visible = () =>
+    store.timeline
+      .page(current())
+      .filter((m) => !m.excluded)
+      .map((m) => m.content)
+  const before = current().revision
+  await command('/hide name="{{user}}" 0-2', 200)
+  assert.equal(current().revision, before + 1)
+  assert.deepEqual(visible(), ['Hello'])
+  assert.equal((await call('/commands', 'POST', { revision: before, command: '/unhide 0-2' })).status, 409)
+  for (const cmd of [
+    '/unhide 2-1',
+    '/hide 0-3',
+    '/unhide id=1 2',
+    '/hide name=Alice name=云 0-2',
+    '/hide 1 | /send Oops',
+    '/send Test | /unknown',
+    '/hide nope',
+    `/hide id=${sibling}`,
+  ]) {
+    await command(cmd, 400)
+  }
+  assert.equal(current().revision, before + 1)
+  assert.deepEqual(visible(), ['Hello'])
+  await command('/unhide 0-2', 200)
+  assert.deepEqual(visible(), ['Start', 'Hello', 'Again'])
+  await command('/hide 1-2', 200)
+  assert.deepEqual(visible(), ['Start'])
+  await command('/unhide 1-2', 200)
+  await command('/hide', 200)
+  await command('/hide 0', 200)
+  assert.deepEqual(visible(), ['Hello'])
+  await command('/unhide', 200)
+  assert.deepEqual(visible(), ['Hello', 'Again'])
+  await command(`/unhide id=${first}`, 200)
+  assert.deepEqual(visible(), ['Start', 'Hello', 'Again'])
+})
+
+test('Only literal arguments select a speaker or a command', async (t) => {
+  const { command, current, store } = setup(t)
+  const actor = store.participants.summary(current()).find((p) => p.data.name === '小白')!
+  const ask = commandRun.parse(await command('/ask name="小白" Hello {{char}}', 200))
+  assert.deepEqual(ask.operation, {
+    type: 'ask',
+    target: actor.id,
+    text: 'Hello 小白',
+    expanded: true,
+    commandInput: true,
+  })
+  for (const target of ['name=小白', '1', '"小白"']) {
+    const follow = commandRun.parse(await command(`/trigger ${target}`, 200))
+    assert.deepEqual(follow.operation, { type: 'follow', target: actor.id })
+  }
+  const follow = commandRun.parse(await command('/ask name=小白', 200))
+  assert.deepEqual(follow.operation, { type: 'follow', target: actor.id })
+  await command('/setvar key=score 3', 200)
+  assert.equal(store.variables.values(current(), null).score, '3')
+  await command('/trigger 2', 400)
+  await command('/ask name=Nobody Hello', 400)
+  await command('/sendas name=小白 {{char}} speaks')
+  assert.equal(store.history(current()).at(-1)?.content, '小白 speaks')
+  await command('/send {{.missing || hello}}')
+  assert.equal(store.history(current()).at(-1)?.content, 'hello')
+  store.variables.update(current(), { characterId: null, name: 'injected', value: 'name=小白 Hi | /hide 0' })
+  const plain = commandRun.parse(await command('/ask {{getvar::injected}}', 200))
+  assert.deepEqual(plain.operation, { type: 'ask', text: 'name=小白 Hi | /hide 0', expanded: true, commandInput: true })
+  await command('/sendas {{getvar::injected}}', 400)
+})
+
+test('Program operands see prior writes. Failed plans publish no events and roll back every step', async (t) => {
+  const { command, current, store, call } = setup(t)
+  const saved: string[] = []
+  store.hooks.on('message.saved', (event) => saved.push(event.text))
+  const unregister = store.hooks.registerProgram('script', ({ source }) => [
+    { type: 'write', key: 'color', text: 'blue' },
+    { type: 'line', kind: 'player', text: '{{getvar::color}} {{input}}' },
+    { type: 'visibility', range: source, excluded: true },
+  ])
+  assert.throws(() => store.hooks.registerCommand('script', () => undefined), { code: 'INVALID_HOOK_NAME' })
+  const initial = current()
+  await command('/script 99', 400)
+  assert.deepEqual(current(), initial)
+  assert.deepEqual(store.variables.read(current()).entries, [])
+  assert.deepEqual(saved, [])
+  await command('/script 0', 200)
+  assert.deepEqual(saved, [])
+  assert.equal(store.timeline.page(current())[0]!.excluded, true)
+  assert.equal(store.timeline.page(current())[0]!.content, 'blue')
+  assert.equal((await call('/commands', 'POST', { revision: initial.revision, command: '/script 0' })).status, 409)
+  unregister()
+  await command('/script 0', 400)
 })

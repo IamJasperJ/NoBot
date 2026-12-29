@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { parentPort, workerData } from 'node:worker_threads'
 import { removeCard } from '../characters/removal.ts'
 import { applyRemoval } from '../chats/removal.ts'
+import { restoreVersion } from '../chats/restore.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import type { HistoryJob } from './files.ts'
 import { forkChat } from './fork.ts'
@@ -15,6 +16,8 @@ try {
     parentPort!.postMessage(removeCard(db, job.request))
   } else if (job.kind === 'remove') {
     parentPort!.postMessage(applyRemoval(db, job.chat, job.target))
+  } else if (job.kind === 'restore') {
+    parentPort!.postMessage({ cursor: restoreVersion(db, job.request) })
   } else if (job.kind === 'fork') {
     parentPort!.postMessage({ cursor: forkChat(db, job.request) })
   } else {

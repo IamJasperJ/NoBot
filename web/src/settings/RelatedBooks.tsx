@@ -56,24 +56,32 @@ export function RelatedBooks({
   )
 }
 
-export function CharacterLinks({
+export function AudienceLinks({
   cast,
-  actors,
+  ids,
+  persona = false,
   disabled,
   change,
 }: {
   cast: World['cast']
-  actors: string[]
+  ids: string[]
+  persona?: boolean
   disabled: boolean
   change: (id: string, enabled: boolean) => void
 }) {
   const t = useT()
-  const linked = new Set(actors)
+  const linked = new Set(ids)
   const choices = new Map(cast.map(({ id, name }) => [id, name]))
-  for (const id of actors) if (!choices.has(id)) choices.set(id, `${t('不可用的角色')} · ${id.slice(0, 8)}`)
+  for (const id of ids) if (!choices.has(id)) choices.set(id, `${t('不可用的角色')} · ${id.slice(0, 8)}`)
   return (
     <>
-      <small>{t('角色关联只对本世界的所选角色生效。启用世界或会话范围后，该范围内的其他角色也可使用。')}</small>
+      <small>
+        {t(
+          persona
+            ? '使用该人设时，本世界的所有对话角色都可读取符合可见性条件的条目。'
+            : '角色关联只对本世界的所选角色生效。启用世界或会话范围后，该范围内的其他角色也可使用。',
+        )}
+      </small>
       {!choices.size && <small>{t('当前世界没有可关联的角色。')}</small>}
       {[...choices].map(([id, name]) => (
         <Toggle

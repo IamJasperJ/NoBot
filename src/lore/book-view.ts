@@ -1,21 +1,26 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { Conflict, DomainError } from '../i18n/index.ts'
 
-// A book can be linked at multiple scopes. Resolve its visibility once, before reading any entries.
-// World and chat links take precedence over private speaker links and carry their own overrides.
+export const activePersona = "(SELECT character_id FROM chat_participants WHERE chat_id=$chat AND controller='human')"
+
+// 一本书只解析一次。优先使用会话和世界覆写，再处理人设及角色来源，最后逐条校验可见性。
 export const promptLayers = `WITH links AS (
-    SELECT book_id, rowid AS world_position, NULL AS chat_position, NULL AS actor
+    SELECT book_id, rowid AS world_position, NULL AS chat_position, NULL AS actor, NULL AS persona
       FROM world_lorebooks WHERE world_id=$world
     UNION ALL
-    SELECT book_id, NULL, rowid, NULL FROM lorebook_links WHERE chat_id=$chat AND world_id=$world
+    SELECT book_id, NULL, rowid, NULL, NULL FROM lorebook_links WHERE chat_id=$chat AND world_id=$world
     UNION ALL
-    SELECT book_id, NULL, NULL, character_id FROM character_lorebooks
+    SELECT book_id, NULL, NULL, NULL, character_id FROM persona_lorebooks
+      WHERE world_id=$world AND character_id=${activePersona}
+    UNION ALL
+    SELECT book_id, NULL, NULL, character_id, NULL FROM character_lorebooks
       WHERE world_id=$world AND character_id IN (SELECT value FROM json_each($actors))
   ), layers AS (
     SELECT book_id,
       CASE WHEN max(world_position) IS NOT NULL THEN book_id END AS world_book,
       CASE WHEN max(chat_position) IS NOT NULL THEN $chat END AS chat_id,
       coalesce(max(world_position), max(chat_position)) AS position,
+      CASE WHEN count(world_position)+count(chat_position)=0 THEN max(persona) END AS persona,
       CASE WHEN count(actor)=count(*) THEN json_group_array(actor) END AS actors
     FROM links GROUP BY book_id
   )`
@@ -29,6 +34,8 @@ function layers(mode: CatalogMode | 'single') {
       SELECT 1 FROM character_lorebooks a WHERE a.book_id=b.id AND ($chat IS NULL OR EXISTS(
         SELECT 1 FROM chat_participants p WHERE p.chat_id=$chat AND p.character_id=a.character_id AND p.controller='ai'
       ))
+    ) OR EXISTS(
+      SELECT 1 FROM persona_lorebooks a WHERE a.book_id=b.id AND ($chat IS NULL OR a.character_id=${activePersona})
     ))`,
   }[mode]
   return `WITH layers AS (
@@ -100,8 +107,29 @@ export const promptEntries =
     LEFT JOIN lorebook_overrides w ON w.book_id=l.world_book AND w.entry_id='' AND w.chat_id IS NULL
     LEFT JOIN lorebook_overrides c ON c.book_id=l.book_id AND c.entry_id='' AND c.chat_id=l.chat_id
   )
-  SELECT ordinal,id,definition,updated_at,chat_id,actors,book_id,card_budget
+  SELECT ordinal,id,definition,updated_at,chat_id,actors,persona,book_id,card_budget
     FROM resolved LEFT JOIN budgets USING(book_id)`
+
+const audience = `(SELECT json_group_array(character_id) FROM character_lorebooks WHERE book_id=b.id) AS actors,
+  (SELECT json_group_array(character_id) FROM persona_lorebooks WHERE book_id=b.id) AS personas`
+
+function audienceOf(row: Record<string, unknown>) {
+  return {
+    actors: JSON.parse(String(row.actors)) as string[],
+    personas: JSON.parse(String(row.personas)) as string[],
+  }
+}
+
+// 选择器仅读取书名与绑定关系，避免加载条目。
+export function personaChoices(db: DatabaseSync, world: number) {
+  return db
+    .prepare(`SELECT b.id,b.revision,coalesce(json_extract(o.patch,'$.name'),b.name) AS name,${audience}
+      FROM lorebooks b LEFT JOIN world_lorebooks w ON w.book_id=b.id
+      LEFT JOIN lorebook_overrides o ON o.book_id=w.book_id AND o.chat_id IS NULL AND o.entry_id=''
+      WHERE b.world_id=? ORDER BY name COLLATE NOCASE,b.id`)
+    .all(world)
+    .map((row) => ({ id: String(row.id), name: String(row.name), revision: Number(row.revision), ...audienceOf(row) }))
+}
 
 const header = `SELECT b.id,b.name,b.description,b.revision,b.updated_at AS updatedAt,
   l.world_book,l.chat_id,w.patch AS world_patch,c.patch AS chat_patch,
@@ -109,7 +137,7 @@ const header = `SELECT b.id,b.name,b.description,b.revision,b.updated_at AS upda
   CASE WHEN a.character_id IS NOT NULL THEN json_extract(b.metadata,'$.token_budget') END AS card_budget,
   (SELECT count(*) FROM card_entry_filters f WHERE f.book_id=b.id AND f.visibility IS NULL) AS unmapped,
   (SELECT count(*) FROM lorebook_links WHERE book_id=b.id) AS links,
-  (SELECT json_group_array(character_id) FROM character_lorebooks WHERE book_id=b.id) AS actors,
+  ${audience},
   (SELECT source FROM lorebook_sources WHERE book_id=b.id) AS origin,
   EXISTS(SELECT 1 FROM lorebook_overrides WHERE book_id=b.id) AS hasOverrides,
   EXISTS(SELECT 1 FROM lorebook_overrides WHERE book_id=b.id AND
@@ -139,7 +167,7 @@ function describe(row: Record<string, unknown>) {
     revision: Number(row.revision),
     updatedAt: Number(row.updatedAt),
     links: Number(row.links),
-    actors: JSON.parse(String(row.actors)) as string[],
+    ...audienceOf(row),
     origin: row.origin == null ? null : String(row.origin),
     linked: scope === 'chat',
     worldLinked: row.world_book !== null,

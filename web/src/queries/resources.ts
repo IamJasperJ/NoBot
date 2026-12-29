@@ -7,7 +7,7 @@ const resources = {
   app: (p: string) => p === '/bootstrap',
   chat: (p: string) => p === '/resume',
   world: (p: string) => /^\/worlds(?:\/\d+)?$/.test(p),
-  history: (p: string) => /\/chats$|\/search$/.test(p),
+  history: (p: string) => /\/(chats|search|chat-versions)$/.test(p),
   messages: (p: string) => /\/messages\//.test(p),
   roster: (p: string) =>
     p.startsWith('/characters') || p.endsWith('/opening') || /\/(cast|members|groups)(\/|$)/.test(p),

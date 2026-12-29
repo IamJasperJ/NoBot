@@ -6,7 +6,7 @@ import type { PlayerMessage } from '../chats/images.ts'
 import { localReply, type Reply } from '../chats/message.ts'
 import { type ParticipantChange, withSpeaker } from '../chats/participant.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
-import { historyPageSize, type Transcript } from '../chats/transcript.ts'
+import { historyPageSize, markCommand, type Transcript } from '../chats/transcript.ts'
 import type { GenerationOutcome, SpeakerContext } from '../hooks/bus.ts'
 import type { HookFlow } from '../hooks/flow.ts'
 import { speakerTools } from '../hooks/tools.ts'
@@ -474,10 +474,14 @@ export class ChatSession {
           meter,
           whole: filtered,
           trackPositions: !!browser?.promptFilter,
-          project: (page, offset) => dialogue.measure(page, offset + stagedCount + Number(pendingInput)),
+          project: (page, offset, commands) =>
+            dialogue.measure(page, offset + stagedCount + Number(pendingInput), commands),
         })
         previous = [previous[0]!, ...loaded.messages, ...staged]
       }
+      const commandInput = input.type === 'ask' ? input.commandInput : undefined
+      // 后续发言人读取同一轮尚未分配消息 ID 的提问。
+      if (commandInput && loaded?.source && staged[0]?.role === 'user') markCommand(loaded.source, staged[0])
       visible = filtered ? selectHistory(hooks, previous) : previous
       if (index === 0 && input.type === 'ask') {
         text = input.expanded ? input.text : renderer.message(input.text, 'user', input.target, unresolved)
@@ -491,6 +495,7 @@ export class ChatSession {
         promptVariables: browser?.promptVariables,
         promptState: index === 0 && browser?.promptState ? { ...browser.promptState } : undefined,
         projectedInput: index === 0 && input.type === 'ask' ? browser?.input : undefined,
+        commandInput,
         dialogue,
         policy,
         now,
@@ -871,7 +876,7 @@ export class ChatSession {
           }
           return store.saveRound(
             this.chat,
-            question,
+            question && input.type === 'ask' && input.commandInput ? { ...question, commandInput: true } : question,
             replies,
             this.worldId,
             plan.speakers[0]?.user,

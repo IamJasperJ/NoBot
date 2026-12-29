@@ -12,6 +12,7 @@ import { projections } from '../regex/store.ts'
 import { worldRules } from '../worlds/world.ts'
 import { sameSpeaker } from './alternatives.ts'
 import { ancestors, branchRanges, segments } from './branch-path.ts'
+import { commandColumn, textSource } from './command-input.ts'
 import { hydrateIllustrations, removeIllustration, setIllustrations } from './illustrations.ts'
 import { attachments, imageColumn } from './images.ts'
 import type { ReplyInfo } from './message.ts'
@@ -214,6 +215,19 @@ export class Timeline {
     return finish(this.pageSteps(chat, before, limit, display))
   }
 
+  // 增量响应要覆盖与可见消息共享深度的隐藏行。先读一页标记，再按需加载正文。
+  displayWindow(chat: ChatCursor, appended: number, depth: number) {
+    if (!depth || appended + depth >= chatPageSize) return appended + depth
+    const query = this.db.prepare(`${ancestors(chatPageSize)}
+      SELECT m.excluded FROM path p CROSS JOIN messages m ON m.id=p.id WHERE m.chat_id=$chat`)
+    let count = 0
+    for (const row of query.iterate({ chat: chat.id, world: chat.worldId, leaf: chat.leaf })) {
+      count++
+      if (count > appended && !row.excluded && --depth === 0) break
+    }
+    return count
+  }
+
   *pageSteps(chat: ChatCursor, before?: number, limit = chatPageSize, display = projections(this.db, chat, 'display')) {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new DomainError('INVALID_PAGE_SIZE')
     let leaf = chat.leaf
@@ -227,7 +241,7 @@ export class Timeline {
     }
     const rows = this.db
       .prepare(`${ancestors(limit)}
-      SELECT m.*,s.info,o.original,${imageColumn},
+      SELECT m.*,s.info,o.original,${imageColumn},${display.active.length ? commandColumn : '0 AS is_command'},
         (SELECT g.ensemble FROM message_greetings g WHERE g.message_id=m.id) AS ensemble
       FROM path CROSS JOIN messages m ON m.id=path.id
         LEFT JOIN reply_steps s ON s.message_id=m.id
@@ -265,17 +279,23 @@ export class Timeline {
     if (depthLimit && before !== undefined) {
       const row = this.db
         .prepare(`${segments} SELECT count(*) AS n FROM (
-        SELECT 1 FROM selected s CROSS JOIN messages m ON m.chat_id=$chat
+        SELECT 1 FROM selected s CROSS JOIN messages m ON m.chat_id=$chat AND m.excluded=0
         AND m.id BETWEEN max(s.first_id,$before) AND s.last_id LIMIT $cap)`)
         .get({ chat: chat.id, world: chat.worldId, leaf: chat.leaf, before, cap: depthLimit })
       offset = Number(row!.n)
     }
     const project = createProjection(active, chatMacros(this.db, chat).regex, true)
+    let depth = messages.reduce((n, m) => n + Number(!m.excluded), offset)
     const lines = messages.map((m, i) => {
-      const depth = offset + messages.length - 1 - i
+      if (!m.excluded) depth--
       m.displayRevision = revision
       if (depth < depthLimit) m.displayDepth = depth
-      return { role: m.role, text: m.displayContent ?? m.content, depth, speakerId: m.speakerId }
+      return {
+        role: textSource(m.role, !!rows[i]!.is_command),
+        text: m.displayContent ?? m.content,
+        depth,
+        speakerId: m.speakerId,
+      }
     })
     const projected = yield* project(lines)
     messages.forEach((m, i) => {

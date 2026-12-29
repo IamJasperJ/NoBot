@@ -1,4 +1,6 @@
 export const libraryEn = {
+  '保留仍可用的角色和预设关联。已删除的预设改用内置默认值。插件授权、地图进度和生成诊断不随副本恢复。':
+    'Existing character and preset links are retained. Deleted presets use the built-in default. Plugin grants, map progress and generation diagnostics are not restored.',
   '角色卡不能超过 32 MiB。': 'Character cards must be 32 MiB or smaller.',
   '导入信息（V3）': 'Imported metadata (V3)',
   原卡创建时间: 'Card created',
@@ -160,8 +162,8 @@ export const libraryEn = {
   '将永久删除原卡、所有世界和会话中的绑定与覆写，以及角色私有数据。若它是默认人设，该设置也会清除。':
     'This permanently deletes the original card, its links and overrides in all worlds and chats, and its private data. If it is the default persona, that setting will be cleared.',
   同时删除关联单聊及其全部分支: 'Also delete linked one-on-one chats and all their branches',
-  '仅包括该角色作为唯一 AI 的单聊。单聊绑定的地点和地标也会删除。':
-    'This includes only one-on-one chats where the character is the sole AI. Their locations and landmarks will also be deleted.',
+  '仅包括该角色作为唯一 AI 的单聊。单聊的所有版本、关联地点和地标也会永久删除。':
+    'Only chats where this character is the sole AI are included. All their versions, locations and landmarks will be permanently deleted.',
   '群聊始终保留。保留的会话中，历史消息和原署名不变。':
     'Group chats are always kept. Retained chats keep their message history and original speaker names.',
   '此操作无法撤销。': 'This cannot be undone.',
@@ -221,6 +223,35 @@ export const libraryEn = {
   导出会话: 'Export chat',
   当前世界: 'Current world',
   当前会话: 'Current chat',
+  会话版本: 'Chat versions',
+  版本范围: 'Version scope',
+  '本世界全部（含已删除）': 'All chats in this world, including deleted chats',
+  保存当前版本: 'Save current version',
+  会话版本已保存: 'Chat version saved',
+  '每个会话最多保留 20 个版本，每个账号最多 200 个，超出时清理最早的版本。':
+    'Up to 20 versions per chat and 200 per account. The oldest versions are removed first.',
+  暂无会话版本: 'No chat versions yet',
+  版本列表: 'Version list',
+  返回版本列表: 'Back to versions',
+  手动保存: 'Manual save',
+  编辑消息前: 'Before editing a message',
+  删除消息前: 'Before deleting messages',
+  删除后续剧情前: 'Before deleting a storyline',
+  撤回本轮前: 'Before undoing the turn',
+  删除会话前: 'Before deleting the chat',
+  版本预览: 'Version preview',
+  '仅预览当前分支最近 30 条消息的纯文本。': 'Showing only the last 30 messages on this branch as plain text.',
+  '当前分支的纯文本预览。': 'Plain text preview of this branch.',
+  '此消息仅显示前 4000 个字符。': 'Only the first 4,000 characters of this message are shown.',
+  '恢复会创建独立副本，原会话保持不变。': 'Restore into a separate copy. The original chat stays unchanged.',
+  恢复为新会话: 'Restore as new chat',
+  已恢复为新会话: 'Restored as a new chat',
+  清理此版本及更早版本: 'Delete this and earlier versions',
+  清理会话版本: 'Delete chat versions',
+  '永久删除此版本及同一会话的所有更早版本。当前聊天记录和其他会话不受影响。':
+    'Permanently delete this version and all earlier versions of the same chat. Live messages and other chats are unaffected.',
+  永久清理: 'Delete permanently',
+  会话版本已清理: 'Chat versions deleted',
   新对话: 'New chat',
   新建世界: 'New world',
   世界名称: 'World name',

@@ -27,11 +27,19 @@ export function speakerLore(entries: readonly StoredEntry[], speaker: ChatPartic
   }
   for (const entry of entries) {
     if (!visible(entry)) continue
+    if (entry.bookPersona && entry.bookPersona !== persona) continue
     if (entry.personaId && entry.personaId !== persona) continue
     if (entry.characterIds.length && (!actor || !entry.characterIds.includes(actor))) continue
     if (entry.bookActors && (!actor || !entry.bookActors.includes(actor))) continue
     candidates.push({
-      source: entry.chatId !== null ? 'chat' : entry.personaId ? 'persona' : entry.bookActors ? 'character' : 'world',
+      source:
+        entry.chatId !== null
+          ? 'chat'
+          : entry.bookPersona || entry.personaId
+            ? 'persona'
+            : entry.bookActors
+              ? 'character'
+              : 'world',
       ...(entry.bookBudget && { bookBudget: entry.bookBudget }),
       key: `lore/${actor ?? 'none'}/${entry.id}/${entry.updatedAt}`,
       entry,

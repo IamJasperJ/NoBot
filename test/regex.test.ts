@@ -51,6 +51,8 @@ test('Rules are isolated by chat, applied in order, versioned through deletion, 
     { flags: 'y' },
     { scope: 'write' },
     { role: 'tool' },
+    { role: 'world', scope: 'display' },
+    { minDepth: 3, maxDepth: 1 },
     { code: 'x' },
   ]) {
     assert.equal((await request('POST', { revision: 0, rule: { ...rule, ...invalid } })).status, 400)

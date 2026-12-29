@@ -29,6 +29,7 @@ const reasons: Record<string, string> = {
   cooldown: '冷却中',
   delay: '延迟激活',
   regexTimeout: '正则超时',
+  regex: '正则处理后为空',
 }
 
 function Coverage({ report }: { report: PromptReport }) {

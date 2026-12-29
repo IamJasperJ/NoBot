@@ -170,6 +170,7 @@ export default function ChatDialog(props: Props) {
           allowBranches={allowBranches}
           source={view.source}
           buffer={buffer}
+          notify={props.notify}
           generate={props.generateCommand}
           invalidateHistory={props.invalidateHistory}
           literal={() => generate({ type: 'ask', text: buffer.visible().text })}

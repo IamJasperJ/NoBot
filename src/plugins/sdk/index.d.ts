@@ -155,6 +155,7 @@ export interface NoBotSdk extends NativeApi {
   onState(listener: (state: PanelState) => void): () => void
   initialize(): Promise<void>
   flush(): Promise<void>
+  executeProgram(name: string, source: string): Promise<string>
   prefetchMessages(first?: number): Promise<void>
   loadChat(options?: { refresh?: boolean }): Promise<ChatContext>
   getContext(): ChatContext

@@ -66,6 +66,18 @@ export const bookEn = {
     'Link a book to selected characters or enable it for everyone in a chat.',
   角色卡附带数据: 'Bundled with a character card',
   关联角色: 'Linked characters',
+  关联人设: 'Linked personas',
+  人设世界书: 'Persona worldbook',
+  绑定人设世界书: 'Link persona worldbook',
+  不绑定世界书: 'No linked worldbook',
+  将解除原有绑定: 'This will replace the existing link',
+  人设世界书已更新: 'Persona worldbook updated',
+  '每个人设在本世界可绑定一本书，切换人设后自动切换。':
+    'Each persona can use one book in this world. It follows the active persona.',
+  '使用该人设时，本世界的所有对话角色都可读取符合可见性条件的条目。':
+    'While this persona is active, every speaker in this world can use the entries allowed by their visibility rules.',
+  '独立文件不包含本地人设关联，请在目标端重新绑定。':
+    'The standalone file omits local persona links. Link the book to the intended personas after import.',
   世界书来源: 'Worldbook source',
   角色卡引用的世界书: 'Worldbooks referenced by this card',
   从链接导入世界书: 'Import by link',

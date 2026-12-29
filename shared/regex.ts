@@ -13,10 +13,13 @@ export const presetRegex = z.strictObject({
 })
 export type PresetRegex = z.infer<typeof presetRegex>
 const substitution = z.union([z.literal(0), z.literal(1), z.literal(2)])
+const depth = z.number().int().min(0).max(10000).nullish()
 export const regexRule = z.strictObject({
   name: z.string().trim().min(1).max(80),
   scope: z.enum(['display', 'context']),
-  role: z.enum(['user', 'assistant', 'both']),
+  role: z.enum(['user', 'assistant', 'both', 'command', 'world', 'reasoning']),
+  minDepth: depth,
+  maxDepth: depth,
   pattern: z.string().min(1).max(512),
   flags: z.string().max(5),
   substituteRegex: substitution.optional(),
@@ -27,6 +30,7 @@ export const regexRule = z.strictObject({
 
 export const storedRules = regexRule.extend({ id: z.string().uuid() }).array().max(ruleLimit)
 export type RegexRule = z.infer<typeof regexRule>
+export type RegexSource = Exclude<RegexRule['role'], 'both'>
 export type StoredRule = z.infer<typeof storedRules>[number]
 export type CardRuleView = {
   id?: string
@@ -38,6 +42,7 @@ export type CardRuleView = {
   replacement: string
   substituteRegex?: RegexRule['substituteRegex']
   role: RegexRule['role']
+  sources: RegexSource[]
   scope: RegexRule['scope'] | 'both'
   minDepth: number | null
   maxDepth: number | null

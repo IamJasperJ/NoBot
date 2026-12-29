@@ -23,6 +23,7 @@ export class Bindings {
       transformReply: (fn, scope) => add(() => target.transformReply(fn, scoped(scope))),
       addPrompt: (id, fn, scope) => add(() => target.addPrompt(id, fn, scoped(scope))),
       addAsyncPrompt: (id, fn, scope) => add(() => target.addAsyncPrompt(id, fn, scoped(scope))),
+      registerProgram: (id, fn, scope) => add(() => target.registerProgram(id, fn, scoped(scope))),
       registerCommand: (id, fn, scope) => add(() => target.registerCommand(id, fn, scoped(scope))),
       registerTool: (fn, scope) => add(() => target.registerTool(fn, scoped(scope))),
       registerMacro: (id, fn, scope) => add(() => target.registerMacro(id, fn, scoped(scope))),

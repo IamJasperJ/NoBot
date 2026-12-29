@@ -6,8 +6,8 @@ import { segments } from '../chats/branch-path.ts'
 import { selectChat, selectWorld } from '../chats/selection.ts'
 import type { ChatCursor } from '../chats/store.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
+import { remapActivation } from '../lore/copy.ts'
 import { copyDialogue } from '../prompt/dialogue-view.ts'
-import type { LoreEvent } from '../prompt/store.ts'
 import { transaction } from '../storage/database.ts'
 import { worldRules } from '../worlds/world.ts'
 
@@ -58,20 +58,11 @@ function copyLore(db: DatabaseSync, chat: ChatCursor, to: number, base: number) 
     remap.set(String(entry.id), id)
     insert.run(id, chat.worldId, to, String(entry.definition), Number(entry.updated_at))
   }
-  const key = (raw: string) => {
-    if (!raw.startsWith('lore/')) return raw
-    const parts = raw.split('/')
-    const mapped = remap.get(parts[2]!)
-    if (mapped) parts[2] = mapped
-    return parts.join('/')
-  }
   const read = db.prepare(`SELECT m.ordinal,a.turn,a.entries FROM temp.fork_path m
     CROSS JOIN lore_activations a ON a.message_id=m.source ORDER BY m.ordinal`)
   const record = db.prepare('INSERT INTO lore_activations(message_id,turn,entries) VALUES(?,?,?)')
   for (const row of read.iterate()) {
-    const events = JSON.parse(String(row.entries)) as LoreEvent[]
-    const copied = events.map((e) => (typeof e === 'string' ? key(e) : { ...e, key: key(e.key) }))
-    record.run(base + Number(row.ordinal), Number(row.turn), JSON.stringify(copied))
+    record.run(base + Number(row.ordinal), Number(row.turn), remapActivation(String(row.entries), remap))
   }
 }
 
@@ -92,6 +83,8 @@ function copyStory(db: DatabaseSync, chat: ChatCursor, to: number, target: numbe
     LEFT JOIN chat_participants old ON old.chat_id=m.chat_id AND old.id=m.speaker_id
     LEFT JOIN chat_participants p ON p.chat_id=$dest AND p.character_id=old.character_id
     ORDER BY f.ordinal`).run({ base, dest: to })
+  db.prepare(`INSERT INTO command_inputs(message_id)
+    SELECT ?+f.ordinal FROM temp.fork_path f CROSS JOIN command_inputs ci ON ci.message_id=f.source`).run(base)
   db.prepare(`INSERT INTO message_sources(message_id,original)
     SELECT ?+f.ordinal,s.original FROM temp.fork_path f CROSS JOIN message_sources s ON s.message_id=f.source`).run(
     base,

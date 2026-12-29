@@ -22,8 +22,8 @@ export const worldEn = {
     'This removes the overrides and persona binding for this world. The original card stays. Characters in existing chats cannot be removed.',
   '默认世界中的会话相互独立。': 'Chats in the default world are independent.',
   '清空会话后才能删除世界。': 'Delete all chats before deleting this world.',
-  '这个世界的设定、世界书、地图、变量和群组资料将被永久删除。角色库中的原卡会保留。':
-    'Permanently delete this world’s settings, books, map, variables and group profiles. Original character cards will remain.',
+  '这个世界的设定、世界书、地图、变量、群组资料及全部会话版本将永久删除，无法撤销。角色库中的原卡会保留。':
+    'Permanently delete this world’s settings, books, map, variables, groups and all chat versions. This cannot be undone. Original character cards will remain.',
   上传底图: 'Upload map',
   查看地图: 'Open map',
   替换底图: 'Replace map',

@@ -35,7 +35,32 @@ test('Card script order, default state and supported projections remain distinct
   )
   assert.equal(rules[0]?.rule?.minDepth, null)
   assert.equal(rules[0]?.rule?.maxDepth, 0)
-  assert.equal(rules[2]?.view.partial, true)
+  assert.deepEqual(rules[2]?.view.sources, ['user', 'assistant', 'world'])
+  assert.equal(rules[2]?.view.partial, undefined)
+})
+
+test('Mixed placements run once per matching source, with optional world depth and no implicit player match', () => {
+  const rule = parse({ placement: [3, 5, 6, 99], minDepth: 2, maxDepth: 2 })
+  assert.deepEqual(rule.sources, ['command', 'world', 'reasoning'])
+  applyRules([rule], (project) => {
+    for (const source of ['command', 'world', 'reasoning'] as const) {
+      assert.equal(project(source, 'raw-1', 2), 'v1')
+      assert.equal(project(source, 'raw-1', 3), 'raw-1')
+    }
+    assert.equal(project('world', 'raw-1'), 'v1')
+    assert.equal(project('assistant', 'raw-1', 2), 'raw-1')
+    assert.equal(project('user', '<think>raw-1</think>', 2), '<think>raw-1</think>')
+    assert.equal(project('assistant', '<think>raw-1', 2), '<think>raw-1')
+    assert.equal(
+      project('assistant', '<think>raw-1</think> raw-2 <reasoning>raw-3</reasoning>', 2),
+      '<think>v1</think> raw-2 <reasoning>v3</reasoning>',
+    )
+  })
+  const mixed = parse({ placement: [2, 6], replaceString: 'raw-$1!' })
+  assert.equal(
+    applyRules([mixed], (f) => f('assistant', '<think>raw-1</think>')),
+    '<think>raw-1!</think>',
+  )
 })
 
 test('Card and local rules run in order with inclusive depths and strict assistant ownership', () => {
@@ -105,7 +130,7 @@ test('Pattern substitutions obey raw and escaped modes and never execute macros 
 test('Malformed and unsupported card scripts are bounded and reported without dropping valid siblings', () => {
   const bad = [
     null,
-    { ...base, placement: [3, 5, 6] },
+    { ...base, placement: [9, 99] },
     { ...base, findRegex: '/(/g' },
     { ...base, findRegex: '/x/gg' },
     { ...base, replaceString: '{{setvar::secret::1}}' },

@@ -66,8 +66,9 @@ export async function resumeView(services: Services, signal: AbortSignal, runId?
   const sameRules = display.active.length ? String(display.revision) === displayVersion : !displayVersion
   if (delta && sameRules && !display.dynamic) {
     const refresh = delta.replace && delta.count === 1 ? 0 : display.depthLimit
-    if (delta.count + refresh < chatPageSize) {
-      const chat = await chatView(services, cursor, signal, delta.count + refresh, display)
+    const window = store.timeline.displayWindow(cursor, delta.count, refresh)
+    if (window < chatPageSize) {
+      const chat = await chatView(services, cursor, signal, window, display)
       const refreshed = chat.messages.length - delta.count
       if (refreshed >= 0) return { worldId, chat, delta: { ...delta, ...(refreshed > 0 && { refreshed }) } }
     }

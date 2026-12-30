@@ -498,6 +498,10 @@ export const errors = {
     '请使用从 0 开始的楼层、最多 10000 条的闭区间或 id=消息编号。',
     'Use a zero-based floor, an inclusive range of up to 10,000 messages, or id=messageID.',
   ],
+  COMMAND_BUDGET_EXCEEDED: [
+    '命令执行超过循环、调用或写入限制，未保存本次修改。',
+    'The command exceeded the loop, call or write limit. No changes were saved.',
+  ],
   INVALID_COMMAND_SEQUENCE: [
     '命令链包含未知命令、无效参数或不支持的操作组合。',
     'The sequence contains an unknown command, invalid arguments, or unsupported operations.',

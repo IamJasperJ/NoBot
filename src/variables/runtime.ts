@@ -40,6 +40,10 @@ export class VariableTurn {
     this.entries = new Map(state.entries.map((v) => [key(v.characterId, v.name), v]))
   }
 
+  chatValue(name: string) {
+    return this.entries.get(key(null, name))?.value
+  }
+
   apply(change: VariableChange) {
     const { characterId, name, value } = change
     const id = key(characterId, name)

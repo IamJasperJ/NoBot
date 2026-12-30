@@ -131,7 +131,9 @@ function PanelInstance({ plugin, panel, values, patch, props, session, restart }
   const books = session?.permissions.includes('books.read')
     ? `${props.chat?.bookRevision}/${props.changes.books}`
     : undefined
-  const regex = session?.permissions.includes('regex.read') ? props.changes.regex : undefined
+  const regex = session?.permissions.some((p) => ['regex.read', 'globalRegex.read', 'characterRegex.read'].includes(p))
+    ? props.changes.regex
+    : undefined
   const preset = session?.permissions.some((p) => ['documents.read', 'preset.read', 'regex.read'].includes(p))
     ? `${props.chat?.options.promptPreset ?? props.world.promptPreset}/${props.chat?.scriptPreset?.revision}/${props.changes.presets}`
     : undefined

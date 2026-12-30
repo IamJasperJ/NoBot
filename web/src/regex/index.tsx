@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { messageDocuments } from '../../../shared/message-markup.ts'
 import { type CardRuleSet, type PresetRuleSet, type RegexRule, type RuleSet, ruleLimit } from '../../../shared/regex.ts'
+import type { TavernRegex } from '../../../src/plugins/sdk/index.js'
 import { chatPath, type PanelProps, request, useAction, useData } from '../api.ts'
 import { useConfirm } from '../Confirm.tsx'
 import { Icon } from '../IconButton.tsx'
@@ -196,12 +197,18 @@ function Rules({ path, props }: { path: string; props: PanelProps }) {
   const confirm = useConfirm()
   const cache = useQueryClient()
   const { data, error } = useData<RuleSet>(path)
+  const global = useData<{ revision: number; rules: TavernRegex[] }>('/regex/global')
   const { pending, run } = useAction(props, 'regex', 'chat')
   const [draft, set] = useState<Draft>()
   if (error) return <small role="alert">{error.message || t('加载正则规则失败。')}</small>
   if (!data) return <small>{t('加载中…')}</small>
   const { rules, revision, cards = [], preset } = data
   const disabled = pending || props.busy
+  function saveGlobal(rules: TavernRegex[]) {
+    run(async () => {
+      await request('/regex/global', 'PUT', { revision: global.data!.revision, rules })
+    }, t('规则已保存'))
+  }
   function commit(url: string, method: 'POST' | 'PUT' | 'DELETE', body: unknown) {
     run(
       async () => {
@@ -232,9 +239,53 @@ function Rules({ path, props }: { path: string; props: PanelProps }) {
           {t(
             data.paused
               ? '正则已暂停。已选规则会保留，重新开启后生效。'
-              : '先执行会话规则，再依次应用角色卡和预设中的规则。',
+              : '依次执行账号全局、会话、角色卡和预设中的规则。',
           )}
         </small>
+        {global.error && <small role="alert">{global.error.message}</small>}
+        {global.data?.rules.length ? (
+          <details className="regex-card">
+            <summary>
+              {t('账号全局正则')} · {global.data.rules.length}
+            </summary>
+            <small>{t('这些规则适用于此账号的所有会话。')}</small>
+            {global.data.rules.map((r) => (
+              <div key={r.id}>
+                <Toggle
+                  label={r.script_name}
+                  value={r.enabled}
+                  disabled={disabled}
+                  change={(enabled) =>
+                    saveGlobal(global.data!.rules.map((rule) => (rule.id === r.id ? { ...rule, enabled } : rule)))
+                  }
+                />
+                <details>
+                  <summary>{t('查看规则')}</summary>
+                  <pre>
+                    {r.find_regex} → {r.replace_string}
+                  </pre>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    onClick={async () => {
+                      if (
+                        await confirm({
+                          title: t('删除正则规则'),
+                          message: t('这些规则适用于此账号的所有会话。'),
+                          danger: true,
+                          confirmLabel: t('删除'),
+                        })
+                      )
+                        saveGlobal(global.data!.rules.filter((rule) => rule.id !== r.id))
+                    }}
+                  >
+                    {t('删除')}
+                  </button>
+                </details>
+              </div>
+            ))}
+          </details>
+        ) : null}
         <hr />
         <strong>{t('预设正则')}</strong>
         {preset ? (

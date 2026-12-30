@@ -1,5 +1,7 @@
+import { regexApi } from './regex.js'
 import { checkRender, equal } from './utilities.js'
-export function presetApi({ read: get, write }) {
+export function presetApi(ctx) {
+  const { read: get, write } = ctx
   const settings = {
     contextWindow: 'max_context',
     maxTokens: 'max_completion_tokens',
@@ -148,50 +150,6 @@ export function presetApi({ read: get, write }) {
       await write('preset', payload)
   }
 
-  function getTavernRegexes(options = {}) {
-    const { preset } = get('regex')
-    const type = options.type ?? options.scope ?? 'preset'
-    if (!['preset', 'all'].includes(type)) throw Error('Only preset regexes are accessible')
-    if (options.name && options.name !== 'in_use') checkPreset(options.name)
-    if (!preset) return []
-    return preset.rules.map((r) => ({
-      id: r.id ?? String(r.index),
-      script_name: r.name,
-      enabled: r.enabled,
-      find_regex: r.pattern,
-      replace_string: r.replacement,
-      source: {
-        user_input: r.sources.includes('user'),
-        ai_output: r.sources.includes('assistant'),
-        slash_command: r.sources.includes('command'),
-        world_info: r.sources.includes('world'),
-        reasoning: r.sources.includes('reasoning'),
-      },
-      destination: { display: r.scope !== 'context', prompt: r.scope !== 'display' },
-      trim_strings: r.trimStrings ?? [],
-      run_on_edit: r.runOnEdit ?? false,
-      min_depth: r.minDepth,
-      max_depth: r.maxDepth,
-    }))
-  }
-  async function replaceTavernRegexes(next, options = {}) {
-    const { preset, revision } = get('regex')
-    const previous = getTavernRegexes(options)
-    if (
-      !preset ||
-      previous.length !== next.length ||
-      !next.every((r, i) => equal({ ...r, enabled: previous[i].enabled }, previous[i]))
-    )
-      throw Error('Only existing preset rule toggles can be changed')
-    if (equal(previous, next)) return
-    await write('regex', {
-      id: preset.presetId,
-      fingerprint: preset.fingerprint,
-      revision,
-      enabled: next.flatMap((r, i) => (r.enabled ? [i] : [])),
-    })
-  }
-
   const system = new Set(['main', 'nsfw', 'jailbreak', 'enhanceDefinitions'])
   const markers = new Set([
     'worldInfoBefore',
@@ -230,14 +188,6 @@ export function presetApi({ read: get, write }) {
     isPresetSystemPrompt: (p) => system.has(p.id),
     isPresetPlaceholderPrompt: (p) => markers.has(p.id),
     isPresetNormalPrompt: (p) => !system.has(p.id) && !markers.has(p.id),
-    getTavernRegexes,
-    replaceTavernRegexes,
-    async updateTavernRegexesWith(updater, options) {
-      const source = get('regex')
-      const next = await updater(getTavernRegexes(options))
-      if (source !== get('regex')) throw Error('Regex selection changed during update')
-      await replaceTavernRegexes(next, options)
-      return getTavernRegexes(options)
-    },
+    ...regexApi(ctx),
   }
 }

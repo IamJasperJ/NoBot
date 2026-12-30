@@ -58,6 +58,7 @@ interface Context {
   text?: string
   maxContext: number
   trigger: string
+  quietPrompt?: string
   enabled: ReadonlyMap<string, Definition>
   meter?: TokenMeter
   hooks?: Customization
@@ -79,6 +80,7 @@ export function* prepareWorldInfo(
     text,
     maxContext,
     trigger,
+    quietPrompt,
     enabled,
     meter,
     hooks,
@@ -163,6 +165,7 @@ export function* prepareWorldInfo(
         scenario: expand(round.scene || char?.scenario || ''),
         creatorNotes: char?.creatorNotes,
         injected: [
+          quietPrompt ?? '',
           useNote && note?.scan && enabled.has('authorsNote') ? expand(note.text) : '',
           ...(injections ?? []).filter((p) => p.should_scan).map((p) => p.content),
         ]

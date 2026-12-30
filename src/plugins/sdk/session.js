@@ -48,6 +48,8 @@ export function createSession(host) {
     const changes = {
       preset,
       regex: preset || next.regexRevision !== current.regexRevision,
+      characterRegex: !current || next.regexRevision !== current.regexRevision,
+      globalRegex: !current || next.regexRevision !== current.regexRevision,
       messages: content,
       variables,
       books,
@@ -136,6 +138,8 @@ export function createSession(host) {
       const keys = [key]
       if (key === 'messages') keys.push('documents', 'variables', 'characterVariables')
       if (key === 'preset') keys.push('regex')
+      if (key === 'regex') keys.push('characterRegex')
+      if (key === 'characterRegex') keys.push('regex')
       try {
         await update(keys, revision)
       } catch (error) {

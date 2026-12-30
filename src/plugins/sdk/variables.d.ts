@@ -7,6 +7,8 @@ export type VariableOption =
 
 export interface VariableApi {
   getVariables(option?: VariableOption): Variables
+  getVariable(path: string, option?: VariableOption): unknown
+  setVariable(path: string, value: unknown, option?: VariableOption): Variables
   replaceVariables(variables: Variables, option?: VariableOption): void
   updateVariablesWith(
     updater: (variables: Variables) => Promise<Variables>,

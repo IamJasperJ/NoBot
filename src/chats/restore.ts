@@ -23,6 +23,7 @@ type Picture = {
   selected: number
 }
 type State = {
+  prompts?: string | null
   injections?: string | null
   cast: RosterItem[]
   retired: string[]
@@ -162,6 +163,10 @@ function restoreState(
   remap: (id: number) => number,
   { people, cards }: ReturnType<typeof copyParticipants>,
 ) {
+  if (state.prompts)
+    db.prepare(
+      "INSERT INTO chat_prompt_sets SELECT ?,?, EXISTS(SELECT 1 FROM json_each(?) WHERE json_extract(value,'$.once'))",
+    ).run(chat, state.prompts, state.prompts)
   if (state.injections) db.prepare('INSERT INTO chat_injections VALUES(?,?)').run(chat, state.injections)
   const variable = db.prepare('INSERT INTO variable_changes VALUES(?,?,?,?,?,?)')
   const structured = db.prepare('INSERT INTO variable_json VALUES(?,?,?,?)')

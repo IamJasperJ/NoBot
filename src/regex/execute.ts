@@ -8,7 +8,7 @@ export type ProjectionRequest = { rules: Rule[]; lines: Line[]; bindings?: Bindi
 export type Projected = {
   text: string
   growth: number
-  error?: { code: ErrorCode; name?: string; origin: 'chat' | 'card' | 'preset' }
+  error?: { code: ErrorCode; name?: string; origin: 'chat' | 'card' | 'preset' | 'global' }
 }
 
 // Retain completed rows on interruption. A failing history rule aborts the request.

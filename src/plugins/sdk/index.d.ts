@@ -65,8 +65,8 @@ export type WorldbookEntry = {
   content: string
   strategy: {
     type: 'constant' | 'selective' | 'vectorized'
-    keys: string[]
-    keys_secondary: { logic: 'and_any' | 'and_all' | 'not_all' | 'not_any'; keys: string[] }
+    keys: (string | RegExp)[]
+    keys_secondary: { logic: 'and_any' | 'and_all' | 'not_all' | 'not_any'; keys: (string | RegExp)[] }
     scan_depth: number | 'same_as_global'
   }
   position: {
@@ -87,11 +87,16 @@ export type WorldbookEntry = {
   recursion: { prevent_incoming: boolean; prevent_outgoing: boolean; delay_until: number | null }
   effect: Record<'sticky' | 'cooldown' | 'delay', number | null>
 }
+type WorldbookPatch<T> = T extends (infer V)[] ? V[] : T extends object ? { [K in keyof T]?: WorldbookPatch<T[K]> } : T
+export type WorldbookInput = WorldbookPatch<WorldbookEntry>
 export type TavernRegex = {
   id: string
   script_name: string
   enabled: boolean
   find_regex: string
+  substitute_regex?: 0 | 1 | 2
+  scope?: 'global' | 'character' | 'preset'
+  characterId?: string
   replace_string: string
   trim_strings: string[]
   source: Record<'user_input' | 'ai_output' | 'slash_command' | 'world_info' | 'reasoning', boolean>
@@ -100,7 +105,7 @@ export type TavernRegex = {
   min_depth: number | null
   max_depth: number | null
 }
-type RegexOption = { type: 'preset'; name?: string }
+type RegexOption = { type: 'preset' | 'character' | 'global'; name?: string }
 export interface NativeApi extends MessageApi, VariableApi, InjectionApi {
   getPreset(name: string): Preset
   getLoadedPresetName(): string
@@ -119,15 +124,40 @@ export interface NativeApi extends MessageApi, VariableApi, InjectionApi {
     patch: Partial<Omit<Preset, 'settings'>> & { settings?: Partial<Preset['settings']> },
     options?: Render,
   ): Promise<Preset>
-  getTavernRegexes(options?: RegexOption): TavernRegex[]
+  getTavernRegexes(options?: {
+    type?: RegexOption['type'] | 'all'
+    name?: string
+    scope?: 'global' | 'character' | 'all'
+    enable_state?: 'enabled' | 'disabled' | 'all'
+  }): TavernRegex[]
+  isCharacterTavernRegexesEnabled(): boolean
   replaceTavernRegexes(rules: TavernRegex[], options: RegexOption): Promise<void>
   updateTavernRegexesWith(updater: Updater<TavernRegex[]>, options: RegexOption): Promise<TavernRegex[]>
   getWorldbookNames(): string[]
   getGlobalWorldbookNames(): string[]
+  getChatWorldbookNames(chat: 'current'): string[]
+  getOrCreateChatWorldbook(chat: 'current', name?: string): Promise<string>
+  createWorldbook(name: string, entries?: WorldbookInput[]): Promise<boolean>
+  createOrReplaceWorldbook(name: string, entries?: WorldbookInput[], options?: Render): Promise<boolean>
+  deleteWorldbook(name: string): Promise<boolean>
+  createWorldbookEntries(
+    name: string,
+    entries: WorldbookInput[],
+    options?: Render,
+  ): Promise<{ worldbook: WorldbookEntry[]; new_entries: WorldbookEntry[] }>
+  deleteWorldbookEntries(
+    name: string,
+    predicate: (entry: WorldbookEntry) => boolean,
+    options?: Render,
+  ): Promise<{ worldbook: WorldbookEntry[]; deleted_entries: WorldbookEntry[] }>
   getChatWorldbookName(chat: 'current'): string | null
   getWorldbook(name: string): Promise<WorldbookEntry[]>
-  replaceWorldbook(name: string, entries: WorldbookEntry[], options?: Render): Promise<void>
-  updateWorldbookWith(name: string, fn: Updater<WorldbookEntry[]>, options?: Render): Promise<WorldbookEntry[]>
+  replaceWorldbook(name: string, entries: WorldbookInput[], options?: Render): Promise<void>
+  updateWorldbookWith(
+    name: string,
+    fn: (entries: WorldbookEntry[]) => WorldbookInput[] | Promise<WorldbookInput[]>,
+    options?: Render,
+  ): Promise<WorldbookEntry[]>
   substitudeMacros(text: string): string
   readonly tavern_events: Readonly<Record<string, string>>
   eventOn: Subscribe
@@ -194,6 +224,8 @@ declare global {
   const createChatMessages: NativeApi['createChatMessages']
   const deleteChatMessages: NativeApi['deleteChatMessages']
   const getVariables: NativeApi['getVariables']
+  const getVariable: NativeApi['getVariable']
+  const setVariable: NativeApi['setVariable']
   const replaceVariables: NativeApi['replaceVariables']
   const updateVariablesWith: NativeApi['updateVariablesWith']
   const insertOrAssignVariables: NativeApi['insertOrAssignVariables']
@@ -212,10 +244,18 @@ declare global {
   const isPresetSystemPrompt: NativeApi['isPresetSystemPrompt']
   const isPresetPlaceholderPrompt: NativeApi['isPresetPlaceholderPrompt']
   const getTavernRegexes: NativeApi['getTavernRegexes']
+  const isCharacterTavernRegexesEnabled: NativeApi['isCharacterTavernRegexesEnabled']
   const replaceTavernRegexes: NativeApi['replaceTavernRegexes']
   const updateTavernRegexesWith: NativeApi['updateTavernRegexesWith']
   const getWorldbookNames: NativeApi['getWorldbookNames']
   const getGlobalWorldbookNames: NativeApi['getGlobalWorldbookNames']
+  const getChatWorldbookNames: NativeApi['getChatWorldbookNames']
+  const getOrCreateChatWorldbook: NativeApi['getOrCreateChatWorldbook']
+  const createWorldbook: NativeApi['createWorldbook']
+  const createOrReplaceWorldbook: NativeApi['createOrReplaceWorldbook']
+  const deleteWorldbook: NativeApi['deleteWorldbook']
+  const createWorldbookEntries: NativeApi['createWorldbookEntries']
+  const deleteWorldbookEntries: NativeApi['deleteWorldbookEntries']
   const getChatWorldbookName: NativeApi['getChatWorldbookName']
   const getWorldbook: NativeApi['getWorldbook']
   const replaceWorldbook: NativeApi['replaceWorldbook']

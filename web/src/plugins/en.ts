@@ -14,8 +14,10 @@ export const pluginsEn = {
 
   '请求静默生成草稿（每次确认）': 'Request a draft (confirm each time)',
   允许本次生成: 'Allow this generation',
-  '将调用当前模型，可能产生费用。上下文模式会附带当前分支，原始模式仅发送指定消息。结果只返回给此插件。':
-    'This uses the current model and may incur charges. Context mode includes this branch. Raw mode sends only the provided messages. The plugin receives the result.',
+  '将调用当前模型，可能产生费用。上下文模式会附带当前分支、预设、公开角色资料和世界书。原始模式仅发送指定消息。结果只返回给此插件。':
+    'This uses the current model and may incur charges. Context mode includes this branch, preset, public profiles and lore. Raw mode sends only the provided messages. The plugin receives the result.',
+  '本次允许模型使用完整角色、人设和关联世界书。插件可能从回复中读到私密内容。':
+    'Include full character cards, persona and linked books for this request. The reply may reveal private details to the plugin.',
   '插件将在后台运行，可在插件页停止。': 'The plugin will run in the background. Stop it in Plugins.',
   '插件将在聊天区悬浮显示，可在插件页停止。': 'The plugin will float over the chat. Stop it in Plugins.',
   附加权限: 'Additional permissions',
@@ -28,7 +30,7 @@ export const pluginsEn = {
   预设脚本由以下插件运行: 'Preset scripts run through',
   '自动运行所选预设的脚本，可修改当前对话、共享变量、预设和会话世界书。仅使用可信预设。':
     'Run scripts from the active preset automatically. They can change this chat, shared variables, presets and linked chat books. Use only trusted presets.',
-  向模型请求和世界书扫描注入临时提示词: 'Inject temporary prompts into model requests and world info scans',
+  '注入提示词，配合命令权限可保存到会话': 'Inject prompts and, with command access, save them to this chat',
   '历史处理插件仅支持单次接话。请将回复条数设为 1。':
     'History filters require a single reply. Set the reply count to 1.',
   读取当前分支的其他备选回复: 'Read alternative replies for the current branch',
@@ -83,9 +85,16 @@ export const pluginsEn = {
   读取当前预设的提示词和采样参数: 'Read prompts and generation settings',
   '修改共享预设（影响其他会话）': 'Edit shared preset across chats',
   读取当前预设正则: 'Read preset regex rules',
+  读取当前角色卡正则: 'Read regex rules on current characters',
+  切换本会话的角色卡正则: 'Toggle character regex rules for this chat',
+  读取账号全局正则: 'Read account-wide regex rules',
+  修改账号全局正则: 'Edit account-wide regex rules',
+  读写账号全局正则: 'Read and edit account-wide regex rules',
+  读取并切换本会话的角色卡正则: 'Read and toggle character regex rules for this chat',
   切换本会话的预设正则: 'Toggle preset rules in this chat',
   读取已绑定的公开世界书条目: 'Read linked public lorebook entries',
-  修改会话绑定的世界书条目: 'Edit chat-linked lorebook entries',
+  '编辑会话世界书条目、新建世界书及删除本插件独占的书':
+    'Edit chat entries, create lorebooks and delete books owned exclusively by this plugin',
   读取本插件的世界变量: 'Read plugin storage in this world',
   修改本插件的世界变量: 'Edit plugin storage in this world',
   关闭插件界面: 'Close plugin panel',

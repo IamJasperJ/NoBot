@@ -1,10 +1,16 @@
 import type { Hono } from 'hono'
 import { z } from 'zod'
 import { presetRuleLimit, regexRule, ruleLimit } from '../../shared/regex.ts'
+import { globalPatch } from '../regex/global.ts'
 import { cursor, input, rev, type Services, uuid } from './input.ts'
 
 export function regexRoutes(app: Hono, services: Services) {
   const { store, jobs } = services
+  app.get('/api/regex/global', (c) => c.json(store.regex.global()))
+  app.put('/api/regex/global', async (c) => {
+    store.regex.replaceGlobal(await input(c, globalPatch))
+    return c.json(store.regex.global())
+  })
   const path = '/api/worlds/:world/chats/:chat/regex'
   const change = z.strictObject({ revision: rev, rule: regexRule })
   app.get(path, (c) => c.json(store.regex.list(cursor(c, services))))

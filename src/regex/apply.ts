@@ -32,7 +32,7 @@ export interface MacroRenderer {
 
 export type ProjectionRule = Pick<CardRuleView, 'role' | 'sources' | 'scope' | 'minDepth' | 'maxDepth'> &
   Pick<RegexRule, 'pattern' | 'flags' | 'replacement' | 'substituteRegex'> & {
-    origin?: 'card' | 'preset'
+    origin?: 'card' | 'preset' | 'global'
     name?: string
     speakerId?: string
     names: { char: string; user: string }
@@ -236,7 +236,7 @@ export function ruleProjector(rules: Rule[], render?: MacroRenderer) {
   const compiled = rules.map((rule) => {
     current = rule
     if (
-      ('trimStrings' in rule && rule.origin !== 'preset') ||
+      ('trimStrings' in rule && rule.origin === 'card') ||
       (!('sources' in rule) && rule.role === 'user') ||
       !dynamic(rule)
     ) {

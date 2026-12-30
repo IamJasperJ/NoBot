@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
+import { type PromptInjection, promptInjection } from '../../shared/generation.ts'
 import { isJsonValue, type JsonValue } from '../../shared/variables.ts'
 import { DomainError } from '../i18n/index.ts'
 import { transaction } from '../storage/database.ts'
@@ -19,6 +20,11 @@ export const metadataSchema = `
    chat_id INTEGER PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
    data TEXT NOT NULL CHECK(json_valid(data) AND json_type(data)='object')
  ) STRICT;
+ CREATE TABLE IF NOT EXISTS chat_prompt_sets(
+   chat_id INTEGER PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+   entries TEXT NOT NULL CHECK(json_valid(entries) AND json_type(entries)='array'),
+   ephemeral INTEGER NOT NULL CHECK(ephemeral IN (0,1))
+ ) STRICT;
  CREATE TABLE IF NOT EXISTS message_metadata(
    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
    data TEXT NOT NULL CHECK(json_valid(data) AND json_type(data)='object')
@@ -34,6 +40,18 @@ export const metadataSchema = `
  WHEN EXISTS(SELECT 1 FROM message_metadata WHERE message_id=OLD.id)
  BEGIN ${archive('OLD.id')} END;
 `
+export const savedPrompt = promptInjection
+  .extend({ once: z.boolean().default(false) })
+  .refine((p) => !!p.content.trim() && !['__proto__', 'prototype', 'constructor'].includes(p.id))
+export type SavedPrompt = z.output<typeof savedPrompt>
+export const savedPrompts = z
+  .array(savedPrompt)
+  .max(64)
+  .refine(
+    (entries) =>
+      new Set(entries.map((p) => p.id)).size === entries.length &&
+      entries.reduce((sum, p) => sum + p.content.length, 0) <= 64000,
+  )
 export type Fields = Record<string, JsonValue>
 export type MessageMetadata = {
   extra?: Fields
@@ -72,6 +90,46 @@ export class ChatMetadata {
   constructor(db: DatabaseSync, advance: (chat: ChatCursor) => ChatCursor) {
     this.db = db
     this.advance = advance
+  }
+  prompts(chat: ChatCursor): SavedPrompt[] {
+    const row = this.db
+      .prepare(
+        'SELECT p.entries FROM chat_prompt_sets p JOIN chats c ON c.id=p.chat_id WHERE c.world_id=? AND p.chat_id=?',
+      )
+      .get(chat.worldId, chat.id)
+    return row ? JSON.parse(String(row.entries)) : []
+  }
+  activePrompts(chat: ChatCursor): PromptInjection[] {
+    return this.prompts(chat).map(({ once: _, ...prompt }) => ({ ...prompt, id: `injection/session/${prompt.id}` }))
+  }
+  private storePrompts(id: number, items: SavedPrompt[]) {
+    if (!items.length) this.db.prepare('DELETE FROM chat_prompt_sets WHERE chat_id=?').run(id)
+    else
+      this.db
+        .prepare(
+          'INSERT INTO chat_prompt_sets VALUES (?,?,?) ON CONFLICT(chat_id) DO UPDATE SET entries=excluded.entries, ephemeral=excluded.ephemeral',
+        )
+        .run(id, JSON.stringify(items), Number(items.some((p) => p.once)))
+  }
+  // Called in the message commit transaction. Failed generations and previews leave the set intact.
+  consumePrompts(chat: ChatCursor) {
+    if (this.db.prepare('SELECT 1 FROM chat_prompt_sets WHERE chat_id=? AND ephemeral=1').get(chat.id)) {
+      this.storePrompts(
+        chat.id,
+        this.prompts(chat).filter((p) => !p.once),
+      )
+    }
+  }
+  replacePrompts(chat: ChatCursor, items: SavedPrompt[], discardImported: readonly string[] = []) {
+    const parsed = savedPrompts.parse(items)
+    return transaction(this.db, () => {
+      const pending = this.injections(chat)
+      for (const id of discardImported) delete pending[id]
+      if (parsed.some((p) => Object.hasOwn(pending, p.id))) throw new DomainError('INVALID_COMMAND_SEQUENCE')
+      const next = discardImported.length ? this.replaceInjections(chat, pending) : this.advance(chat)
+      this.storePrompts(chat.id, parsed)
+      return next
+    })
   }
   injections(chat: ChatCursor): Fields {
     const row = this.db

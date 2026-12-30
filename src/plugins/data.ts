@@ -8,6 +8,7 @@ import { publicEntry } from '../lore/store.ts'
 import { executeProgram, programRequest } from '../play/program.ts'
 import { generationSchema } from '../prompt/generation.ts'
 import { builtins, definitionSchema } from '../prompt/preset.ts'
+import { writeBook } from './book-data.ts'
 import { messageData } from './message-data.ts'
 import { variableData } from './variable-data.ts'
 
@@ -167,10 +168,18 @@ export function pluginData(
       if (patch.stream !== undefined) preset.completion = { ...preset.completion, stream: patch.stream }
       return store.prompts.update(patch.id, patch.revision, preset).revision
     }
-    case 'regex.read': {
-      const { preset, revision, paused } = store.regex.list(chat)
-      return { preset, revision, paused: !!paused }
+    case 'globalRegex.read':
+      return store.regex.global()
+    case 'globalRegex.write':
+      return store.regex.replaceGlobal(args)
+    case 'characterRegex.read':
+      return store.regex.cardSelection(chat)
+    case 'characterRegex.write': {
+      const patch = selection.parse(args)
+      return store.regex.selectCard(chat, patch.revision, patch.id, patch.fingerprint, patch.enabled).revision
     }
+    case 'regex.read':
+      return store.regex.presetSelection(chat)
     case 'regex.write': {
       const patch = selection.parse(args)
       return store.regex.selectPreset(chat, patch.revision, patch.id, patch.fingerprint, patch.enabled).revision
@@ -185,48 +194,15 @@ export function pluginData(
           offset: z.number().int().min(0).max(1000000).default(0),
         })
         .parse(args)
-      if (!book) return books().map(({ id, name, revision, scope }) => ({ id, name, revision, scope }))
+      if (!book)
+        return books().map(({ id, name, revision, scope, worldLinked }) => ({ id, name, revision, scope, worldLinked }))
       if (!entry) return store.books.publicPage(worldId, book, id, offset)
       if (!books().some((i) => i.id === book)) invalid()
       const result = store.books.entry(worldId, book, entry, id)
       if (!publicEntry(result.entry)) invalid()
       return result
     }
-    case 'books.write': {
-      const item = z.strictObject({
-        entry: z.string().uuid(),
-        content: z.string().trim().min(1).max(65536),
-        enabled: z.boolean().optional(),
-        title: z.string().trim().max(120).optional(),
-      })
-      const target = z.strictObject({ book: z.string().uuid(), revision })
-      const patch = z
-        .union([target.extend(item.shape), target.extend({ changes: z.array(item).min(1).max(64) })])
-        .parse(args)
-      const changes = 'changes' in patch ? patch.changes : [patch]
-      if (new Set(changes.map((c) => c.entry)).size !== changes.length) invalid()
-      return store.transaction(() => {
-        if (!books().some((i) => i.id === patch.book && i.linked)) invalid()
-        let version = patch.revision
-        for (const change of changes) {
-          const { entry } = store.books.entry(worldId, patch.book, change.entry, id)
-          if (!publicEntry(entry)) invalid()
-          version = store.books.change(
-            worldId,
-            patch.book,
-            version,
-            change.entry,
-            {
-              ...entry,
-              content: change.content,
-              enabled: change.enabled ?? entry.enabled,
-              title: change.title ?? entry.title,
-            },
-            id,
-          ).revision
-        }
-        return version
-      })
-    }
+    case 'books.write':
+      return writeBook(store, chat, pluginId, args, permissions)
   }
 }

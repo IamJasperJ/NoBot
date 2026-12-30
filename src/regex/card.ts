@@ -80,11 +80,11 @@ function parse(raw: unknown, index: number, names: Names, preset: boolean): Pars
     maxDepth,
     substituteRegex,
   } = result.data
-  if (preset) {
-    view.id = result.data.id
-    view.trimStrings = trimStrings
-    view.runOnEdit = result.data.runOnEdit
-  }
+  view.id = result.data.id
+  view.trimStrings = trimStrings
+  view.runOnEdit = result.data.runOnEdit
+  view.destination = { display: markdownOnly, prompt: promptOnly }
+  view.placements = placement
   view.name = scriptName?.slice(0, 120).trim() || view.name
   view.pattern = findRegex.slice(0, importedPatternLimit + 7)
   view.replacement = replaceString.slice(0, importedReplacementLimit)

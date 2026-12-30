@@ -85,6 +85,10 @@ function copyStory(db: DatabaseSync, chat: ChatCursor, to: number, target: numbe
     ORDER BY f.ordinal`).run({ base, dest: to })
   db.prepare(`INSERT INTO command_inputs(message_id)
     SELECT ?+f.ordinal FROM temp.fork_path f CROSS JOIN command_inputs ci ON ci.message_id=f.source`).run(base)
+  db.prepare('INSERT INTO chat_prompt_sets SELECT ?,entries,ephemeral FROM chat_prompt_sets WHERE chat_id=?').run(
+    to,
+    chat.id,
+  )
   db.prepare('INSERT INTO chat_injections SELECT ?,data FROM chat_injections WHERE chat_id=?').run(to, chat.id)
   db.prepare(
     `INSERT INTO message_metadata SELECT ?+f.ordinal,x.data FROM temp.fork_path f CROSS JOIN message_metadata x ON x.message_id=f.source`,

@@ -137,7 +137,8 @@ export function variableApi(ctx) {
     return updateVariablesWith((old) => merge(checked(variables), old), option)
   }
   function splitPath(path, variables) {
-    if (typeof path !== 'string' || !path) throw Error('Invalid variable path')
+    if (typeof path !== 'string' || !path || path.length > 1024 || forbidden.has(path))
+      throw Error('Invalid variable path')
     if (Object.hasOwn(variables, path)) return [path]
     const keys = []
     const segment = /(?:^|\.)([^.[\]]+)|\[(?:(\d+)|"([^"]*)"|'([^']*)')\]/y
@@ -145,10 +146,38 @@ export function variableApi(ctx) {
       const match = segment.exec(path)
       if (!match) throw Error('Invalid variable path')
       const key = match[1] ?? match[2] ?? match[3] ?? match[4]
-      if (forbidden.has(key)) throw Error('Invalid variable path')
+      if (forbidden.has(key) || keys.length >= 24) throw Error('Invalid variable path')
       keys.push(key)
     }
     return keys
+  }
+  function getVariable(path, option) {
+    const values = current(target(option))
+    let value = values
+    for (const key of splitPath(path, values)) {
+      if (!value || typeof value !== 'object' || !Object.hasOwn(value, key)) return undefined
+      value = value[key]
+    }
+    return structuredClone(value)
+  }
+  function setVariable(path, value, option) {
+    validate(value)
+    return updateVariablesWith((values) => {
+      const keys = splitPath(path, values)
+      let node = values
+      for (const [i, key] of keys.entries()) {
+        if (Array.isArray(node) && (!/^(0|[1-9]\d*)$/.test(key) || Number(key) > node.length))
+          throw Error('Invalid array index')
+        if (i === keys.length - 1) {
+          node[key] = structuredClone(value)
+          break
+        }
+        if (!Object.hasOwn(node, key)) node[key] = /^\d+$/.test(keys[i + 1]) ? [] : {}
+        if (!node[key] || typeof node[key] !== 'object') throw Error('Invalid variable path')
+        node = node[key]
+      }
+      return values
+    }, option)
   }
   function deleteVariable(path, option) {
     const variables = getVariables(option)
@@ -168,6 +197,8 @@ export function variableApi(ctx) {
   }
   return {
     getVariables,
+    getVariable,
+    setVariable,
     replaceVariables,
     updateVariablesWith,
     insertOrAssignVariables,

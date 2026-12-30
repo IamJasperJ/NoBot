@@ -1,7 +1,9 @@
 import type { Hono } from 'hono'
 import { z } from 'zod'
+import { savedPrompts } from '../chats/metadata.ts'
 import { DomainError } from '../i18n/index.ts'
 import { parseCommand } from '../play/commands.ts'
+import { promptList } from '../play/injection-exchange.ts'
 import { executeProgram } from '../play/program.ts'
 import { checkpointName, lineText, manualLine, summaryText } from '../play/schema.ts'
 import { cursor, id, input, key, rev, type Services, uuid } from './input.ts'
@@ -10,6 +12,18 @@ export function playRoutes(app: Hono, services: Services) {
   const { store } = services
   const { play } = store
   const root = '/api/worlds/:world/chats/:chat'
+  const prompts = `${root}/injections`
+  app.get(prompts, (c) => {
+    c.header('Cache-Control', 'no-store')
+    return c.json(promptList(store, cursor(c, services)))
+  })
+  app.put(prompts, async (c) => {
+    const data = await input(
+      c,
+      z.strictObject({ revision: rev, active: savedPrompts, discard: z.array(z.string().max(1024)).max(256) }),
+    )
+    return c.json(store.metadata.replacePrompts(cursor(c, services, data.revision), data.active, data.discard))
+  })
   const opening = `${root}/messages/:id/opening`
   app.get(opening, (c) => {
     c.header('Cache-Control', 'no-store')

@@ -10,6 +10,7 @@ export function createSnapshotReader(db: DatabaseSync) {
   const changes = db.prepare('SELECT total_changes() AS local, data_version AS remote FROM pragma_data_version')
   const dependencies = db.prepare(`${promptLayers}
     SELECT c.revision, w.updated_at AS world, l.revision AS location, r.revision AS rules,
+      (SELECT revision FROM global_regex WHERE id=1) AS global_rules,
       coalesce(c.prompt_preset,w.prompt_preset,$builtin) AS preset,p.revision AS preset_revision,
       (SELECT json_group_array(json_array(a.id,a.updated_at,v.revision) ORDER BY t.id)
         FROM chat_participants t JOIN characters a INDEXED BY character_profile ON t.character_id=a.id

@@ -16,6 +16,7 @@ import { transaction } from '../storage/database.ts'
 import { PreferenceStore } from '../storage/preferences.ts'
 import { type ProjectionRule, usesRegexMacros, validateRule } from './apply.ts'
 import { parseCardRules } from './card.ts'
+import { globalPatch, globalRules, replaceGlobal } from './global.ts'
 import { presetRules } from './preset.ts'
 
 function readRules(db: DatabaseSync, chat: ChatCursor): RuleSet {
@@ -72,7 +73,9 @@ function cardRules(db: DatabaseSync, chat: ChatCursor, activeOnly: boolean) {
 export function projections(db: DatabaseSync, chat: ChatCursor, scope: RegexRule['scope'], draft?: PresetDraft) {
   const { revision, rules, paused } = readRules(db, chat)
   if (paused) return { revision, active: [], depthLimit: 0, dynamic: false }
-  const active: (RegexRule | ProjectionRule)[] = rules.filter((r) => r.enabled && r.scope === scope)
+  const global = globalRules(db)
+  const active: (RegexRule | ProjectionRule)[] = global.active.filter((r) => r.scope === scope || r.scope === 'both')
+  active.push(...rules.filter((r) => r.enabled && r.scope === scope))
   const cards = revision ? cardRules(db, chat, true) : []
   for (const card of cards)
     for (const rule of card.active) if (rule.scope === scope || rule.scope === 'both') active.push(rule)
@@ -84,7 +87,7 @@ export function projections(db: DatabaseSync, chat: ChatCursor, scope: RegexRule
   // Display macros can reference a default model even when the chat itself did not change.
   const defaultModel = dynamic ? new PreferenceStore(db).read().model : null
   const version =
-    scope === 'display' && (cards.length || preset?.active.length || dynamic)
+    scope === 'display' && (global.active.length || cards.length || preset?.active.length || dynamic)
       ? createHash('sha256')
           .update(JSON.stringify([revision, dynamic ? chat.revision : 0, defaultModel, active]))
           .digest('hex')
@@ -104,6 +107,21 @@ export class RegexStore {
 
   constructor(db: DatabaseSync) {
     this.db = db
+  }
+  global() {
+    const { revision, rules } = globalRules(this.db)
+    return { revision, rules: structuredClone(rules) }
+  }
+  replaceGlobal(input: unknown) {
+    const { revision, rules } = globalPatch.parse(input)
+    return replaceGlobal(this.db, revision, rules)
+  }
+  cardSelection(chat: ChatCursor) {
+    return { revision: readRules(this.db, chat).revision, cards: cardRules(this.db, chat, false).map((c) => c.view) }
+  }
+  presetSelection(chat: ChatCursor) {
+    const { revision, paused } = readRules(this.db, chat)
+    return { revision, paused: !!paused, preset: presetRules(this.db, chat)?.view }
   }
 
   list(chat: ChatCursor): RuleSet {

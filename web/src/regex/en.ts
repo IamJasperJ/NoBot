@@ -1,4 +1,7 @@
 export const regexEn = {
+  账号全局正则: 'Account-wide regex rules',
+  '这些规则适用于此账号的所有会话。': 'These rules apply to every chat in this account.',
+  '依次执行账号全局、会话、角色卡和预设中的规则。': 'Rules run in account, chat, character and preset order.',
   从捕获内容中移除: 'Remove from captured text',
   原预设的编辑触发标记: 'Original preset runOnEdit flag',
   '只在显示或组装上下文时处理，不修改消息原文。':
@@ -6,7 +9,7 @@ export const regexEn = {
   启用本会话正则: 'Enable regex in this chat',
   '正则已暂停。已选规则会保留，重新开启后生效。':
     'Regex is paused. Selections will take effect when you turn it back on.',
-  '先执行会话规则，再依次应用角色卡和预设中的规则。': 'Rules run in this order — chat, character card, then preset.',
+  查看规则: 'View rule',
   预设正则: 'Preset rules',
   '正在跟随预设。修改开关只影响当前会话。': 'Using preset defaults. Changes apply only to this chat.',
   '本会话使用自定义开关。': 'This chat uses a custom selection.',

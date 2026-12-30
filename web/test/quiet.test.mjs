@@ -45,13 +45,37 @@ async function setup(t, script = false) {
     options.promptPreset = preset.id
     await post('/plugins/nobot.scripts', { enabled: true, revision: 0, values: { draft: true } }, 'PUT')
   }
-  const actor = await post('/characters', { name: 'A', greeting: 'First message' })
+  const actor = await post('/characters', {
+    name: 'A',
+    greeting: 'First message',
+    description: 'PRIVATE_CARD',
+    publicDescription: 'PUBLIC_CARD',
+  })
   const chat = await post('/worlds/1/chats', { roster: { actors: [actor.id], muted: [] }, options })
   await page.goto(base)
   const read = async () => (await (await apiFetch(`${base}/api/resume`)).json()).chat
   const button = (name) => page.getByRole('button', { name, exact: true })
   return { page, chat, read, received, button, started: started.promise, stopped: stopped.promise }
 }
+test('Only an explicit per-call confirmation can add full profiles to a script draft', async (t) => {
+  const { page, received } = await setup(t, true)
+  const marker = page.frameLocator('iframe[title="NoBot Scripts"]').locator('#loaded')
+  await marker.waitFor({ state: 'attached' })
+  const run = (flags = {}) =>
+    marker.evaluate((_, flags) => NoBot.generateDraft({ mode: 'context', prompt: 'Suggest', ...flags }), flags)
+  await assert.rejects(run({ includeProfiles: true }))
+  const label = /请求静默生成草稿/
+  const first = run()
+  await page.getByRole('checkbox', { name: /本次允许模型/ }).check()
+  await page.getByRole('button', { name: '允许本次生成' }).click()
+  await first
+  assert.match(JSON.stringify(received[0]), /PRIVATE_CARD/)
+  const next = run()
+  await answer(page, label, '允许本次生成')
+  await next
+  assert.doesNotMatch(JSON.stringify(received[1]), /PRIVATE_CARD/)
+  assert.match(JSON.stringify(received[1]), /PUBLIC_CARD/)
+})
 test('A quiet command offers a draft without saving a turn or replacing unrelated input', async (t) => {
   const { page, chat, read, received, button } = await setup(t)
   await page.locator('.draft').fill('Preserve this')

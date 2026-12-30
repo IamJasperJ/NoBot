@@ -49,17 +49,16 @@ export const turnProjection = z.strictObject({
 })
 export type TurnProjection = z.infer<typeof turnProjection>
 // Browser grants are never forwarded to the compiler. Each contribution has a bounded, local identity.
+export const promptInjection = z.strictObject({
+  id: z.string().trim().min(1).max(128),
+  position: z.enum(['before', 'after', 'in_chat', 'none']),
+  depth: z.number().int().min(0).max(500),
+  role: z.enum(['system', 'assistant', 'user']),
+  content: z.string().max(12000),
+  should_scan: z.boolean(),
+})
 export const promptInjections = z
-  .array(
-    z.strictObject({
-      id: z.string().trim().min(1).max(128),
-      position: z.enum(['before', 'after', 'in_chat', 'none']),
-      depth: z.number().int().min(0).max(500),
-      role: z.enum(['system', 'assistant', 'user']),
-      content: z.string().max(12000),
-      should_scan: z.boolean(),
-    }),
-  )
+  .array(promptInjection)
   .max(64)
   .refine((items) => new Set(items.map((p) => p.id)).size === items.length)
 export type PromptInjection = z.infer<typeof promptInjections>[number]

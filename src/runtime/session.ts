@@ -393,17 +393,18 @@ export class ChatSession {
       input.type === 'ask',
       members,
       draftPreset,
-      raw,
+      input.type === 'quiet' ? input.request : undefined,
     )
     const variableTurn = chat && !isDraft(input) ? this.store.variables.begin(chat) : undefined
     const { counter, policy } = round
     const { store, historyLimit, historyMode } = this
     // 试算仅参考设备信息。完整预览和正式生成才可使用已授权的浏览器投影。
-    const browser: GenerationContext | undefined = raw
-      ? undefined
-      : draftPreset && this.browser
-        ? { isMobile: this.browser.isMobile, firstDisplayed: this.browser.firstDisplayed }
-        : this.browser
+    const browser: GenerationContext | undefined =
+      input.type === 'quiet'
+        ? undefined
+        : draftPreset && this.browser
+          ? { isMobile: this.browser.isMobile, firstDisplayed: this.browser.firstDisplayed }
+          : this.browser
     const initial = [system]
     let loaded: Transcript | undefined
     const speakerContext = (index: number): SpeakerContext => {
@@ -436,7 +437,7 @@ export class ChatSession {
       const staged = previous.slice(1 + (loaded?.messages.length ?? 0))
       const filtered = !raw && !!flow.matching('history', context).length
       const variables = variableTurn?.forPreset(context.characterId, round.selected.preset.temporaryVariables)
-      const extensions = speakerTools(flow, context, system, variables?.tool)
+      const extensions = isDraft(input) ? undefined : speakerTools(flow, context, system, variables?.tool)
       // Multiple completions are siblings. A tool result, multi-speaker turn or a linear world cannot fork.
       if (
         (generation.completion.n ?? 1) > 1 &&
@@ -528,12 +529,7 @@ export class ChatSession {
         images: index === 0 && input.type === 'ask' ? input.images : undefined,
         draft: input.type === 'quiet' ? input.request : undefined,
         hint: input.type === 'impersonate' ? input.hint : undefined,
-        player:
-          input.type === 'quiet'
-            ? round.participants[index]?.speakers.user
-            : input.type === 'impersonate'
-              ? plan.speakers[0]?.user
-              : undefined,
+        player: input.type === 'impersonate' ? plan.speakers[0]?.user : undefined,
       })
       return { generation, prompt, extensions, variables, renderer, text, originalQuestion, previous }
     }
@@ -878,6 +874,7 @@ export class ChatSession {
         this.chat = store.transaction(() => {
           check()
           store.modelLibrary.use(model)
+          if (this.chat) store.metadata.consumePrompts(this.chat)
           if (input.type === 'continue') {
             const reply = replies[0]!
             const next = store.play.extend(this.chat!, reply)

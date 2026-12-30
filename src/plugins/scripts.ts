@@ -8,6 +8,8 @@ const additionalScopes = [
   ['documents', '读写世界、预设和公开消息变量', ['documents.read', 'documents.write']],
   ['character', '读写当前单聊的角色变量', ['characterVariables.read', 'characterVariables.write']],
   ['global', '读写账号全局变量', ['global.read', 'global.write']],
+  ['globalRegex', '读写账号全局正则', ['globalRegex.read', 'globalRegex.write']],
+  ['characterRegex', '读取并切换本会话的角色卡正则', ['characterRegex.read', 'characterRegex.write']],
   ['removal', '删除当前分支消息', ['messages.delete']],
 ] as const satisfies readonly (readonly [string, string, readonly DataPermission[]])[]
 

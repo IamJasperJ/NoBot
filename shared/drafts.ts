@@ -8,17 +8,21 @@ const maxTokens = z.number().int().min(1).max(65536).optional()
 const role = z.enum(['system', 'user', 'assistant'])
 
 // The host retains control of the model, credentials, budget and tools.
+const context = z.strictObject({ mode: z.literal('context'), prompt: text, role: role.default('user'), maxTokens })
+const raw = z.strictObject({
+  mode: z.literal('raw'),
+  messages: z
+    .array(z.strictObject({ role, content: text }))
+    .min(1)
+    .max(128)
+    .refine((rows) => rows.reduce((length, row) => length + row.content.length, 0) <= 80000),
+  maxTokens,
+})
+// Only the host's confirmation dialog may opt into full profiles. Reject this flag at the iframe boundary.
+export const panelDraftRequest = z.discriminatedUnion('mode', [context, raw])
 export const draftRequest = z.discriminatedUnion('mode', [
-  z.strictObject({ mode: z.literal('context'), prompt: text, role: role.default('user'), maxTokens }),
-  z.strictObject({
-    mode: z.literal('raw'),
-    messages: z
-      .array(z.strictObject({ role, content: text }))
-      .min(1)
-      .max(128)
-      .refine((rows) => rows.reduce((length, row) => length + row.content.length, 0) <= 80000),
-    maxTokens,
-  }),
+  context.extend({ includeProfiles: z.literal(true).optional() }),
+  raw,
 ])
 export type DraftRequest = z.infer<typeof draftRequest>
-export type DraftInput = z.input<typeof draftRequest>
+export type DraftInput = z.input<typeof panelDraftRequest>

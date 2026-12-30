@@ -1,4 +1,3 @@
-import type { SystemMessage } from '@earendil-works/pi-ai'
 import type { DraftRequest } from '../../shared/drafts.ts'
 import type { ChatParticipant } from '../chats/participant.ts'
 import type { Block } from './blocks.ts'
@@ -9,14 +8,13 @@ import type { WorldInfo } from './world-info.ts'
 // Drafts use separate instructions. Player impersonation uses the player persona and public scene data.
 export function draftPrompt(
   round: Round,
-  kind: 'impersonate' | 'summarize' | DraftRequest,
+  kind: 'impersonate' | 'summarize' | Extract<DraftRequest, { mode: 'raw' }>,
   info: WorldInfo,
   player?: ChatParticipant,
   hint?: string,
 ) {
-  const system: SystemMessage = { role: 'system', content: '', timestamp: 0 }
   const blocks: Block[] = []
-  if (typeof kind !== 'string' && kind.mode === 'raw') {
+  if (typeof kind !== 'string') {
     // Budget every explicit message in order. Fail instead of trimming the start.
     for (const [index, row] of kind.messages.entries()) {
       const id = `raw/${index}`
@@ -31,9 +29,9 @@ export function draftPrompt(
         required: true,
       })
     }
-    return { system, blocks, unsupported: [], excluded: [] }
+    return { blocks, unsupported: [], excluded: [] }
   }
-  const trigger = typeof kind === 'string' ? kind : 'quiet'
+  const trigger = kind
   const summary = kind === 'summarize'
   const { formats } = round.selected.preset
   const { expand, unsupported } = macros(
@@ -112,23 +110,18 @@ export function draftPrompt(
       })
   }
   info.references.clear()
-  const text =
-    typeof kind !== 'string'
-      ? kind.prompt
-      : summary
-        ? expand(formats.summary)
-        : [expand(formats.impersonation), hint].filter(Boolean).join('\n')
+  const text = summary ? expand(formats.summary) : [expand(formats.impersonation), hint].filter(Boolean).join('\n')
   if (text.trim())
     blocks.push({
       id: trigger,
       source: trigger,
       outlets: [...info.references],
       text,
-      role: typeof kind === 'string' ? 'user' : kind.role,
+      role: 'user',
       placement: 'after',
       order: 100,
       priority: 100,
       required: true,
     })
-  return { system, blocks, unsupported: [...new Set([...unsupported, ...info.unsupported])], excluded: info.excluded }
+  return { blocks, unsupported: [...new Set([...unsupported, ...info.unsupported])], excluded: info.excluded }
 }

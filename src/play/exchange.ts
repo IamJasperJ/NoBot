@@ -12,6 +12,8 @@ import { participantNames } from '../macros/names.ts'
 import { variableTable } from '../variables/schema.ts'
 import { worldRules } from '../worlds/world.ts'
 
+import { exportedPrompts } from './injection-exchange.ts'
+
 const maxTimestamp = 8640000000000000
 const timestamp = z.number().int().nonnegative().max(maxTimestamp)
 const sent = z.union([z.string().max(100), timestamp]).nullish()
@@ -346,7 +348,10 @@ export function exportHistory(
   const actor = members.find((p) => p.controller === 'ai')?.data.name ?? 'NoBot'
   const metadata =
     includeMetadata && format === 'jsonl'
-      ? { variables: store.variables.values(chat, null), script_injects: store.metadata.injections(chat) }
+      ? {
+          variables: store.variables.values(chat, null),
+          script_injects: { ...store.metadata.injections(chat), ...exportedPrompts(store.metadata.prompts(chat)) },
+        }
       : {}
   const firstLine =
     format === 'text'

@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-export const ruleSources = { chat: '会话规则', card: '角色卡正则', preset: '预设正则' } as const
+export const ruleSources = { global: '账号全局正则', chat: '会话规则', card: '角色卡正则', preset: '预设正则' } as const
 export const ruleLimit = 32
 export const presetRuleLimit = 128
 export const importedPatternLimit = 4096
@@ -33,6 +33,8 @@ export type RegexRule = z.infer<typeof regexRule>
 export type RegexSource = Exclude<RegexRule['role'], 'both'>
 export type StoredRule = z.infer<typeof storedRules>[number]
 export type CardRuleView = {
+  destination?: { display: boolean; prompt: boolean }
+  placements?: number[]
   id?: string
   trimStrings?: string[]
   runOnEdit?: boolean

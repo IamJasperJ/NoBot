@@ -25,6 +25,51 @@ function setup(t: TestContext) {
   return { service, store, mock, chat }
 }
 const context = { mode: 'context', prompt: 'Write ideas', role: 'user' } as const
+test('Quiet prompts share preset ordering, scene, lore scans and generation triggers with a scoped profile', (t) => {
+  const { store } = setup(t)
+  const card = store.characters.create({
+    name: 'May',
+    publicDescription: 'PUBLIC_CARD',
+    description: 'PRIVATE_CARD',
+    exampleDialogue: '<START>\nMay: PRIVATE_EXAMPLE',
+    characterBook: { entries: [{ content: 'PRIVATE_BOOK', constant: true }] },
+  })
+  const preset = store.prompts.get('tavern').preset
+  preset.prompts.find((p) => p.identifier === 'main')!.content = 'MAIN {{char}}'
+  preset.prompts.push({ ...preset.prompts[0]!, identifier: 'for-quiet', content: 'DRAFT_ONLY', triggers: ['quiet'] })
+  preset.order.push({ identifier: 'for-quiet', enabled: true })
+  const promptPreset = store.prompts.create(preset).id
+  const roster = { actors: [card.id], muted: [] }
+  const options = { model, scene: 'PUBLIC_SCENE', promptPreset }
+  const chat = store.start(1, roster, options)
+  store.lore.add(
+    1,
+    [
+      { keys: ['ideas'], triggers: ['quiet'], content: 'DRAFT_LORE' },
+      { constant: true, triggers: ['normal'], content: 'NORMAL_ONLY' },
+    ],
+    chat,
+  )
+  function view(cursor: typeof chat, includeProfiles?: true) {
+    const result = new ChatSession(store, cursor).preview(model, {
+      type: 'quiet',
+      request: { ...context, includeProfiles },
+    })
+    assert.ok(result.messages.at(-1)?.content.endsWith(context.prompt))
+    return result.messages.map((m) => m.content).join('\n')
+  }
+  const plain = view(chat)
+  for (const part of ['PUBLIC_CARD', 'DRAFT_LORE', 'DRAFT_ONLY', 'MAIN May', 'PUBLIC_SCENE'])
+    assert.ok(plain.includes(part), plain)
+  assert.doesNotMatch(plain, /NORMAL_ONLY|PRIVATE_/)
+  const full = view(chat, true)
+  for (const part of ['PRIVATE_CARD', 'PRIVATE_EXAMPLE', 'PRIVATE_BOOK']) assert.ok(full.includes(part), full)
+  const world = store.worlds.create('Elsewhere')
+  store.cast.add(world.id, card.id)
+  const shared = view(store.start(world.id, roster, options), true)
+  assert.match(shared, /PUBLIC_CARD/)
+  assert.doesNotMatch(shared, /PRIVATE_|DRAFT_LORE/)
+})
 test('A quiet draft returns text without triggering tools, writes, or a public draft prompt', async (t) => {
   const { store, service, chat, mock } = setup(t)
   const parsed = parseCommand(store, chat, '/draft Write ideas')
@@ -87,6 +132,32 @@ test('Raw drafts keep literal roles, control the output budget and skip all hist
   ]) {
     assert.equal(operation.safeParse({ type: 'quiet', request }).success, false)
   }
+})
+test('Quiet prompts read persistent injections without consuming them or affecting raw drafts', async (t) => {
+  const { store, chat, mock } = setup(t)
+  store.lore.add(1, [{ keys: ['SIGNAL'], content: 'INJECTED_LORE' }], chat)
+  const cursor = store.metadata.replacePrompts(chat, [
+    { id: 'signal', content: 'SIGNAL', position: 'after', role: 'system', depth: 0, should_scan: true, once: true },
+  ])
+  const session = new ChatSession(store, cursor)
+  mock.setResponses([
+    (request) => {
+      const body = JSON.stringify(request.messages)
+      assert.match(body, /SIGNAL/)
+      assert.match(body, /INJECTED_LORE/)
+      return say('answer')
+    },
+    say('sent'),
+  ])
+  await session.generate(model, { type: 'quiet', request: context })
+  assert.equal(store.metadata.prompts(cursor).length, 1)
+  const preview = session.preview(model, {
+    type: 'quiet',
+    request: { mode: 'raw', messages: [{ role: 'user', content: 'literal' }] },
+  })
+  assert.doesNotMatch(JSON.stringify(preview.messages), /SIGNAL|INJECTED_LORE/)
+  await session.ask(model, 'ordinary turn')
+  assert.deepEqual(store.metadata.prompts(session.currentChat!), [])
 })
 test('Draft requests require a live grant and cannot access chat context through a raw-only grant', async (t) => {
   const { service, store, chat, mock } = setup(t)

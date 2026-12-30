@@ -4,6 +4,7 @@ import type { QuickReply } from '../../../src/play/schema.ts'
 import { type Chat, chatPath, request, sendRequest, useData } from '../api.ts'
 import { useT } from '../i18n.ts'
 import type { Draft, DraftBuffer } from './drafts.ts'
+import { PromptInjections } from './PromptInjections.tsx'
 import { QuickReplySets } from './QuickReplySets.tsx'
 import type { DialogTask } from './StoryTools.tsx'
 import './commands.css'
@@ -30,7 +31,7 @@ const examples = [
   ['/delvar', '删除指定变量'],
 ] as const
 const branchCommands = new Set(['/checkpoint', '/regenerate'])
-type Choice = 'command' | 'quick' | 'edit'
+type Choice = 'injections' | 'command' | 'quick' | 'edit'
 type Props = {
   notify: (message: string) => void
   task: DialogTask
@@ -114,6 +115,7 @@ export function Commands({
             ['command', '输入命令'],
             ['quick', '快捷回复'],
             ['edit', '管理模板'],
+            ['injections', '会话注入'],
           ] as const
         ).map(([value, label]) => (
           <button key={value} type="button" aria-pressed={tab === value} onClick={() => view(value)}>
@@ -184,6 +186,18 @@ export function Commands({
         ) : (
           <p>{t('这个会话还没有快捷回复，请先添加模板。')}</p>
         ))}
+      {tab === 'injections' && (
+        <PromptInjections
+          path={`${path}/injections`}
+          revision={revision}
+          stale={stale}
+          task={task}
+          done={async () => {
+            await refresh()
+            close()
+          }}
+        />
+      )}
       <QuickReplySets active={tab === 'edit'} saved={saved} stale={stale} task={task} onSave={save} notify={notify} />
       {problem}
       {stale && <small role="alert">{t('会话已变化，请复制草稿并重新打开。')}</small>}
@@ -193,7 +207,7 @@ export function Commands({
             {t('按原文发送')}
           </button>
         )}
-        {tab !== 'edit' && (
+        {(tab === 'quick' || tab === 'command') && (
           <button
             type="button"
             className="primary"

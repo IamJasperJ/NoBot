@@ -16,11 +16,13 @@ const writes: Record<Extract<DataPermission, `${string}.write`>, Resource[]> = {
   'books.write': ['books'],
   'preset.write': ['presets', 'chat', 'regex'],
   'regex.write': ['regex', 'chat'],
+  'characterRegex.write': ['regex', 'chat'],
+  'globalRegex.write': ['regex', 'chat'],
   'storage.write': [],
 }
 const labels: Record<DataPermission, string> = {
   'generation.draft': '请求静默生成草稿（每次确认）',
-  'prompt.inject': '向模型请求和世界书扫描注入临时提示词',
+  'prompt.inject': '注入提示词，配合命令权限可保存到会话',
   'messages.swipes': '读取当前分支的其他备选回复',
   'messages.delete': '删除当前分支的消息',
   'documents.read': '读取当前世界、预设和消息变量',
@@ -38,8 +40,12 @@ const labels: Record<DataPermission, string> = {
   'preset.write': '修改共享预设（影响其他会话）',
   'regex.read': '读取当前预设正则',
   'regex.write': '切换本会话的预设正则',
+  'characterRegex.read': '读取当前角色卡正则',
+  'characterRegex.write': '切换本会话的角色卡正则',
+  'globalRegex.read': '读取账号全局正则',
+  'globalRegex.write': '修改账号全局正则',
   'books.read': '读取已绑定的公开世界书条目',
-  'books.write': '修改会话绑定的世界书条目',
+  'books.write': '编辑会话世界书条目、新建世界书及删除本插件独占的书',
   'storage.read': '读取本插件的世界变量',
   'storage.write': '修改本插件的世界变量',
 }
@@ -95,7 +101,7 @@ export function useAccess(
       refresh,
       report,
       restart,
-      confirm: (op, args) =>
+      confirm: (op, args, profiles) =>
         ask({
           title: `${plugin.name} · ${t(labels[op])}`,
           message: (
@@ -103,11 +109,17 @@ export function useAccess(
               {op === 'generation.draft' && (
                 <p>
                   {t(
-                    '将调用当前模型，可能产生费用。上下文模式会附带当前分支，原始模式仅发送指定消息。结果只返回给此插件。',
+                    '将调用当前模型，可能产生费用。上下文模式会附带当前分支、预设、公开角色资料和世界书。原始模式仅发送指定消息。结果只返回给此插件。',
                   )}
                 </p>
               )}
               <pre className="plugin-changes">{JSON.stringify(args, null, 2)}</pre>
+              {profiles && props.world.rules.isDefault && (
+                <label>
+                  <input type="checkbox" onChange={(event) => profiles(event.target.checked)} />
+                  {t('本次允许模型使用完整角色、人设和关联世界书。插件可能从回复中读到私密内容。')}
+                </label>
+              )}
             </>
           ),
           confirmLabel: t(op === 'generation.draft' ? '允许本次生成' : '允许本次修改'),

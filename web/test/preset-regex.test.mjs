@@ -57,7 +57,7 @@ test('Imported command, book and reasoning placements agree in the panel and SDK
   assert.ok(await rule('屏幕颜色').isChecked())
   const state = await get('/regex')
   const api = presetApi({ read: () => state })
-  const [script] = api.getTavernRegexes()
+  const [script] = api.getTavernRegexes({ type: 'preset' })
   assert.deepEqual(script.source, {
     user_input: false,
     ai_output: false,

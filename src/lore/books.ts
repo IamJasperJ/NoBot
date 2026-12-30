@@ -9,7 +9,7 @@ import { DEFAULT_WORLD_ID } from '../worlds/world.ts'
 import { type BookMeta, type BookReport, type BookSource, decodeBook, encodeBook } from './book-format.ts'
 import { assignEntryIds, ensureEntryId } from './book-identity.ts'
 import { bookEntries, bookView, catalog, pageEntries, personaChoices } from './book-view.ts'
-import { entrySchema, type LoreEntry, type LoreStore } from './store.ts'
+import { entrySchema, type LoreEntry, type LoreStore, publicEntry } from './store.ts'
 import { encodeWorldInfo } from './world-info-format.ts'
 
 export const bookName = z.string().trim().min(1).max(120)
@@ -554,21 +554,107 @@ export class BookLibrary {
         if (!entry) this.forgetEntry(book, id)
         return
       }
-      if (!id) {
-        if (!definition) throw new DomainError('BOOK_NOT_FOUND')
-        this.write(world, view, randomUUID(), 'add', JSON.parse(definition), time)
-        return
-      }
-      const row = this.row(world, book, id, chat)
-      const parent = view.owner === null ? row.source : row.parent
-      if (!definition) {
-        if (parent === null) this.forgetEntry(book, id, view.owner)
-        else this.write(world, view, id, 'hide', {}, time)
-        return
-      }
+      const row = id ? this.row(world, book, id, chat) : undefined
+      const parent = view.owner === null ? row?.source : row?.parent
+      this.changeOverride(world, view, id, parent, definition, time)
+    })
+  }
+  private changeOverride(
+    world: number,
+    view: View,
+    id: string | undefined,
+    parent: unknown,
+    definition: string | undefined,
+    time: number,
+  ) {
+    if (!id) {
+      if (!definition) throw new DomainError('BOOK_NOT_FOUND')
+      this.write(world, view, randomUUID(), 'add', JSON.parse(definition), time)
+    } else if (!definition) {
+      if (parent === null) this.forgetEntry(view.info.id, id, view.owner)
+      else this.write(world, view, id, 'hide', {}, time)
+    } else {
       const value = JSON.parse(definition)
       if (parent === null) this.write(world, view, id, 'add', value, time)
       else this.write(world, view, id, 'edit', diff(JSON.parse(String(parent)), value), time)
+    }
+  }
+  // Resolve all requested IDs in one pass. Only explicitly addressed public rows can change.
+  publicChanges(
+    world: number,
+    chat: number,
+    plugin: string,
+    book: string,
+    revision: number,
+    changes: readonly { entry?: string; value?: Partial<LoreEntry> }[],
+  ) {
+    return this.modify(world, book, revision, chat, (view, time) => {
+      if (view.owner !== chat) throw new DomainError('PLUGIN_DATA_INVALID')
+      const ids = changes.flatMap((c) => (c.entry ? [c.entry] : []))
+      if (new Set(ids).size !== ids.length) throw new DomainError('PLUGIN_DATA_INVALID')
+      const rows = new Map(
+        ids.length
+          ? this.db
+              .prepare(`${bookEntries}
+        SELECT id,parent,definition,required_visibility FROM resolved WHERE id IN (SELECT value FROM json_each($ids))`)
+              .all({ world, book, chat, ids: JSON.stringify(ids) })
+              .map((row) => [String(row.id), row])
+          : [],
+      )
+      if (rows.size !== ids.length) throw new DomainError('PLUGIN_DATA_INVALID')
+      for (const { entry: id, value } of changes) {
+        const row = id ? rows.get(id) : undefined
+        const before = row && entrySchema.parse(JSON.parse(String(row.definition)))
+        if (before && (!publicEntry(before) || row!.required_visibility !== null))
+          throw new DomainError('PLUGIN_DATA_INVALID')
+        const next = value && entrySchema.parse({ ...before, ...value })
+        if (next && !publicEntry(next)) throw new DomainError('PLUGIN_DATA_INVALID')
+        if (!next && !id) throw new DomainError('PLUGIN_DATA_INVALID')
+        this.changeOverride(world, view, id, row?.parent, next ? this.lore.encode(world, next) : undefined, time)
+      }
+      this.db
+        .prepare(
+          'UPDATE plugin_book_owners SET revision=revision+1 WHERE book_id=? AND chat_id=? AND plugin=? AND revision=?',
+        )
+        .run(book, chat, plugin, revision)
+    })
+  }
+
+  createPublic(world: number, chat: number, plugin: string, name: string, entries: Partial<LoreEntry>[]) {
+    return transaction(this.db, () => {
+      const { id } = this.create(world, { name })
+      const linked = this.link(world, id, 1, chat, true)
+      this.db.prepare('INSERT INTO plugin_book_owners VALUES(?,?,?,?)').run(id, chat, plugin, linked.revision)
+      return entries.length
+        ? this.publicChanges(
+            world,
+            chat,
+            plugin,
+            id,
+            linked.revision,
+            entries.map((value) => ({ value })),
+          )
+        : linked
+    })
+  }
+
+  removePublic(world: number, chat: number, plugin: string, id: string, revision: number) {
+    transaction(this.db, () => {
+      const { info } = bookView(this.db, world, id, chat, revision)
+      if (
+        !info.linked ||
+        info.links !== 1 ||
+        info.worldLinked ||
+        info.cardId ||
+        info.actors.length ||
+        info.personas.length ||
+        !this.db
+          .prepare('SELECT 1 FROM plugin_book_owners WHERE book_id=? AND chat_id=? AND plugin=? AND revision=?')
+          .get(id, chat, plugin, revision)
+      )
+        throw new DomainError('PLUGIN_ACCESS_DENIED')
+      const unlinked = this.link(world, id, revision, chat, false)
+      this.remove(world, id, unlinked.revision)
     })
   }
   private forgetEntry(book: string, id: string, owner: number | null = null) {

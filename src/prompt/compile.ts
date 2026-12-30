@@ -51,7 +51,10 @@ export interface PromptInput extends HistoryInput {
 }
 
 export function* compilePrompt(round: Round, index: number, input: PromptInput) {
-  const { system, operation, model, hooks } = input
+  const { operation, model, hooks } = input
+  const task = operation === 'impersonate' || operation === 'summarize' ? operation : input.draft
+  const system: SystemMessage = task ? { role: 'system', content: '', timestamp: 0 } : input.system
+  const injections = input.injections?.length ? [...round.injections, ...input.injections] : round.injections
   const { speakers, cooling } = round.participants[index]!
   const { messages, text, scan, removed } = yield* input.dialogue.resolve(input)
   const preset = round.selected.preset
@@ -78,7 +81,7 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
   const plan = planPrompts(preset, operation, input.retryMode)
   const info = yield* prepareWorldInfo(round, index, {
     projectWorld: input.dialogue.projectWorld,
-    injections: input.injections,
+    injections,
     variables: input.variables,
     state: input.state,
     now: input.now ?? Date.now(),
@@ -97,13 +100,26 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
     hooks,
     text: input.projectedInput ?? input.text,
     trigger,
+    quietPrompt: input.draft?.mode === 'context' ? input.draft.prompt : undefined,
     maxContext: Math.max(1, budget.window - budget.output),
     enabled: plan.enabled,
   })
-  const task = operation === 'impersonate' || operation === 'summarize' ? operation : input.draft
-  const draft = task ? draftPrompt(round, task, info, input.player, input.hint) : null
   const result =
-    draft ?? buildBlocks(round, index, history, operation, info, input.policy.structured, plan, input.injections)
+    task && (typeof task === 'string' || task.mode === 'raw')
+      ? draftPrompt(round, task, info, input.player, input.hint)
+      : buildBlocks(round, index, history, operation, info, input.policy.structured, plan, injections)
+  if (input.draft?.mode === 'context') {
+    result.blocks.push({
+      id: 'quiet',
+      source: 'quiet',
+      text: input.draft.prompt,
+      role: input.draft.role,
+      placement: 'after',
+      order: 100,
+      priority: 100,
+      required: true,
+    })
+  }
   const completion = generation.completion
   const prefill = operation === 'impersonate' ? completion.impersonationPrefill : completion.prefill
   const continuing = operation === 'continue' && history.at(-1)?.role === 'assistant'
@@ -140,10 +156,10 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
   }
   // Providers run once per speaker. Tool rounds reuse their blocks, including asynchronous contributions.
   let pendingHooks =
-    hooks && !draft && (hooks.flow.has('prompt') || hooks.flow.has('asyncPrompt') || hooks.flow.has('blocks'))
+    hooks && !task && (hooks.flow.has('prompt') || hooks.flow.has('asyncPrompt') || hooks.flow.has('blocks'))
       ? customize(hooks, history, result)
       : undefined
-  const request = prepareRequest(model, generation, draft?.system ?? system, input.policy, {
+  const request = prepareRequest(model, generation, system, input.policy, {
     user: speakers.user?.data.name ?? 'User',
     assistant: speakers.assistant?.data.name ?? 'NoBot',
     members: round.actors.map((a) => a.data.name),
@@ -169,7 +185,7 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
   function* render(pending: Message[]) {
     requirePrepared(pendingHooks)
     pack ??= yield* layoutSteps(
-      draft?.system ?? system,
+      system,
       history,
       result.blocks,
       budget,
@@ -277,7 +293,7 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
           content: contentText(m.content),
           ...(imageRefs(m) && { images: imageRefs(m), ordered: (m as PlayerMessage).ordered }),
         })),
-        tools: draft ? [] : (system.toolsAdded?.map((t) => t.name) ?? []),
+        tools: system.toolsAdded?.map((t) => t.name) ?? [],
       }
     },
   }

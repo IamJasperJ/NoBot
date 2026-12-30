@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { operation } from '../../shared/generation.ts'
+import { operation, promptInjection } from '../../shared/generation.ts'
 import type { DataPermission } from '../../shared/plugins.ts'
 import { variableName } from '../../shared/variables.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
@@ -9,11 +10,17 @@ import { addValue, readKey, setKey } from '../variables/macros.ts'
 import { VariableTurn } from '../variables/runtime.ts'
 import { actorsFor } from './arguments.ts'
 import { selection } from './floors.ts'
+import { exportedPrompts } from './injection-exchange.ts'
 import { lineText } from './schema.ts'
 
 const text = z.string().max(40000)
 const name = text.optional()
 const step = z.discriminatedUnion('type', [
+  promptInjection
+    .omit({ content: true, id: true })
+    .extend({ type: z.literal('inject'), id: name, text, once: z.boolean() }),
+  z.strictObject({ type: z.literal('clearPrompts'), id: name }),
+  z.strictObject({ type: z.literal('listPrompts'), format: z.enum(['object', 'pipe', 'none']) }),
   z.strictObject({ type: z.literal('value'), text }),
   z.strictObject({ type: z.literal('local'), key: text, text, declare: z.boolean() }),
   z.strictObject({ type: z.literal('read'), key: text, index: name, exists: z.boolean().optional() }),
@@ -69,6 +76,10 @@ export function executeProgram(
   requireAccess('variables.read')
   let writes = false
   for (const item of plan) {
+    if (item.type === 'inject' || item.type === 'clearPrompts' || item.type === 'listPrompts') {
+      requireAccess('prompt.inject')
+      if (item.type !== 'listPrompts') writes = true
+    }
     if (item.type === 'generate' || item.type === 'draft') {
       if (writes || item !== plan.at(-1)) invalid()
       if (item.type === 'draft') requireAccess('generation.draft')
@@ -113,6 +124,36 @@ export function executeProgram(
       const named = 'name' in item && item.name !== undefined ? render(item.name).trim() : undefined
       if (named === '') invalid()
       switch (item.type) {
+        case 'inject':
+        case 'clearPrompts': {
+          const current = store.metadata.prompts(cursor)
+          const id = item.id === undefined ? (item.type === 'inject' ? randomUUID() : undefined) : render(item.id)
+          if (id !== undefined && (!id.trim() || id.trim() !== id)) invalid()
+          const index = current.findIndex((p) => p.id === id)
+          if (item.type === 'inject' && item.text) {
+            const { type: _, text, ...settings } = item
+            current[index < 0 ? current.length : index] = { ...settings, id: id!, content: render(text) }
+          } else if (id === undefined) current.length = 0
+          else if (index >= 0) current.splice(index, 1)
+          cursor = store.metadata.replacePrompts(cursor, current)
+          result = item.type === 'inject' ? id! : ''
+          break
+        }
+        case 'listPrompts': {
+          const entries = exportedPrompts(store.metadata.prompts(cursor))
+          result =
+            item.format === 'object'
+              ? JSON.stringify(entries)
+              : item.format === 'none'
+                ? ''
+                : Object.entries(entries)
+                    .map(
+                      ([id, p]) =>
+                        `${id}: ${p.value} (position: ${p.position}, depth: ${p.depth}, scan: ${p.scan}, role: ${p.role})`,
+                    )
+                    .join('\n')
+          break
+        }
         case 'value':
           result = render(item.text)
           break

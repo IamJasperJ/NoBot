@@ -1,3 +1,4 @@
+import type { DraftRequest } from '../../shared/drafts.ts'
 import { parseCharacter } from '../characters/character.ts'
 import type { ChatParticipant, Speakers } from '../chats/participant.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
@@ -10,9 +11,13 @@ import type { PresetDraft } from './store.ts'
 import type { Result } from './work.ts'
 
 // Pass only public fields across speakers so macros and lorebooks never see another character's private data.
-function publicView(member: ChatParticipant): ChatParticipant {
+function publicView(member: ChatParticipant, asProfile = false): ChatParticipant {
   const { name, publicDescription } = member.data
-  return { ...member, overrides: {}, data: parseCharacter({ name, publicDescription }) }
+  return {
+    ...member,
+    overrides: {},
+    data: parseCharacter({ name, publicDescription, description: asProfile ? publicDescription : '' }),
+  }
 }
 
 // Take one snapshot of shared context per turn. Later speakers also see earlier replies from this turn.
@@ -26,8 +31,9 @@ function* readRound(
   members: ChatParticipant[],
   speakers: string[],
   draftPreset?: PresetDraft,
-  raw = false,
+  scope?: 'raw' | 'public',
 ) {
+  const raw = scope === 'raw'
   const settings = current ? store.options(current) : undefined
   const chat = raw ? undefined : current
   const options = raw ? undefined : settings
@@ -35,6 +41,7 @@ function* readRound(
     ? store.prompts.draft(draftPreset)
     : { ...store.prompts.forPrompt(settings?.promptPreset ?? store.prompts.worldPreset(worldId)) }
   const shared = !worldRules(worldId).isDefault
+  const restricted = scope === 'public'
   const policy = promptPolicy(model, shared, selected.preset)
   const counter = store.hooks.counters.resolve(model)
   // Start WASM in parallel with the first book read. Custom counters stay with their calling workspace.
@@ -42,7 +49,9 @@ function* readRound(
   if ((policy.structured && !counter) || bias)
     yield { local() {}, dispatch: completionCounter(model.id, model.encoding).warm }
   const world = shared && !raw ? store.worlds.get(worldId) : undefined
-  const actors = members.filter((p) => p.controller === 'ai').map((p) => (shared ? publicView(p) : p))
+  const actors = members
+    .filter((p) => p.controller === 'ai')
+    .map((p) => (shared || restricted ? publicView(p, restricted) : p))
   const group = actors.length > 1 ? options?.groupGeneration : undefined
   // Profile defaults are copied to a chat; never mutate the shared preset.
   if (group && group.cards !== 'preset') {
@@ -55,13 +64,14 @@ function* readRound(
   // Share only public location details. Keep the player's private discoveries on the map.
   const place = chat && shared ? store.atlas.get(worldId, chat.id) : undefined
   const location = place ? { name: place.name, description: place.description, revision: place.revision } : undefined
-  const common = chat ? yield* store.lore.promptSteps(worldId, chat, speakers) : []
+  const entries = chat ? yield* store.lore.promptSteps(worldId, chat, speakers) : []
+  const common = restricted ? entries.filter((e) => e.publicReference) : entries
   const participants = people.map((pair) => {
     const user = members.find((p) => p.id === pair.user?.id)
-    const assistant = members.find((p) => p.id === pair.assistant?.id)
+    const assistant = (restricted ? actors : members).find((p) => p.id === pair.assistant?.id)
     const books = speakerLore(common, assistant, user?.characterId)
     return {
-      speakers: { user: shared && user ? publicView(user) : user, assistant },
+      speakers: { user: (shared || restricted) && user ? publicView(user, restricted) : user, assistant },
       books,
       cooling: [] as string[],
     }
@@ -118,6 +128,7 @@ function* readRound(
     selected,
     storyTime: chat?.syncWorldTime === false ? null : world?.worldTime,
     actors,
+    injections: chat ? store.metadata.activePrompts(chat) : [],
     participants,
     clock: { turn: clock.turn + Number(newInput), length, previous, latest: clock.latest },
   }
@@ -133,11 +144,22 @@ export function* prepareRound(
   newInput: boolean,
   members: ChatParticipant[],
   draftPreset?: PresetDraft,
-  raw = false,
+  draft?: DraftRequest,
 ) {
-  const speakers = people.flatMap(({ assistant }) => (assistant ? [assistant.characterId] : []))
+  // A quiet prompt needs a perspective for {{char}} and card fields, without scheduling an actual reply.
+  const scope =
+    draft?.mode === 'raw'
+      ? 'raw'
+      : draft && (!draft.includeProfiles || !worldRules(worldId).isDefault)
+        ? 'public'
+        : undefined
+  const cast =
+    draft?.mode === 'context'
+      ? [{ user: people[0]?.user, assistant: members.find((m) => m.controller === 'ai' && !m.muted) }]
+      : people
+  const speakers = scope === 'public' ? [] : cast.flatMap(({ assistant }) => (assistant ? [assistant.characterId] : []))
   const check = store.prompts.snapshot(worldId, chat, speakers)
-  const round = yield* readRound(store, worldId, chat, model, people, newInput, members, speakers, draftPreset, raw)
+  const round = yield* readRound(store, worldId, chat, model, cast, newInput, members, speakers, draftPreset, scope)
   check()
   return { round, check }
 }

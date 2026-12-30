@@ -67,6 +67,7 @@ test('Binding a different preset at the same revision updates observers without 
 
 test('A retry restores only visible dialogue and keeps prompt references separate from hidden floors', async () => {
   const history = {
+    members: [],
     total: 8,
     start: 3,
     earlier: 'uha',

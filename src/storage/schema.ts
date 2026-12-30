@@ -7,10 +7,12 @@ import { illustrationSchema } from '../chats/illustrations.ts'
 import { metadataSchema } from '../chats/metadata.ts'
 import { versionSchema } from '../chats/version-schema.ts'
 import { bookIdentitySchema } from '../lore/book-identity.ts'
+import { bookOwnerSchema } from '../lore/book-owners.ts'
 import { bookSchema, personaBookSchema } from '../lore/book-schema.ts'
 import { quickReplySchema } from '../play/quick-replies.ts'
 import { receiptSchema, scriptDialogueSchema } from '../prompt/receipts.ts'
 import { scriptSchema } from '../prompt/script-sources.ts'
+import { globalRegexSchema } from '../regex/global.ts'
 import { regexSchema } from '../regex/schema.ts'
 import { variableSchema } from '../variables/schema.ts'
 import { DEFAULT_WORLD_ID } from '../worlds/world.ts'
@@ -80,9 +82,11 @@ const auxiliarySchema =
   commandInputSchema +
   versionSchema +
   bookIdentitySchema +
+  bookOwnerSchema +
   quickReplySchema +
   scriptSchema +
   scriptDialogueSchema +
+  globalRegexSchema +
   metadataSchema
 export const snapshotAdditions = auxiliarySchema + personaBookSchema
 

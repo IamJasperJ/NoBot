@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readChatFile } from '../../src/play/exchange.ts'
+import { pendingPrompts } from '../../src/play/injection-exchange.ts'
 import { fixture } from '../../web/test/fixture.mjs'
 import { configure, reference } from './reference.mjs'
 
@@ -18,6 +19,16 @@ test('same roleplay turn on both hosts', { timeout: 150000 }, async (t) => {
       object: 'chat.completion.chunk',
       model: 'test',
       choices: [{ index: 0, delta: { role: 'assistant', content: 'Reply marker' }, finish_reason: 'stop' }],
+    }
+    if (!input.stream) {
+      const [choice] = event.choices
+      const reply = {
+        ...event,
+        object: 'chat.completion',
+        choices: [{ index: 0, message: choice.delta, finish_reason: 'stop' }],
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      return res.end(JSON.stringify(reply))
     }
     res.writeHead(200, { 'content-type': 'text/event-stream' })
     res.end(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`)
@@ -91,10 +102,10 @@ test('same roleplay turn on both hosts', { timeout: 150000 }, async (t) => {
   const { id } = await post('/prompt-presets/import', {
     source: { ...preset, extensions: { tavern_helper: { scripts: [script] } } },
   })
-  await post('/plugins/nobot.scripts', { enabled: true, revision: 0, values: {} }, 'PUT')
+  await post('/plugins/nobot.scripts', { enabled: true, revision: 0, values: { draft: true } }, 'PUT')
   const { name, description, first_mes: greeting } = card.data
   const actor = await post('/characters', { name, description, greeting })
-  await post('/worlds/1/chats', {
+  const chat = await post('/worlds/1/chats', {
     roster: { actors: [actor.id], muted: [] },
     options: { model: 'compatible/test', promptPreset: id },
   })
@@ -124,8 +135,36 @@ test('same roleplay turn on both hosts', { timeout: 150000 }, async (t) => {
   const parsed = readChatFile(referenceState.history)
   assert.equal(String(parsed.state.variables?.coins), '8')
   assert.equal(parsed.state.injections?.scene?.value, 'Night')
+  assert.deepEqual(pendingPrompts(parsed.state.injections)[0].item, {
+    id: 'scene',
+    content: 'Night',
+    role: 'system',
+    position: 'after',
+    depth: 4,
+    should_scan: false,
+    once: false,
+  })
   assert.deepEqual(
     parsed.messages.map((m) => m.text),
     [card.data.first_mes, question, 'Reply marker'],
   )
+  const instruction = 'Quiet marker'
+  await page.evaluate(async (quietPrompt) => {
+    const s = await import('/script.js')
+    await s.generateQuietPrompt({ quietPrompt })
+  }, instruction)
+  const path = `/worlds/1/chats/${chat.id}/injections`
+  const { revision } = await post(path, undefined, 'GET')
+  await post(path, { revision, active: [pendingPrompts(parsed.state.injections)[0].item], discard: [] }, 'PUT')
+  await host.page.reload()
+  await frame.waitFor({ state: 'attached' })
+  const draft = frame.evaluate(
+    (_, prompt) => NoBot.generateDraft({ mode: 'context', role: 'system', prompt }),
+    instruction,
+  )
+  await host.page.getByRole('checkbox', { name: /本次允许模型/ }).check()
+  await host.page.getByRole('button', { name: '允许本次生成' }).click()
+  await draft
+  assert.equal(requests.length, 4)
+  assert.deepEqual(requests[3], requests[2])
 })

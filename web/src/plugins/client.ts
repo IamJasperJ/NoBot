@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { draftRequest } from '../../../shared/drafts.ts'
+import { panelDraftRequest } from '../../../shared/drafts.ts'
 import { type DataPermission, type PluginView, panelCall, promptPermissions } from '../../../shared/plugins.ts'
 import type { PromptAnswer } from '../../../shared/prompt-channel.ts'
 import { isJsonValue } from '../../../shared/variables.ts'
@@ -16,7 +16,7 @@ const incoming = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('filter'), name: z.string(), value: z.unknown() }),
 ])
 type Handlers = {
-  confirm: (op: DataPermission, args: unknown) => Promise<boolean>
+  confirm: (op: DataPermission, args: unknown, profiles?: (enabled: boolean) => void) => Promise<boolean>
   refresh: (op: DataPermission) => Promise<void>
   report: (error: unknown) => void
   restart: () => void
@@ -162,17 +162,26 @@ export function connectPanel(
         draft?.abort()
         return reply(id, { value: { result: running, revision } })
       }
-      const value = draftRequest.safeParse(args)
+      const value = panelDraftRequest.safeParse(args)
       if (!value.success || (value.data.mode === 'context' && !session.permissions.includes('messages.read')))
         return reply(id, { error: t('插件数据访问被拒绝。') })
       if (draft || writing) return reply(id, { error: t('请刷新后重试。') })
       draft = new AbortController()
       const requestSignal = AbortSignal.any([draft.signal, signal])
       try {
-        if (!(await handlers.confirm(op, value.data)) || requestSignal.aborted) return reply(id, { error: t('已取消') })
+        let includeProfiles = false
+        const profiles =
+          value.data.mode === 'context'
+            ? (enabled: boolean) => {
+                includeProfiles = enabled
+              }
+            : undefined
+        if (!(await handlers.confirm(op, value.data, profiles)) || requestSignal.aborted)
+          return reply(id, { error: t('已取消') })
         const { token } = await authorize()
         if (previewing(port)) return reply(id, { error: t('插件数据访问被拒绝。') })
-        const response = await request(`${base}/draft`, 'POST', { token, revision, args: value.data }, requestSignal)
+        const args = includeProfiles ? { ...value.data, includeProfiles: true } : value.data
+        const response = await request(`${base}/draft`, 'POST', { token, revision, args }, requestSignal)
         reply(id, { value: response })
       } catch (error) {
         reply(id, {

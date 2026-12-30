@@ -1,3 +1,26 @@
+.script-sources {
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--divider);
+}
+.script-sources > div {
+  max-height: 35dvh;
+  overflow-y: auto;
+  padding-block: 6px;
+  overflow-wrap: anywhere;
+}
+.script-sources fieldset {
+  border: 1px solid var(--line);
+  min-width: 0;
+}
+.script-sources label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.script-sources fieldset > div {
+  margin-inline-start: 20px;
+}
+
 #plugins:has(.plugin-manager) {
   height: min(820px, 100%);
 }

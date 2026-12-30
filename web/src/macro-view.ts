@@ -17,10 +17,17 @@ export function browserContext(chat: Chat): Omit<BrowserContext, 'projection' | 
   return { isMobile: compact.matches, firstDisplayed: firstRows.get(chat) }
 }
 
-export async function prepareGeneration(chat: Chat, operation: Operation, signal: AbortSignal, preview: boolean) {
+export async function prepareGeneration(
+  chat: Chat,
+  operation: Operation,
+  signal: AbortSignal,
+  preview: boolean,
+  ready?: () => void,
+) {
   const browser: BrowserContext = browserContext(chat)
   if (!projectsDialogue(operation)) return { browser }
   if (chat.scriptPreset) await waitForPanels(chat.cursor.id, signal)
+  ready?.()
   const pending = await collectInjections(chat, preview, signal)
   browser.injections = pending?.injections
   browser.projection = await projection(chat, operation, preview, signal)

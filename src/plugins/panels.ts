@@ -6,7 +6,12 @@ import {
   type Operation,
   projectsDialogue,
 } from '../../shared/generation.ts'
-import { type DataPermission, type PluginPanel, promptPermissions } from '../../shared/plugins.ts'
+import {
+  cardScriptPermissions,
+  type DataPermission,
+  type PluginPanel,
+  promptPermissions,
+} from '../../shared/plugins.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { pluginData } from './data.ts'
@@ -53,9 +58,19 @@ export class PanelSessions {
     this.host = host
     this.store = store
     this.assertIdle = assertIdle
-    this.unsubscribe = store.hooks.on('chat.selected', ({ worldId, chatId }) => {
+    const selection = store.hooks.on('chat.selected', ({ worldId, chatId }) => {
       for (const [key, g] of this.grants) if (g.world !== worldId || g.chat !== chatId) this.drop(key)
     })
+    const changed = store.hooks.on('chat.changed', ({ worldId, chatId, change }) => {
+      if (!this.grants.size || (change !== 'configured' && change !== 'participants')) return
+      const active = store.prompts.scriptBinding(store.cursor(chatId, worldId))?.id
+      for (const [key, g] of this.grants)
+        if (g.preset && g.world === worldId && g.chat === chatId && g.preset !== active) this.drop(key)
+    })
+    this.unsubscribe = () => {
+      selection()
+      changed()
+    }
   }
   close() {
     this.unsubscribe()
@@ -65,15 +80,14 @@ export class PanelSessions {
   private selected(chat: ChatCursor) {
     if (this.store.worlds.selectedId() !== chat.worldId || this.store.selectedChatId(chat.worldId) !== chat.id) denied()
   }
-  private activePreset(chat: ChatCursor) {
-    return this.store.prompts.scriptBinding(chat)?.id
-  }
   open(chat: ChatCursor, id: string, version: number, permissions: DataPermission[], preset?: string) {
     this.selected(chat)
     const { panel, signal, direct } = this.host.surface(id, version)
     if (panel.filters?.includes('prompt') && !direct) denied()
     if (direct && panel.start === 'preset') {
-      if (!preset || preset !== this.activePreset(chat)) denied()
+      const binding = this.store.prompts.scriptBinding(chat)
+      if (!preset || !binding || preset !== binding.id) denied()
+      if (binding.restricted && permissions.some((op) => !cardScriptPermissions.includes(op))) denied()
     } else if (preset !== undefined) denied()
     const now = Date.now()
     for (const [key, g] of this.grants) if (g.signal.aborted || g.expires <= now) this.drop(key)
@@ -118,7 +132,10 @@ export class PanelSessions {
     this.selected(chat)
     const { panel, signal } = this.host.surface(g.id, g.version)
     const binding = g.preset ? this.store.prompts.scriptBinding(chat) : undefined
-    if (signal !== g.signal || g.preset !== binding?.id) denied()
+    if (signal !== g.signal || g.preset !== binding?.id) {
+      this.drop(token)
+      denied()
+    }
     g.expires = Date.now() + ttl
     return { panel, grant: g, binding }
   }
@@ -260,10 +277,14 @@ export class PanelSessions {
       if (channel) {
         const { grant, binding } = this.authorize(chat, channel.token, 'messages.read')
         if (!binding) denied()
-        const state = { plugin: grant.id, preset: binding.id, revision: binding.revision }
-        context.promptState = state
         context.promptVariables = grant.permissions.has('variables.read')
+        context.promptState = {
+          plugin: grant.id,
+          revision: binding.revision,
+          ...(binding.composite ? { binding: binding.id } : { preset: binding.id }),
+        }
         if (operation.type === 'retry' || operation.type === 'continue') {
+          const state = context.promptState
           const view = this.store.restoreDialogue(messages, state)
           if (view) {
             context.promptState.dialogue = view.dialogue

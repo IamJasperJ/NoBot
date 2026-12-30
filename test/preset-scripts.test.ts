@@ -32,13 +32,14 @@ const source = {
   },
 }
 
-test('Only enabled scripts survive a full import, in order and apart from the preset and its report', () => {
+test('Import preserves disabled scripts separately from the preset and its report', () => {
   const { scripts, report, preset } = preparePresetImport({ type: 'preset', version: 1, data: source })
   assert.deepEqual(
-    scripts.map((s) => s.name),
+    scripts.filter((s) => s.enabled !== false).map((s) => s.name),
     ['one', 'two'],
   )
-  assert.equal(report.scriptsBlocked, 5)
+  assert.equal(scripts.length, 5)
+  assert.equal(report.scriptsBlocked, 2)
   assert.ok(report.applied.includes('extensions.tavern_helper.scripts'))
   assert.doesNotMatch(JSON.stringify([report, preset, importPreset(source), exportCompletion(preset)]), /script-only/)
   const merge = preparePresetImport(source, undefined, undefined, true, { preset, replace: true, useOrder: true })
@@ -74,12 +75,12 @@ test('Scripts remain private on edit, copy only on request at the current revisi
     return JSON.parse(raw) as PresetRecord
   }
   const { id, revision, preset, scripts } = await send('/import', 'POST', { source }, 201)
-  assert.equal(scripts, 2)
-  assert.equal(store.prompts.list().find((entry) => entry.id === id)?.scripts, 2)
-  const expected = ['one', 'two'].map((name) => ({ name, content: script(name).content }))
+  assert.equal(scripts, 5)
+  assert.equal(store.prompts.list().find((entry) => entry.id === id)?.scripts, 5)
+  const expected = preparePresetImport(source).scripts
   assert.deepEqual(store.prompts.scripts(id), expected)
   const edited = await send(`/${id}`, 'PUT', { revision, preset: { ...preset, name: 'Edited' } }, 200)
-  assert.equal(edited.scripts, 2)
+  assert.equal(edited.scripts, 5)
   assert.deepEqual(store.prompts.scripts(id), expected)
   const count = store.prompts.list().length
   await send('', 'POST', { ...preset, copyFrom: { id, revision } }, 409)

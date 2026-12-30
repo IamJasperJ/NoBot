@@ -125,7 +125,7 @@ function PanelInstance({ plugin, panel, values, patch, props, session, restart }
     }
   }, [channel])
   useLayoutEffect(() => {
-    if (channel && session && panel.events) return observe(channel, panel.events)
+    if (channel && session && panel.events) return observe(channel, panel.events, session)
   }, [channel, session?.key, panel.events])
   const revision = session?.chat && props.chat ? contentRevision(props.chat) : undefined
   const books = session?.permissions.includes('books.read')

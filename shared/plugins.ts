@@ -280,6 +280,10 @@ export const frontendEvents = [
   'message.rendered',
   'branch.changed',
   'generation.busy',
+  'generation.started',
+  'generation.stream',
+  'generation.finished',
+  'history.loaded',
 ] as const
 export type FrontendEvent = (typeof frontendEvents)[number]
 export const dataPermissions = [
@@ -309,6 +313,7 @@ export const dataPermissions = [
 ] as const
 export type DataPermission = (typeof dataPermissions)[number]
 export const promptPermissions = ['messages.read', 'preset.read', 'books.read', 'regex.read'] as const
+export const cardScriptPermissions: readonly DataPermission[] = [...promptPermissions, 'variables.read']
 export const panelCall = z.strictObject({
   revision: z.number().int().nonnegative(),
   op: z.enum(dataPermissions),

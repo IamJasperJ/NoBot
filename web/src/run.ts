@@ -5,9 +5,10 @@ import { sessionURL } from './accounts/session.ts'
 import { type Chat, chatPath, type PanelProps, request } from './api.ts'
 import type { Draft, DraftBuffer } from './chat/drafts.ts'
 import { type LiveText, liveText } from './chat/stream.ts'
+import { generationEvents } from './frontend-events.ts'
 import { useT } from './i18n.ts'
 import { prepareGeneration } from './macro-view.ts'
-import { syncRun } from './queries/resume.ts'
+import { type Resume, syncRun } from './queries/resume.ts'
 
 type Submission = { operation: Operation; revision: number; draft?: Draft; command?: { source?: Draft } }
 export type RunFailure = Pick<Progress, 'id' | 'model' | 'operation' | 'error' | 'diagnostic' | 'completedReplies'> & {
@@ -37,8 +38,15 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
   const [stopping, stop] = useState(false)
   const [reconnecting, reconnect] = useState(false)
   const submitted = useRef<Submission | null>(null)
+  const lifecycle = useRef<ReturnType<typeof generationEvents>>(undefined)
   const turn = useRef<{ controller: AbortController; posted: boolean } | null>(null)
-  useEffect(() => () => turn.current?.controller.abort(), [])
+  useEffect(
+    () => () => {
+      turn.current?.controller.abort()
+      lifecycle.current?.dispose()
+    },
+    [],
+  )
   const [failure, setFailure] = useState<RunFailure>()
   const finished = useRef<string | undefined>(undefined)
   const id = run?.stage === 'active' ? run.progress.id : undefined
@@ -52,6 +60,8 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
   }, [chat.run, busy])
 
   async function settle(result?: Progress, error?: unknown, sent = true) {
+    const cancelled = turn.current?.controller.signal.aborted === true
+    lifecycle.current?.seal(result)
     turn.current?.controller.abort()
     turn.current = null
     const attempt = submitted.current
@@ -84,6 +94,9 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
     }
     if (op?.type === 'ask' && !result?.saved) onSettled(false)
     await synchronize(result?.saved ? result : null, sent)
+    const cursor = cache.getQueryData<Resume>(['/resume'])?.chat?.cursor
+    lifecycle.current?.finish(result, cancelled, cursor?.id === chatId ? cursor.revision : undefined)
+    lifecycle.current = undefined
   }
 
   // A completed turn is durable. Reading it again must never start another model request.
@@ -119,7 +132,9 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
     const { signal } = task.controller
     try {
       // A failed browser projection cannot have started a run. Restore the draft without fetching history.
-      const { browser, accepted } = await prepareGeneration(chat, op, signal, false)
+      const { browser, accepted } = await prepareGeneration(chat, op, signal, false, () => {
+        lifecycle.current = generationEvents(chat, op, false)
+      })
       signal.throwIfAborted()
       task.posted = true
       const next = job.parse(await request(base, 'POST', { revision, operation: op, expectedModel, browser }))
@@ -127,6 +142,7 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
       accepted?.()
       setRun({ stage: 'active', progress: next })
     } catch (error) {
+      lifecycle.current ??= generationEvents(chat, op, false)
       await settle(undefined, signal.aborted ? undefined : error, task.posted)
     }
   }
@@ -141,6 +157,7 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
 
   useEffect(() => {
     if (!id) return
+    if (progress) lifecycle.current ??= generationEvents(chat, progress.operation, true)
     const path = `${base}/${id}`
     const controller = new AbortController()
     const { signal } = controller
@@ -164,6 +181,7 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
       if (run.id !== id || run.chatId !== chatId || run.worldId !== worldId)
         return end(undefined, new Error(t('任务与会话不匹配。')))
       if (run.phase !== 'writing') return end(run)
+      lifecycle.current?.snapshot(run)
       // The new snapshot already includes previous deltas; the server remains the source of truth for tool round trips and stream recovery.
       delta = ''
       reconnect(false)
@@ -182,6 +200,7 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
         try {
           const part = update.parse(JSON.parse(event.data))
           if (part.type === 'snapshot') return accept(part.value)
+          lifecycle.current?.append(part.value)
           delta += part.value
           if (!frame) frame = requestAnimationFrame(draw)
         } catch {

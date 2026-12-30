@@ -2,9 +2,18 @@ import type { Hono } from 'hono'
 import { z } from 'zod'
 import { draftRequest } from '../../shared/drafts.ts'
 import { panelAccess, panelCall, pluginId } from '../../shared/plugins.ts'
+import { scriptSelection } from '../prompt/script-sources.ts'
 import { chatId, cursor, input, rev, type Services, uuid, worldId } from './input.ts'
 
-const grant = z.strictObject({ revision: rev, permissions: panelAccess, preset: z.string().uuid().optional() })
+const grant = z.strictObject({
+  revision: rev,
+  permissions: panelAccess,
+  preset: z
+    .string()
+    .uuid()
+    .or(z.string().regex(/^[a-f0-9]{64}$/))
+    .optional(),
+})
 const access = z.strictObject({ token: z.string().uuid() })
 const turn = access.extend({ revision: rev })
 const call = panelCall
@@ -12,6 +21,23 @@ const call = panelCall
   .refine((data) => data.history === undefined || data.op === 'messages.read')
 
 export function pluginDataRoutes(app: Hono, services: Services) {
+  const sources = '/api/worlds/:world/chats/:chat/script-sources'
+  app.get(sources, (c) => {
+    c.header('Cache-Control', 'no-store')
+    const chat = cursor(c, services)
+    return c.json({ sources: services.store.prompts.sources.list(chat), revision: chat.revision })
+  })
+  app.put(sources, async (c) => {
+    const item = await input(c, scriptSelection)
+    const chat = cursor(c, services, item.revision)
+    return c.json(
+      services.store.transaction(() => {
+        services.store.prompts.sources.select(chat, item)
+        const next = services.store.configure(chat, {})
+        return { sources: services.store.prompts.sources.list(next), revision: next.revision }
+      }),
+    )
+  })
   const { panels } = services
   const base = '/api/worlds/:world/chats/:chat/plugins/:pluginId'
   app.post(`${base}/grants`, async (c) => {

@@ -130,6 +130,9 @@ export function* activationSteps(input: Candidate[], scan: Scan) {
   let level = 0
   let depth = settings.scanDepth
   let state: Pass = 'initial'
+  let passes = 0,
+    startedAt = 0
+  let lastPass: Pass = 'initial'
   let additions = ''
   let priorBytes = 0
   let priorTokens = 0
@@ -146,6 +149,9 @@ export function* activationSteps(input: Candidate[], scan: Scan) {
     settings.minActivationDepth ? settings.minActivationDepth + 1 : Infinity,
   )
   for (let pass = 0; !settings.recursion || pass < settings.recursion; pass++) {
+    passes++
+    startedAt = accepted.length
+    lastPass = state
     yield
     const matches: Candidate[] = []
     matcher.begin(depth, state === 'minimum' ? '' : additions)
@@ -269,7 +275,7 @@ export function* activationSteps(input: Candidate[], scan: Scan) {
       additions += (additions ? '\n\x01' : '') + text
     }
   }
-  return { accepted, excluded }
+  return { accepted, excluded, summary: { passes, startedAt, lastPass, budget, overflow } }
 }
 
 // Standalone previews count characters. Model requests use the context budget.

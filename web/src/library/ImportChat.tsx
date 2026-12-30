@@ -36,9 +36,13 @@ export function ImportChat(props: PanelProps) {
           options: { ...session.options, title },
         })
       },
-      ({ importReport: { excluded, system, ambiguous, invalidDates } }) => {
+      ({ importReport: { excluded, system, ambiguous, invalidDates, variables, injections, metadata, reasoning } }) => {
         open(null)
         const details = [t('已导入为独立会话')]
+        if (variables) details.push(`${t('会话变量')} ${variables}`)
+        if (injections) details.push(`${t('注入记录（未启用）')} ${injections}`)
+        if (metadata) details.push(`${t('消息附加字段')} ${metadata}`)
+        if (reasoning) details.push(`${t('原文件推理文本')} ${reasoning}`)
         if (excluded) details.push(`${t('保留已排除的消息')} ${excluded}`)
         if (system) details.push(`${t('跳过系统、工具和批注记录')} ${system}`)
         if (ambiguous) details.push(`${t('跳过身份不明的隐藏记录')} ${ambiguous}`)
@@ -53,6 +57,7 @@ export function ImportChat(props: PanelProps) {
         <strong>{world.world.name}</strong>
         <small>{t('导入在当前世界创建独立会话。原聊天保持不变，图片引用需要本地已有对应图片。')}</small>
         <small>{t('隐藏的对话保留在聊天中，默认不发送给模型。系统通知、工具记录和批注不会导入。')}</small>
+        <small>{t('会话变量可在对应分支修改。注入记录仅保存，不执行脚本。')}</small>
         <label className="field">
           {t('聊天记录文件')}
           <input

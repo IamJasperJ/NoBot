@@ -135,7 +135,7 @@ export interface NativeApi extends MessageApi, VariableApi, InjectionApi {
   eventMakeFirst: Subscribe
   eventMakeLast: Subscribe
   eventEmit(name: string, ...args: unknown[]): Promise<void>
-  eventEmitAndWait(name: string, ...args: unknown[]): void
+  eventEmitAndWait(name: string, ...args: unknown[]): Promise<void>
   eventRemoveListener(name: string, listener: Listener): void
   eventClearEvent(name: string): void
   eventClearListener(listener: Listener): void
@@ -154,7 +154,18 @@ export interface PanelState {
   readonly values: Readonly<Record<string, boolean | number | string>>
   readonly revision?: number
 }
+export type ScriptAction = { name: string; visible: boolean }
 export interface NoBotSdk extends NativeApi {
+  readonly script: {
+    readonly id: string
+    readonly name: string
+    readonly info: string
+    readonly source: { kind: 'preset' | 'character'; id: string; name: string }
+    readonly data: Record<string, unknown>
+    buttonEvent(name: string): string
+    buttons(): ScriptAction[]
+    replaceButtons(items: ScriptAction[]): void
+  }
   onState(listener: (state: PanelState) => void): () => void
   initialize(): Promise<void>
   flush(): Promise<void>

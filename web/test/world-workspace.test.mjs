@@ -125,14 +125,17 @@ test('An atlas marker opens only its chat, retains drafts and lets users place a
 test('JSONL import creates a distinct conversation and restores swipes only in the default world', async (t) => {
   const { page, base, btn, post, world, a, get } = await setup(t)
   const payload = [
-    { chat_metadata: { title: 'Archive' } },
-    { is_user: true, name: 'Me', mes: 'Q' },
+    {
+      chat_metadata: { title: 'Archive', variables: { hp: 12 }, script_injects: { note: { value: 'never enabled' } } },
+    },
+    { is_user: true, name: 'Me', mes: 'Q', extra: { badge: 'traveler' } },
     { is_user: false, is_system: true, name: 'SillyTavern System', mes: 'system notice' },
     { is_user: false, is_system: true, name: 'River', mes: 'Hidden reply' },
     { is_user: false, name: 'River', mes: 'A', swipe_id: 0, swipes: ['A', 'B'] },
   ]
     .map((v) => JSON.stringify(v))
     .join('\n')
+  const payloadHeader = JSON.parse(payload.split('\n')[0]).chat_metadata
   const original = await post('/worlds/1/chats', { roster: { actors: [a.id], muted: [] }, options: { title: 'Old' } })
   const importFile = async (allow) => {
     await page.goto(base)
@@ -157,12 +160,17 @@ test('JSONL import creates a distinct conversation and restores swipes only in t
     const library = page.locator('#chats')
     await library.getByText('会话设置', { exact: true }).click()
     const link = library.getByRole('link', { name: '导出会话' })
-    assert.doesNotMatch(await link.getAttribute('href'), /excluded=true/)
+    assert.doesNotMatch(await link.getAttribute('href'), /excluded=true|metadata=true/)
+    const bare = await (await apiFetch(new URL(await link.getAttribute('href'), base))).text()
+    assert.doesNotMatch(bare, /script_injects|badge|variables/)
+    await library.getByLabel('包含会话变量和扩展数据').check()
     await library.getByLabel('同时导出已排除的消息').check()
     const res = await apiFetch(new URL(await link.getAttribute('href'), base))
     const exported = await res.text()
     assert.equal(res.status, 200)
     assert.doesNotMatch(exported, /system notice/)
+    assert.deepEqual(JSON.parse(exported.split('\n')[0]).chat_metadata, payloadHeader)
+    assert.deepEqual(JSON.parse(exported.split('\n')[1]).extra, { badge: 'traveler' })
     assert.partialDeepStrictEqual(JSON.parse(exported.split('\n')[2]), { mes: 'Hidden reply', is_system: true })
     await btn('管理会话').click()
     if (allow) {

@@ -66,7 +66,7 @@ export function messageApi(ctx) {
         swipe_id,
         swipes,
         swipes_data: swipes.map((_, n) => (n === swipe_id ? data : {})),
-        swipes_info: swipes.map((_, n) => (n === swipe_id ? extra : {})),
+        swipes_info: swipes.map((_, n) => (n === swipe_id ? extra : (current.swipeExtras?.[n] ?? {}))),
       })
     }
     return structuredClone(result)
@@ -108,15 +108,21 @@ export function messageApi(ctx) {
         temporary.push({ current, message, extra: structuredClone(extra) })
         continue
       }
-      if (extra !== undefined && Object.keys(extra).length) throw Error('Persistent message metadata is unsupported')
+      if (extra !== undefined && (!extra || typeof extra !== 'object' || Array.isArray(extra)))
+        throw TypeError('Expected a metadata object')
       if (swipe_id !== undefined) {
         if (updates.size > 1 || data !== undefined || message !== undefined || is_hidden !== undefined)
           throw Error('Select a swipe separately from message edits')
         if (!snapshot.swipes) throw Error('Missing messages.swipes permission')
-        await ctx.write('messages', { select: current.id, index: swipe_id }, refresh)
+        await ctx.write(
+          'messages',
+          { select: current.id, index: swipe_id, ...(extra !== undefined && { extra: structuredClone(extra) }) },
+          refresh,
+        )
         return
       }
       const edit = { id: current.id }
+      if (extra !== undefined) edit.extra = structuredClone(extra)
       if (message !== undefined && message !== text) edit.text = message
       if (is_hidden === true) edit.hide = true
       if (dataChanged) {
@@ -139,13 +145,15 @@ export function messageApi(ctx) {
     if (position !== 'end' && position !== view().length)
       throw Error('Inserting messages into an existing branch is unsupported')
     const append = rows.map(({ role, name, message, is_hidden, extra, data }) => {
-      if (extra !== undefined && Object.keys(extra).length) throw Error('Persistent message metadata is unsupported')
+      if (extra !== undefined && (!extra || typeof extra !== 'object' || Array.isArray(extra)))
+        throw TypeError('Expected a metadata object')
       return {
         role,
         text: message,
         ...(name !== undefined && { name }),
         ...(is_hidden !== undefined && { hide: is_hidden }),
         ...(data !== undefined && { data }),
+        ...(extra !== undefined && { extra: structuredClone(extra) }),
       }
     })
     if (append.length) await ctx.write('messages', { append }, refreshMode(options))

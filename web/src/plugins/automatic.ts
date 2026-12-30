@@ -1,5 +1,5 @@
 import { useLayoutEffect } from 'react'
-import type { PluginView } from '../../../shared/plugins.ts'
+import { cardScriptPermissions, type PluginView } from '../../../shared/plugins.ts'
 import { type Chat, type PanelSession, useData } from '../api.ts'
 import { useT } from '../i18n.ts'
 
@@ -63,7 +63,9 @@ export function usePresetPanels(chat: Chat | null): PanelSession[] {
         world: worldId,
         chat: chatId,
         preset: preset.id,
-        permissions: panel.permissions ?? [],
+        permissions: preset.restricted
+          ? (panel.permissions ?? []).filter((op) => cardScriptPermissions.includes(op))
+          : (panel.permissions ?? []),
         key: [worldId, chatId, preset.id, id, revision].join('/'),
       })
     }

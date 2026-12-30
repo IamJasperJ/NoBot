@@ -36,7 +36,8 @@ export function connectPanel(
   const controller = new AbortController()
   const { signal } = controller
   const direct = plugin.panel?.direct
-  const device = direct || plugin.panel?.entry ? deviceStorage(plugin.id, session.world, signal) : undefined
+  const namespace = chat.scriptPreset?.restricted && session.preset ? `${plugin.id}/${session.preset}` : plugin.id
+  const device = direct || plugin.panel?.entry ? deviceStorage(namespace, session.world, signal) : undefined
   let grant: Promise<{ token: string }> | undefined
   let history: { id: string; messages: object[] } | undefined
   let renewed = 0

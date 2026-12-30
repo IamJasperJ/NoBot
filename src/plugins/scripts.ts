@@ -52,6 +52,10 @@ export function registerScripts(host: PluginHost) {
             'panel.changed',
             'branch.changed',
             'generation.busy',
+            'generation.started',
+            'generation.stream',
+            'generation.finished',
+            'history.loaded',
           ],
           html: '<p role="alert" hidden></p><script>NoBot.runPreset()</script>',
         })

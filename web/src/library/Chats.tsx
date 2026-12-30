@@ -39,10 +39,12 @@ function Settings(props: PanelProps & { chat: Chat }) {
   const group = plan.actors.length > 1
   const converting = group && original.actors.length < 2
   const [format, setFormat] = useState('jsonl')
+  const [metadata, includeMetadata] = useState(false)
   const [excluded, includeExcluded] = useState(false)
   const jsonl = format !== 'text'
   const download = new URLSearchParams({ format: jsonl ? 'jsonl' : 'text' })
   if (format === 'swipes') download.set('swipes', 'true')
+  if (jsonl && metadata) download.set('metadata', 'true')
   if (jsonl && excluded) download.set('excluded', 'true')
   const { run, pending } = useAction(props, ...selection, 'roster')
   const note = options.authorNote
@@ -155,6 +157,15 @@ function Settings(props: PanelProps & { chat: Chat }) {
               <input type="checkbox" checked={excluded} onChange={(event) => includeExcluded(event.target.checked)} />
               {t('同时导出已排除的消息')}
             </label>
+            <label className="row">
+              <input type="checkbox" checked={metadata} onChange={(e) => includeMetadata(e.target.checked)} />
+              {t('包含会话变量和扩展数据')}
+            </label>
+            {metadata && (
+              <small>
+                {t('包含当前分支的公开变量、导入的注入记录、消息附加字段及原文件的推理文本。分享前请检查内容。')}
+              </small>
+            )}
             <small>{t('只导出当前路径。备选须与选中消息的可见性一致，私人批注始终不导出。')}</small>
           </>
         )}

@@ -1,9 +1,17 @@
+import { scriptActions } from './actions.js'
 import { startDialogue } from './turn.js'
 export function presetRunner(ctx, host, events, getContext) {
   // Execute in document order inside the isolated frame. Inline script errors are reported on the window.
-  function execute(script) {
+  const actions = scriptActions(events, ctx.failed)
+  function execute(script, bind) {
     const node = document.createElement('script')
-    node.textContent = script.content
+    const owner = actions.register(script)
+    // Lexical bindings keep identity stable in async callbacks and isolate duplicate declarations.
+    const scope = { NoBot: Object.freeze({ ...window.NoBot, script: owner }), ...bind?.(owner) }
+    const keys = Object.keys(scope)
+    if (keys.some((name) => !/^[$A-Z_a-z][$\w]*$/.test(name))) throw Error('Invalid script binding')
+    node.scope = scope
+    node.textContent = `(({ ${keys.join(',')} })=>{\n${script.content}\n})(document.currentScript.scope)`
     let failed = false
     const onError = () => {
       failed = true
@@ -22,7 +30,7 @@ export function presetRunner(ctx, host, events, getContext) {
   }
 
   let running
-  return function runPreset(setup) {
+  return function runPreset(setup, bind) {
     if (running) return running
     const report = (message) => {
       const alert = document.querySelector('[role=alert]')
@@ -47,7 +55,8 @@ export function presetRunner(ctx, host, events, getContext) {
         return !paused && (!preset || preset.rules.some((r) => r.enabled && r.scope !== 'context'))
       }
       const display = await setup?.(preset, displayEnabled, fail)
-      for (const script of scripts) execute(script)
+      for (const script of scripts) execute(script, bind)
+      actions.render()
       await ctx.flush()
       startDialogue(ctx, host, getContext, events)
       if (display) {

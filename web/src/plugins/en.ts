@@ -1,4 +1,17 @@
 export const pluginsEn = {
+  会话脚本: 'Chat scripts',
+  '当前会话没有附带脚本。': 'No scripts are attached to this chat.',
+  '请先启用一个脚本执行器。': 'Enable a script runner to start scripts.',
+  允许运行: 'Allow scripts',
+  '信任此来源？': 'Trust this source?',
+  信任并运行: 'Trust and run',
+  '脚本将在此会话中运行，可读取公开聊天、变量、预设及世界书。只信任你了解的来源。':
+    'Scripts run in this chat and can read public messages, variables, presets and worldbooks. Trust only sources you know.',
+  '有角色脚本运行时，同一页面中的脚本共享受限权限。':
+    'While character scripts run, scripts on the same page share restricted permissions.',
+  '更改仅对此会话生效，会重新加载脚本。': 'Changes apply only to this chat and reload its scripts.',
+  无法加载的脚本: 'Scripts that could not be loaded',
+
   '请求静默生成草稿（每次确认）': 'Request a draft (confirm each time)',
   允许本次生成: 'Allow this generation',
   '将调用当前模型，可能产生费用。上下文模式会附带当前分支，原始模式仅发送指定消息。结果只返回给此插件。':

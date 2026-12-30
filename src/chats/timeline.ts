@@ -16,6 +16,7 @@ import { commandColumn, textSource } from './command-input.ts'
 import { hydrateIllustrations, removeIllustration, setIllustrations } from './illustrations.ts'
 import { attachments, imageColumn } from './images.ts'
 import type { ReplyInfo } from './message.ts'
+import { decodeMetadata, type Fields, messageFields, swipeFields } from './metadata.ts'
 import { memberFace } from './participant-store.ts'
 import { type ChatSearch, messageSearch, searchWorld } from './search.ts'
 import type { ChatCursor } from './store.ts'
@@ -79,6 +80,8 @@ export interface VisibleMessage {
 }
 
 interface PublicMessage {
+  extra?: Fields
+  swipeExtras?: Fields[]
   timestamp: number
   index: number
   id: number
@@ -97,18 +100,25 @@ function stringOrNull(value: unknown) {
 // One JSONL floor has one visibility flag for all swipes. A public row must never include hidden siblings.
 const sibling = `${sameSpeaker} AND s.excluded=0`
 const sameVisibility = `${sameSpeaker} AND s.excluded=m.excluded`
-const swipeColumn = `CASE WHEN m.role='assistant' AND m.kind IN ('dialogue','character')
+const swipeColumn = (metadata: boolean) => `CASE WHEN m.role='assistant' AND m.kind IN ('dialogue','character')
   AND EXISTS (SELECT 1 FROM messages s WHERE ${sameVisibility} AND s.id<>m.id)
-  THEN (SELECT json_group_array(json_object('id',s.id,'text',s.content,'original',o.original,'time',s.created_at) ORDER BY s.id)
+  THEN (SELECT json_group_array(json_object('id',s.id,'text',s.content,'original',o.original,'time',s.created_at${metadata ? ",'metadata',(SELECT data FROM message_metadata x WHERE x.message_id=s.id)" : ''}) ORDER BY s.id)
         FROM messages s LEFT JOIN message_sources o ON o.message_id=s.id WHERE ${sameVisibility}) END`
 
 function swipeData(raw: unknown, selected: number) {
   if (typeof raw !== 'string') return
-  const rows = JSON.parse(raw) as { id: number; text: string; original: string | null; time: number }[]
+  const rows = JSON.parse(raw) as {
+    id: number
+    text: string
+    original: string | null
+    time: number
+    metadata?: string
+  }[]
   return {
     swipe_id: rows.findIndex((row) => row.id === selected),
     swipes: rows.map((row) => row.original ?? row.text),
     swipe_info: rows.map((row) => ({
+      ...swipeFields(decodeMetadata(row.metadata)),
       send_date: new Date(row.time).toISOString(),
       ...(row.original !== null && { nobot_rendered: row.text }),
     })),
@@ -421,7 +431,7 @@ export class Timeline {
       "SELECT count(*) AS n FROM messages WHERE chat_id=? AND id BETWEEN ? AND ? AND kind<>'comment'",
     )
     const read = this.db.prepare(
-      `SELECT m.id,m.role,m.kind,m.speaker_name,m.content,m.created_at,
+      `SELECT m.id,m.role,m.kind,m.speaker_name,m.content,m.created_at,(SELECT data FROM message_metadata WHERE message_id=m.id) AS metadata,
         CASE WHEN m.role='assistant' AND m.kind IN ('dialogue','character')
           THEN (SELECT count(*) FROM messages s WHERE ${sibling} AND s.id<m.id) END AS swipe
         FROM messages m WHERE m.chat_id=? AND m.id BETWEEN ? AND ? AND m.excluded=0 AND m.kind<>'comment'
@@ -435,16 +445,19 @@ export class Timeline {
       if (!full) {
         for (const row of read.iterate(chat.id, range.first, range.last, limit - list.length + 1)) {
           const text = String(row.content)
-          if (list.length === limit || size + text.length > 512000) {
+          const weight = text.length + (typeof row.metadata === 'string' ? row.metadata.length : 0)
+          if (list.length === limit || size + weight > 512000) {
             full = true
             break
           }
-          size += text.length
+          size += weight
+          const extra = decodeMetadata(row.metadata)?.extra
           const id = Number(row.id)
           if (end > id) total += Number(count.get(chat.id, id + 1, end)!.n)
           end = id - 1
           list.push({
             index: total++,
+            ...(extra && { extra }),
             id,
             timestamp: Number(row.created_at),
             role: String(row.role),
@@ -460,6 +473,7 @@ export class Timeline {
     if (options.swipes) this.populateSwipes(list)
     list.reverse()
     for (const item of list) item.index = total - item.index - 1
+    if (full && !list.length) throw new DomainError('PLUGIN_HISTORY_LIMIT')
     const start = full ? list[0]!.index : 0
     return { total, start, messages: list }
   }
@@ -468,19 +482,25 @@ export class Timeline {
     const selected = new Map(rows.filter((m) => m.swipe !== undefined).map((m) => [m.id, m]))
     if (!selected.size) return
     // Stream a single indexed join. An oversized set fails explicitly instead of renumbering swipes.
-    const scan = this.db.prepare(`SELECT m.id,s.content FROM messages m CROSS JOIN messages s
+    const scan =
+      this.db.prepare(`SELECT m.id,s.content,(SELECT data FROM message_metadata x WHERE x.message_id=s.id) AS metadata FROM messages m CROSS JOIN messages s
       WHERE m.id IN (SELECT value FROM json_each(?)) AND ${sibling} AND s.id<>m.id ORDER BY m.id,s.id`)
     let remaining = 512000
     let count = 0
     for (const row of scan.iterate(JSON.stringify([...selected.keys()]))) {
       const message = selected.get(Number(row.id))!
       const text = String(row.content)
-      remaining -= text.length
+      remaining -= text.length + (typeof row.metadata === 'string' ? row.metadata.length : 0)
       if (remaining < 0 || ++count > 4096) throw new DomainError('PLUGIN_HISTORY_LIMIT')
       message.swipes ??= []
       message.swipes.push(text)
+      message.swipeExtras ??= []
+      message.swipeExtras.push(decodeMetadata(row.metadata)?.extra ?? {})
     }
-    for (const row of selected.values()) row.swipes?.splice(row.swipe!, 0, row.text)
+    for (const row of selected.values()) {
+      row.swipes?.splice(row.swipe!, 0, row.text)
+      row.swipeExtras?.splice(row.swipe!, 0, row.extra ?? {})
+    }
   }
 
   publicSwipe(chat: ChatCursor, id: number, index: number) {
@@ -498,11 +518,12 @@ export class Timeline {
     return this.exportRows(chat, { swipes: includeSwipes })
   }
 
-  *exportRows(chat: ChatCursor, { swipes = false, excluded = false } = {}) {
+  *exportRows(chat: ChatCursor, { swipes = false, excluded = false, metadata = false } = {}) {
     // Stream each segment in primary key order so the first page never waits for a full path sort.
     const statement =
       this.db.prepare(`SELECT m.id,m.content,m.role,m.kind,m.excluded,m.speaker_name,m.created_at,o.original,${imageColumn},
-      ${swipes ? swipeColumn : 'NULL'} AS swipes FROM messages m LEFT JOIN message_sources o ON o.message_id=m.id
+      ${metadata ? '(SELECT data FROM message_metadata x WHERE x.message_id=m.id)' : 'NULL'} AS metadata,
+      ${swipes ? swipeColumn(metadata) : 'NULL'} AS swipes FROM messages m LEFT JOIN message_sources o ON o.message_id=m.id
       WHERE m.chat_id=? AND m.id BETWEEN ? AND ? AND m.kind<>'comment' ${excluded ? '' : 'AND m.excluded=0'} ORDER BY m.id`)
     for (const { first, last } of branchRanges(this.db, chat)) {
       for (const row of statement.iterate(chat.id, first, last))
@@ -515,6 +536,7 @@ export class Timeline {
           text: String(row.original ?? row.content),
           ...(row.original !== null && { rendered: String(row.content) }),
           timestamp: Number(row.created_at),
+          metadata: messageFields(decodeMetadata(row.metadata)),
           swipes: swipeData(row.swipes, Number(row.id)),
         }
     }

@@ -45,6 +45,7 @@ import { GroupProfiles } from './group-profiles.ts'
 import { attachments, imageColumn, imageRefs, type PlayerMessage } from './images.ts'
 import { type Reply, readSteps } from './message.ts'
 import { MessageWriter } from './message-writer.ts'
+import { ChatMetadata, type Fields } from './metadata.ts'
 import { openingAt, replaceOpening, savedOpenings, saveOpening } from './openings.ts'
 import type { ChatParticipant, ParticipantChange } from './participant.ts'
 import { ParticipantStore } from './participant-store.ts'
@@ -88,6 +89,7 @@ export class ChatStore {
   readonly prompts: PromptStore
   readonly play: PlayStore
   readonly variables: VariableStore
+  readonly metadata: ChatMetadata
 
   readonly catalog: ModelCatalog
   readonly modelLibrary: ModelLibrary
@@ -121,6 +123,7 @@ export class ChatStore {
     this.quickReplies = new QuickReplyStore(db)
     this.personas = new PersonaStore(db, this.hooks)
     this.prompts = new PromptStore(db, this.hooks)
+    this.metadata = new ChatMetadata(db, (chat) => this.advance(chat, chat.leaf, 'configured'))
     this.variables = new VariableStore(db, (chat) => this.advance(chat, chat.leaf, 'configured'))
     this.writer = new MessageWriter(db, this.hooks, this.prompts)
     this.play = new PlayStore(db, this.participants, this.writer, this.advance.bind(this), this.hooks)
@@ -248,8 +251,9 @@ export class ChatStore {
     options: Partial<ChatOptions> = {},
     greeting?: GreetingChoice,
     history?: ImportedMessage[],
+    state?: { variables?: Fields; injections?: Fields },
   ) {
-    return this.transaction(() => this.openingChat(worldId, roster, options, { greeting, history }))
+    return this.transaction(() => this.openingChat(worldId, roster, options, { greeting, history, ...state }))
   }
 
   // Profiles provide defaults only. Existing conversations never share mutable participant settings.
@@ -303,9 +307,21 @@ export class ChatStore {
     worldId: number,
     roster: NewRoster,
     options: Partial<ChatOptions>,
-    { greeting, history, profile }: { greeting?: GreetingChoice; history?: ImportedMessage[]; profile?: string },
+    {
+      greeting,
+      history,
+      profile,
+      variables,
+      injections,
+    }: {
+      greeting?: GreetingChoice
+      history?: ImportedMessage[]
+      profile?: string
+      variables?: Fields
+      injections?: Fields
+    },
   ) {
-    const chat = this.createChat(worldId, '新会话')
+    let chat = this.createChat(worldId, '新会话')
     const player = this.playerFor(worldId, roster.actors, roster.player)
     this.participants.setRoster(chat, { ...roster, player })
     const members = this.participants.list(chat, true)
@@ -317,6 +333,8 @@ export class ChatStore {
     else if (actors.length > 1) this.captureGroup(chat, title, roster, members)
     let leaf = null
     if (history) {
+      if (variables) chat = this.variables.replace(chat, null, variables)
+      if (injections) chat = this.metadata.replaceInjections(chat, injections)
       leaf = importMessages(this.writer, chat, members, history)
     } else {
       const lines = opening(greeting)

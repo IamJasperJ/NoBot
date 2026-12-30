@@ -381,11 +381,6 @@ export function Editor({ plugin, props, draft, change, back }: Props) {
             {discoverText && <small role="status">{discoverText}</small>}
           </div>
         )}
-        {plugin.active && plugin.panel?.start === 'preset' && props.chat && (
-          <small>
-            {props.chat.scriptPreset ? t('当前预设的助手脚本随会话自动运行。') : t('当前预设没有启用的脚本。')}
-          </small>
-        )}
         {plugin.active && plugin.panel && !plugin.panel.start && (
           <PluginPanel
             plugin={plugin}

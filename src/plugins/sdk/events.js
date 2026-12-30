@@ -12,7 +12,15 @@ export function eventApi(host) {
     CHAT_COMPLETION_SETTINGS_READY: 'chat_completion_settings_ready',
     CHAT_CHANGED: 'chat_id_changed',
     GENERATION_STARTED: 'generation_started',
+    GENERATION_STOPPED: 'generation_stopped',
+    GENERATION_FAILED: 'generation_failed',
     GENERATION_ENDED: 'generation_ended',
+    STREAM_TOKEN_RECEIVED: 'stream_token_received',
+    SMOOTH_STREAM_TOKEN_RECEIVED: 'stream_token_received',
+    MORE_MESSAGES_LOADED: 'more_messages_loaded',
+    PERSONA_CHANGED: 'persona_changed',
+    PRESET_CHANGED: 'preset_changed',
+    OAI_PRESET_CHANGED_AFTER: 'oai_preset_changed_after',
     USER_MESSAGE_RENDERED: 'user_message_rendered',
     CHARACTER_MESSAGE_RENDERED: 'character_message_rendered',
     VARIABLE_UPDATE_ENDED: 'variable_update_ended',
@@ -54,18 +62,25 @@ export function eventApi(host) {
     eventClearListener: (fn) => {
       for (const name of listeners.keys()) eventRemoveListener(name, fn)
     },
-    eventEmitAndWait: (name, ...args) => {
-      void eventEmit(name, ...args)
-    },
+    eventEmitAndWait: eventEmit,
     eventOn: (name, fn) => add(name, fn),
     eventOnce: (name, fn) => add(name, fn, false, true),
     eventMakeFirst: (name, fn) => add(name, fn, true),
     eventMakeLast: (name, fn) => add(name, fn),
   }
-  host.on('generation.busy', ({ busy }) =>
-    eventEmit(busy ? tavern_events.GENERATION_STARTED : tavern_events.GENERATION_ENDED),
-  )
-  for (const name of ['editor.input', 'editor.submit', 'message.rendered', 'panel.changed', 'branch.changed']) {
+  for (const name of [
+    'page.changed',
+    'page.visibility',
+    'editor.input',
+    'editor.focus',
+    'editor.blur',
+    'editor.selection',
+    'editor.submit',
+    'message.rendered',
+    'panel.changed',
+    'branch.changed',
+    'generation.busy',
+  ]) {
     host.on(name, (detail) => eventEmit(`nobot.${name}`, detail))
   }
   return api

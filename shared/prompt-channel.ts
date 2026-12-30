@@ -31,6 +31,7 @@ export type PromptStage =
       text?: string
       restored?: DialogueView
       activated: BookActivation[]
+      scan?: { budget: number; overflowed: boolean; state?: number; passes?: number; start?: number }
     }
   | { stage: 'prompt'; speaker: number; final?: boolean; messages: PromptRow[]; params: Record<string, unknown> }
 

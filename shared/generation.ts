@@ -83,7 +83,10 @@ export type GenerationContext = Omit<BrowserContext, 'projection' | 'injections'
   promptFilter?: PromptFilter
   afterCommit?: (revision: number) => void
   promptVariables?: boolean
-  promptState?: { plugin: string; preset: string; revision: number; dialogue?: DialogueView }
+  promptState?: { plugin: string; revision: number; dialogue?: DialogueView } & (
+    | { preset: string }
+    | { binding: string }
+  )
 }
 const ask = z.strictObject({ type: z.literal('ask'), target: key.optional() })
 const quiet = z.strictObject({ type: z.literal('quiet') })

@@ -23,6 +23,7 @@ type Picture = {
   selected: number
 }
 type State = {
+  injections?: string | null
   cast: RosterItem[]
   retired: string[]
   grouped: number
@@ -132,6 +133,12 @@ function copyTree(
   db.prepare(`INSERT INTO message_images(message_id,position,image_id)
     SELECT r.dest,i.position,i.image_id FROM restore_ids r CROSS JOIN message_images i ON i.message_id=r.source WHERE r.archived IS NULL
     UNION ALL SELECT r.dest,i.key,i.value ${archived} CROSS JOIN json_each(a.images) i`).run({ source })
+  db.prepare(`INSERT INTO message_metadata(message_id,data)
+    SELECT r.dest,CASE WHEN a.version IS NULL THEN x.data ELSE a.data END
+    FROM restore_ids r LEFT JOIN message_metadata x ON x.message_id=r.source
+    LEFT JOIN version_metadata a ON a.message_id=r.source AND a.version=(
+      SELECT min(version) FROM version_metadata WHERE message_id=r.source AND version>=?)
+    WHERE a.data IS NOT NULL OR (a.version IS NULL AND x.data IS NOT NULL)`).run(version)
   copyDialogue(db, chat, { version })
   const ids = new Map(
     db
@@ -155,6 +162,7 @@ function restoreState(
   remap: (id: number) => number,
   { people, cards }: ReturnType<typeof copyParticipants>,
 ) {
+  if (state.injections) db.prepare('INSERT INTO chat_injections VALUES(?,?)').run(chat, state.injections)
   const variable = db.prepare('INSERT INTO variable_changes VALUES(?,?,?,?,?,?)')
   const structured = db.prepare('INSERT INTO variable_json VALUES(?,?,?,?)')
   for (const [at, actor, name, value, generated, json] of state.variables) {

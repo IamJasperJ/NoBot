@@ -260,6 +260,44 @@ test('Dialogue cannot follow another preset or a new preset revision', async (t)
   assert.equal((await turn('continue')).restored, undefined)
 })
 
+test('Composite views follow individual swipes and cannot cross a new approval, preset or chat', async (t) => {
+  const { db, store, cursor, turn, rows, createPreset } = await fixture(t)
+  const actor = store.participants.summary(cursor())[0]!.characterId
+  const script = { id: 'same', type: 'script', enabled: true, name: 'State', content: 'void 0' }
+  store.characters.update(actor, { extensions: { tavern_helper: { scripts: [script] } } })
+  const sources = store.prompts.sources
+  const approve = () => {
+    const { kind, id, fingerprint } = sources.list(cursor()).find((source) => source.kind === 'character')!
+    sources.select(cursor(), { kind, id, fingerprint, revision: cursor().revision, trusted: true, enabled: ['same'] })
+  }
+  const count = () => db.prepare('SELECT count(*) AS n FROM script_dialogue').get()!.n
+  approve()
+  store.configure(cursor(), { promptPreset: 'tavern' })
+  await turn('ask', 'run', view)
+  const first = cursor().leaf!
+  assert.deepEqual((await turn('swipe', 'run', other)).restored, view)
+  assert.deepEqual((await turn('continue')).restored, other)
+  store.switchTo(cursor(), first, false)
+  assert.deepEqual((await turn('regenerate')).restored, view)
+  assert.equal(count(), 2)
+  store.configure(cursor(), { promptPreset: createPreset().id })
+  assert.equal((await turn('continue')).restored, undefined)
+  await turn('swipe', 'run', other)
+  assert.deepEqual((await turn('continue')).restored, other)
+  approve()
+  assert.equal((await turn('continue')).restored, undefined)
+  await turn('swipe', 'run', view)
+  const origin = cursor()
+  await store.files.fork(origin)
+  assert.equal(sources.list(cursor()).find((s) => s.kind === 'character')?.trusted, false)
+  approve()
+  assert.equal((await turn('continue')).restored, undefined)
+  store.open(origin.id)
+  assert.deepEqual((await turn('swipe')).restored, view)
+  store.edit(cursor(), rows()[1]!.id, 'edited', false)
+  assert.equal(count(), 0)
+})
+
 test('Forks preserve the selected prompt view for retries and continuation through a new panel grant', async (t) => {
   const { store, turn, count, cursor, sent, rows } = await fixture(t)
   await turn('ask', 'run', view)

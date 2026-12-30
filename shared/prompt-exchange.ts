@@ -181,7 +181,7 @@ export function exportCompletion(p: ExchangePreset, scripts: readonly PresetScri
         ...(p.regex && { regex_scripts: p.regex.scripts }),
         ...(scripts.length && {
           tavern_helper: {
-            scripts: scripts.map(({ name, content }) => ({ type: 'script', enabled: true, name, content })),
+            scripts: scripts.map((script) => ({ type: 'script', enabled: true, ...script })),
           },
         }),
       },

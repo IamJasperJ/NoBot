@@ -1,4 +1,12 @@
 export const libraryEn = {
+  包含会话变量和扩展数据: 'Include chat variables and extension data',
+  '包含当前分支的公开变量、导入的注入记录、消息附加字段及原文件的推理文本。分享前请检查内容。':
+    'Includes public branch variables, imported injections, message metadata and imported reasoning. Review before sharing.',
+  '注入记录（未启用）': 'Inactive injections',
+  消息附加字段: 'Message metadata',
+  原文件推理文本: 'Imported reasoning',
+  '会话变量可在对应分支修改。注入记录仅保存，不执行脚本。':
+    'Chat variables follow the branch. Imported injections are stored without running scripts.',
   '保留仍可用的角色和预设关联。已删除的预设改用内置默认值。插件授权、地图进度和生成诊断不随副本恢复。':
     'Existing character and preset links are retained. Deleted presets use the built-in default. Plugin grants, map progress and generation diagnostics are not restored.',
   '角色卡不能超过 32 MiB。': 'Character cards must be 32 MiB or smaller.',

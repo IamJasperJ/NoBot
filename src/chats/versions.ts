@@ -9,6 +9,7 @@ export const versionsPerAccount = 200
 
 // 快照仅复制会话级设置和稀疏的关联记录。正文和工具结果采用写时复制，图片只引用本账号的素材。
 const state = `json_object(
+  'injections',(SELECT data FROM chat_injections WHERE chat_id=c.id),
   'scene', c.scene, 'mode', c.mode, 'self',c.self_replies,'sync',c.sync_world_time,
   'note',c.author_note,'quick',c.quick_replies,'model',c.model,'preset',c.prompt_preset,
   'group', (SELECT group_id FROM group_sessions WHERE chat_id=c.id),

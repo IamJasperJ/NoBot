@@ -4,6 +4,7 @@ import type { MessageKind } from '../play/schema.ts'
 import type { PromptStore } from '../prompt/store.ts'
 import { MessageImages } from './images.ts'
 import { packReply, type Reply } from './message.ts'
+import type { MessageMetadata } from './metadata.ts'
 import type { ChatParticipant } from './participant.ts'
 import type { ChatCursor } from './store.ts'
 
@@ -13,6 +14,7 @@ type Line = {
   name?: string
   kind?: MessageKind
   imported?: boolean
+  metadata?: MessageMetadata
   excluded?: boolean
   original?: string
 } & (
@@ -27,6 +29,7 @@ export class MessageWriter {
   private readonly steps: StatementSync
   private readonly setSource: StatementSync
   private readonly clearSource: StatementSync
+  private readonly metadata: StatementSync
   private readonly publicText: StatementSync
   private readonly hooks: HookBus
   private readonly prompts: PromptStore
@@ -40,6 +43,7 @@ export class MessageWriter {
       ON CONFLICT(message_id) DO UPDATE SET original=excluded.original`)
     this.clearSource = db.prepare('DELETE FROM message_sources WHERE message_id=?')
     this.steps = db.prepare('INSERT INTO reply_steps(message_id,transcript,info) VALUES(?,?,?)')
+    this.metadata = db.prepare('INSERT INTO message_metadata VALUES(?,?)')
     this.publicText = db.prepare('SELECT content FROM messages WHERE chat_id=? AND id=? AND excluded=0')
     this.hooks = hooks
     this.prompts = prompts
@@ -68,6 +72,7 @@ export class MessageWriter {
     )
     const messageId = Number(row.lastInsertRowid)
     if (line.original !== undefined && line.original !== text) this.updateSource(messageId, line.original)
+    if (line.metadata) this.metadata.run(messageId, JSON.stringify(line.metadata))
     const images = line.role === 'user' ? line.images : undefined
     if (images) this.images.save(messageId, images)
     if ('transcript' in packed) this.steps.run(messageId, packed.transcript, packed.info)

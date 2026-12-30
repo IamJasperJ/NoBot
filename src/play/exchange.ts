@@ -3,29 +3,32 @@ import { z } from 'zod'
 import { messageImages } from '../../shared/images.ts'
 import { localReply } from '../chats/message.ts'
 import type { MessageWriter } from '../chats/message-writer.ts'
+import { type Fields, fields, type MessageMetadata } from '../chats/metadata.ts'
 import type { ChatParticipant } from '../chats/participant.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
 import { DomainError } from '../i18n/index.ts'
 import { expandTemplate, hasMacros } from '../macros/engine.ts'
 import { participantNames } from '../macros/names.ts'
+import { variableTable } from '../variables/schema.ts'
 import { worldRules } from '../worlds/world.ts'
 
 const maxTimestamp = 8640000000000000
 const timestamp = z.number().int().nonnegative().max(maxTimestamp)
 const sent = z.union([z.string().max(100), timestamp]).nullish()
+const extensions = {
+  extra: fields.nullish(),
+  reasoning: z.string().max(131072).nullish(),
+  reasoning_duration: z.number().finite().nullish(),
+  gen_started: sent,
+  gen_finished: sent,
+}
 const messageSchema = z.object({
+  ...extensions,
   role: z.enum(['assistant', 'user', 'system', 'tool', 'toolResult']).optional(),
   name: z.string().trim().max(120).optional(),
   is_user: z.boolean().optional(),
   is_name: z.unknown().optional(),
   is_system: z.union([z.boolean(), z.literal('')]).nullish(),
-  extra: z
-    .object({
-      type: z.unknown().optional(),
-      uses_system_ui: z.unknown().optional(),
-      tool_invocations: z.unknown().optional(),
-    })
-    .nullish(),
   content: z.string().max(80000).optional(),
   nobot_images: messageImages.optional(),
   nobot_rendered: z.string().max(80000).optional(),
@@ -37,11 +40,11 @@ const swipeSchema = messageSchema.extend({
   swipe_id: z.number().int().nonnegative().nullish(),
   swipes: z.array(z.string().max(80000)).max(50000).nullish(),
   swipe_info: z
-    .array(messageSchema.pick({ send_date: true, nobot_rendered: true }).nullable())
+    .array(z.object({ ...extensions, send_date: sent, nobot_rendered: z.string().max(80000).optional() }).nullable())
     .max(50000)
     .nullish(),
 })
-type Swipe = { text: string; timestamp: number; original?: string }
+type Swipe = { text: string; timestamp: number; original?: string; metadata?: MessageMetadata }
 export interface ImportedMessage extends Swipe {
   images?: string[]
   name?: string
@@ -50,7 +53,45 @@ export interface ImportedMessage extends Swipe {
   role: 'user' | 'assistant'
   swipes?: { selected: number; items: Swipe[] }
 }
-export type ChatImportReport = { excluded: number; system: number; ambiguous: number; invalidDates?: number }
+export type ChatImportReport = {
+  excluded: number
+  system: number
+  ambiguous: number
+  invalidDates?: number
+  variables?: number
+  injections?: number
+  metadata?: number
+  reasoning?: number
+}
+const headerSchema = z.object({
+  chat_metadata: z
+    .object({
+      title: z.unknown().optional(),
+      variables: variableTable.nullish(),
+      script_injects: fields.nullish(),
+    })
+    .nullish(),
+})
+type ExtensionInput = z.infer<typeof messageSchema>
+function metadataFor(source: ExtensionInput, report: ChatImportReport, info?: ExtensionInput | null) {
+  const data: MessageMetadata = {}
+  for (const key of Object.keys(extensions) as (keyof typeof extensions)[]) {
+    const value = source[key] ?? info?.[key]
+    if (value != null) Object.assign(data, { [key]: value })
+  }
+  if (info) {
+    const swipe: Fields = {}
+    for (const key of Object.keys(extensions) as (keyof typeof extensions)[])
+      if (info[key] != null) swipe[key] = info[key]!
+    if (Object.keys(swipe).length && JSON.stringify(swipe) !== JSON.stringify(data)) data.swipe = swipe
+  }
+  if (!Object.keys(data).length) return
+  if (data.reasoning !== undefined || data.extra?.reasoning !== undefined || data.swipe?.reasoning !== undefined)
+    report.reasoning = (report.reasoning ?? 0) + 1
+  if (Object.keys(data).length > 1 || !data.extra || Object.keys(data.extra).some((k) => k !== 'type'))
+    report.metadata = (report.metadata ?? 0) + 1
+  return data
+}
 
 // SillyTavern uses is_system both for hidden dialogue and for service records.
 // Inspect only authorship and structural markers. Never interpret an imported body as instructions.
@@ -116,6 +157,7 @@ export function readHistory(source: string, swipes = true) {
 
 export function readChatFile(source: string, swipes = true) {
   let title: string | undefined
+  const state: { variables?: Fields; injections?: Fields } = {}
   const items: ImportedMessage[] = []
   const report: ChatImportReport = { excluded: 0, system: 0, ambiguous: 0 }
   let remaining = 50000
@@ -136,14 +178,23 @@ export function readChatFile(source: string, swipes = true) {
     if (!row.success) throw new DomainError('INVALID_CHAT_FORMAT')
     const item = row.data
     const content = item.mes ?? item.content
-    const metadata =
+    const isHeader =
       header && !item.is_system && content === undefined && item.role === undefined && item.is_user === undefined
     header = false
-    if (metadata) {
-      const headerData = z
-        .object({ chat_metadata: z.object({ title: z.string().trim().min(1).max(120) }) })
-        .safeParse(input)
-      if (headerData.success) title = headerData.data.chat_metadata.title
+    if (isHeader) {
+      const headerData = headerSchema.safeParse(input)
+      if (!headerData.success) throw new DomainError('INVALID_CHAT_FORMAT')
+      const meta = headerData.data.chat_metadata
+      const name = z.string().trim().min(1).max(120).safeParse(meta?.title)
+      if (name.success) title = name.data
+      if (meta?.variables && Object.keys(meta.variables).length) {
+        state.variables = meta.variables
+        report.variables = Object.keys(meta.variables).length
+      }
+      if (meta?.script_injects && Object.keys(meta.script_injects).length) {
+        state.injections = meta.script_injects
+        report.injections = Object.keys(meta.script_injects).length
+      }
       continue
     }
     const kind = classify(item)
@@ -161,7 +212,9 @@ export function readChatFile(source: string, swipes = true) {
       sentAt(item.send_date, report) ??
       sentAt(item.swipe_info?.[chosen]?.send_date, report) ??
       Date.now()
+    const metadata = metadataFor(item, report, item.swipe_info?.[chosen])
     const message: ImportedMessage = {
+      ...(metadata && { metadata }),
       name: item.name || undefined,
       role,
       ...(kind === 'narrator' && { kind }),
@@ -178,10 +231,13 @@ export function readChatFile(source: string, swipes = true) {
       for (const [i, text] of item.swipes.entries()) {
         if (i === chosen) {
           selected = choices.length
-          choices.push(dialogue(content, time, item.nobot_rendered))
+          choices.push({ ...dialogue(content, time, item.nobot_rendered), metadata })
         } else if (text.trim()) {
           const info = item.swipe_info?.[i]
-          choices.push(dialogue(text, sentAt(info?.send_date, report) ?? time, info?.nobot_rendered))
+          choices.push({
+            ...dialogue(text, sentAt(info?.send_date, report) ?? time, info?.nobot_rendered),
+            metadata: info ? metadataFor(info, report) : undefined,
+          })
         }
       }
       if (choices.length > 1) message.swipes = { selected, items: choices }
@@ -191,7 +247,7 @@ export function readChatFile(source: string, swipes = true) {
     items.push(message)
   }
   if (!items.length) throw new DomainError('EMPTY_CHAT_IMPORT')
-  return { title, messages: items, report }
+  return { title, messages: items, report, state }
 }
 
 // Build the name index once. Ambiguous names stay unbound rather than impersonating a local character.
@@ -242,6 +298,7 @@ export function importMessages(
       leaf = writer.save(chat, leaf, {
         ...author,
         role: 'user',
+        metadata: item.metadata,
         text: line.text,
         original: line.original,
         time: item.timestamp,
@@ -255,6 +312,7 @@ export function importMessages(
       return writer.save(chat, parent, {
         ...author,
         role: 'assistant',
+        metadata: choice.metadata,
         original: line.original,
         steps: [localReply(line.text, line.timestamp)],
       })
@@ -280,18 +338,24 @@ export function exportHistory(
   format: 'jsonl' | 'text',
   includeSwipes = false,
   includeExcluded = false,
+  includeMetadata = false,
 ) {
   const title = store.options(chat).title
   const members = store.participants.summary(chat)
   const user = members.find((p) => p.controller === 'human')?.data.name ?? 'User'
   const actor = members.find((p) => p.controller === 'ai')?.data.name ?? 'NoBot'
+  const metadata =
+    includeMetadata && format === 'jsonl'
+      ? { variables: store.variables.values(chat, null), script_injects: store.metadata.injections(chat) }
+      : {}
   const firstLine =
     format === 'text'
       ? `${title}\n\n`
-      : `${JSON.stringify({ user_name: user, character_name: actor, chat_metadata: { title } })}\n`
+      : `${JSON.stringify({ user_name: user, character_name: actor, chat_metadata: { title, ...metadata } })}\n`
   const rows = store.timeline.exportRows(chat, {
     swipes: format === 'jsonl' && includeSwipes && worldRules(chat.worldId).allowBranches,
     excluded: format === 'jsonl' && includeExcluded,
+    metadata: format === 'jsonl' && includeMetadata,
   })
   const bytes = new TextEncoder()
   let yielded = performance.now()
@@ -327,7 +391,9 @@ export function exportHistory(
                 is_user: value.user,
                 role: value.user ? 'user' : 'assistant',
                 is_system: value.excluded,
-                ...(value.narrator && { extra: { type: 'narrator' } }),
+                ...value.metadata,
+                ...(value.metadata?.extra?.type === 'comment' && { is_name: true }),
+                ...(value.narrator && { extra: { ...value.metadata?.extra, type: 'narrator' } }),
                 send_date: new Date(value.timestamp).toISOString(),
                 timestamp: value.timestamp,
                 ...value.swipes,

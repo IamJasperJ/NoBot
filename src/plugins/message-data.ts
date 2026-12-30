@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { historyWindow } from '../../shared/generation.ts'
 import type { DataPermission } from '../../shared/plugins.ts'
+import { writableExtra } from '../chats/metadata.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
 import { DomainError } from '../i18n/index.ts'
 import { lineText, type ManualLine } from '../play/schema.ts'
@@ -16,12 +17,14 @@ const request = z.strictObject({
   swipes: z.boolean().optional(),
 })
 const edit = z.strictObject({
+  extra: writableExtra.optional(),
   id,
   text: z.string().min(1).max(80000).optional(),
   hide: z.literal(true).optional(),
   document: z.strictObject({ token: z.string().max(256), values: variableTable }).optional(),
 })
 const append = z.strictObject({
+  extra: writableExtra.optional(),
   role: z.enum(['user', 'assistant', 'system']),
   name: z.string().min(1).max(256).optional(),
   text: lineText,
@@ -32,7 +35,7 @@ const changes = z.union([
   z.array(edit).min(1).max(12),
   z.strictObject({ append: z.array(append).min(1).max(12) }),
   z.strictObject({ delete: z.array(id).min(1).max(historyWindow) }),
-  z.strictObject({ select: id, index: z.number().int().nonnegative() }),
+  z.strictObject({ select: id, index: z.number().int().nonnegative(), extra: writableExtra.optional() }),
 ])
 
 function invalid(): never {
@@ -107,16 +110,17 @@ export function messageData(
         chat,
         batch.map((e) => e.id),
       )
-      const firstEdit = batch.find((item) => item.text)
+      const firstEdit = batch.find((item) => item.text || item.extra)
       if (firstEdit) store.beforeEdit(chat, firstEdit.id)
-      for (const { id, text, hide, document } of batch) {
-        if (!text && !hide && !document) invalid()
+      for (const { id, text, hide, document, extra } of batch) {
+        if (!text && !hide && !document && !extra) invalid()
         if (document) {
           requireAccess('documents.read')
           requireAccess('documents.write')
           store.variables.documents.replace(current, 'message', document.token, document.values, id)
         }
         if (text) current = store.edit(current, id, text, false).cursor
+        if (extra) current = store.metadata.replaceExtra(current, id, extra)
         if (hide) current = store.play.visibility(current, id, true)
       }
     } else if ('append' in batch) {
@@ -128,12 +132,15 @@ export function messageData(
           requireAccess('documents.write')
           store.variables.documents.replace(current, 'message', `message/${id}/0`, line.data, id)
         }
+        if (line.extra) current = store.metadata.replaceExtra(current, id, line.extra)
         if (line.hide) current = store.play.visibility(current, id, true)
       }
     } else if ('select' in batch) {
       requireAccess('messages.swipes')
       const target = store.timeline.publicSwipe(chat, batch.select, batch.index)
+      if (batch.extra) store.beforeEdit(chat, batch.select)
       if (target !== batch.select) current = store.switchTo(chat, target, false).cursor
+      if (batch.extra) current = store.metadata.replaceExtra(current, target, batch.extra)
     } else {
       requireAccess('messages.delete')
       if (new Set(batch.delete).size !== batch.delete.length) invalid()

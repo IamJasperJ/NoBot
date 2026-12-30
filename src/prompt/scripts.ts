@@ -1,26 +1,51 @@
 import { z } from 'zod'
+import { isJsonValue } from '../../shared/variables.ts'
 
 const maxScripts = 32
 const maxBytes = 8 * 1024 * 1024
-const scriptContent = z.string().refine((value) => !!value.trim() && !value.includes('\0'))
+const script = z.strictObject({
+  name: z.string().max(160),
+  content: z.string().refine((s) => !!s.trim() && !s.includes('\0')),
+  id: z.string().trim().min(1).max(160).optional(),
+  enabled: z.boolean().optional(),
+  info: z.string().max(4000).optional(),
+  data: z
+    .record(z.string(), z.unknown())
+    .refine((x) => isJsonValue(x) && JSON.stringify(x).length <= 64000)
+    .optional(),
+  button: z
+    .object({
+      enabled: z.boolean().default(true),
+      buttons: z
+        .array(z.object({ name: z.string().min(1).max(100), visible: z.boolean().default(true) }))
+        .max(32)
+        .default([]),
+    })
+    .optional(),
+  export_with: z.object({ data: z.boolean().optional(), button: z.boolean().optional() }).optional(),
+})
 export const storedScripts = z
-  .array(z.strictObject({ name: z.string().max(160), content: scriptContent }))
+  .array(script)
   .max(maxScripts)
-  .refine((items) => items.reduce((n, item) => n + Buffer.byteLength(item.content), 0) <= maxBytes)
-export type PresetScript = z.infer<typeof storedScripts>[number]
-
-function record(value: unknown): Record<string, unknown> {
+  .refine((entries) => entries.reduce((n, item) => n + Buffer.byteLength(item.content), 0) <= maxBytes)
+export type PresetScript = z.infer<typeof script>
+function object(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
 }
 
-// Keep enabled source as inert text. Nothing from the file is executed while importing or preparing a prompt.
-export function presetScripts(extensions: unknown) {
-  const helper = record(record(extensions).tavern_helper)
+// Keep executable source outside the prompt. Disabled scripts are retained for explicit opt-in.
+export function presetScripts(extensions: unknown, origin: 'preset' | 'character' = 'preset') {
+  const ext = object(extensions)
+  const settings = ext.tavern_helper
+  const legacy = settings === undefined && origin === 'character'
+  // Character exports also encode the settings as key/value pairs.
+  if (Array.isArray(settings) && !settings.every((pair) => Array.isArray(pair) && typeof pair[0] === 'string'))
+    return { scripts: [] as PresetScript[], skipped: 1 }
+  const helper = object(Array.isArray(settings) ? Object.fromEntries(settings) : settings)
   const scripts: PresetScript[] = []
-  let skipped = 0
-  let remaining = maxBytes
-  let entries = 256
-
+  let skipped = 0,
+    remaining = maxBytes,
+    entries = 256
   function visit(list: unknown, enabled: boolean, depth: number) {
     if (!Array.isArray(list)) {
       skipped++
@@ -31,30 +56,47 @@ export function presetScripts(extensions: unknown) {
         skipped += list.length - index
         break
       }
-      const { type, name, content, enabled: active, scripts: nested, children } = record(item)
-      if (type === 'folder') {
-        visit(nested ?? children, enabled && (active === undefined || active === true), depth + 1)
+      const entry = object(item)
+      if (entry.type === 'folder') {
+        const nested = legacy ? entry.value : (entry.scripts ?? entry.children)
+        visit(nested, enabled && (entry.enabled === undefined || entry.enabled === true), depth + 1)
         continue
       }
-      if (
-        !enabled ||
-        active !== true ||
-        type !== 'script' ||
-        typeof content !== 'string' ||
-        !scriptContent.safeParse(content).success
-      ) {
+      const {
+        name,
+        content,
+        id,
+        enabled: active,
+        info,
+        data,
+        button,
+        buttons,
+        export_with,
+      } = legacy && entry.value !== undefined ? object(entry.value) : entry
+      if ((entry.type !== 'script' && !(legacy && entry.type === undefined)) || typeof content !== 'string') {
         skipped++
         continue
       }
       const bytes = Buffer.byteLength(content)
-      if (bytes > remaining) {
+      const value = script.safeParse({
+        name: typeof name === 'string' ? name.trim().slice(0, 160) : '',
+        content,
+        ...(id !== undefined && { id }),
+        ...((!enabled || active !== true) && { enabled: false }),
+        ...(info !== undefined && { info }),
+        ...(data !== undefined && { data }),
+        ...(legacy && buttons !== undefined ? { button: { buttons } } : button !== undefined && { button }),
+        ...(export_with !== undefined && { export_with }),
+      })
+      if (bytes > remaining || !value.success) {
         skipped++
         continue
       }
       remaining -= bytes
-      scripts.push({ name: typeof name === 'string' ? name.trim().slice(0, 160) : '', content })
+      scripts.push(value.data)
     }
   }
-  if (helper.scripts !== undefined) visit(helper.scripts, helper.enabled === undefined || helper.enabled === true, 0)
+  const tree = legacy ? ext.TavernHelper_scripts : helper.scripts
+  if (tree !== undefined) visit(tree, helper.enabled === undefined || helper.enabled === true, 0)
   return { scripts, skipped }
 }

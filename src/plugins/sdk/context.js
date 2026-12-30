@@ -1,3 +1,4 @@
+import { observeLifecycle } from './lifecycle.js'
 import { substitute } from './macros.js'
 // 隐藏楼层只表示位置，不能把原始 ID、姓名、消息变量或正文交给页面。
 export const hiddenFloor = Object.freeze({ is_system: true, system: true, is_user: false, name: '', mes: '' })
@@ -14,6 +15,8 @@ export function loadRows(rows, history) {
       timestamp: m.timestamp,
       name: m.name,
       mes: m.text,
+      extra: structuredClone(m.extra ?? {}),
+      ...(m.swipeExtras && { swipeExtras: structuredClone(m.swipeExtras) }),
       system: m.system,
       swipes: m.swipes?.slice(),
       swipe_id: m.swipe,
@@ -24,6 +27,7 @@ export function loadRows(rows, history) {
 }
 export function chatContext(ctx, host, events, getVariables) {
   const { tavern_events: types, eventEmit: emit } = events
+  const lifecycle = observeLifecycle(ctx, host, events)
   const eventSource = Object.freeze({
     on: (type, fn) => events.eventOn(type, fn).stop,
     makeFirst: events.eventMakeFirst,
@@ -34,6 +38,7 @@ export function chatContext(ctx, host, events, getVariables) {
   const chat = []
   let baseline = new Map()
   let current
+  let preset
   const rendered = new Map()
   function notifyRendered() {
     if (!current) return
@@ -42,7 +47,8 @@ export function chatContext(ctx, host, events, getVariables) {
       const index = indices.get(id)
       if (index === undefined) continue
       rendered.delete(id)
-      void emit(role === 'user' ? types.USER_MESSAGE_RENDERED : types.CHARACTER_MESSAGE_RENDERED, index)
+      const event = role === 'user' ? types.USER_MESSAGE_RENDERED : types.CHARACTER_MESSAGE_RENDERED
+      lifecycle.enqueue(() => emit(event, index))
     }
   }
   host.on('message.rendered', ({ id, role }) => {
@@ -51,6 +57,16 @@ export function chatContext(ctx, host, events, getVariables) {
     queueMicrotask(notifyRendered)
   })
   ctx.observe((changed) => {
+    if (changed.includes('preset')) {
+      const next = ctx.read('preset')
+      if (preset && (preset.id !== next.id || preset.revision !== next.revision || preset.name !== next.name)) {
+        lifecycle.enqueue(async () => {
+          await emit(types.OAI_PRESET_CHANGED_AFTER)
+          await emit(types.PRESET_CHANGED, { apiId: 'openai', name: next.name })
+        })
+      }
+      preset = next
+    }
     if (!changed.includes('messages')) return
     const prior = current,
       before = baseline
@@ -58,15 +74,23 @@ export function chatContext(ctx, host, events, getVariables) {
     baseline = new Map()
     loadRows(chat, current)
     const changes = []
+    const persona = (h) => h.members.find((m) => m.role === 'user')
+    const nextPlayer = persona(current),
+      priorPlayer = prior && persona(prior)
+    if (prior && (priorPlayer?.name !== nextPlayer?.name || priorPlayer?.id !== nextPlayer?.id)) {
+      changes.push([types.PERSONA_CHANGED, nextPlayer?.id ?? nextPlayer?.name ?? null])
+    }
+    if (prior && windowStart(current) < windowStart(prior) && current.total === prior.total)
+      changes.push([types.MORE_MESSAGES_LOADED])
     const priorIds = new Set([...before.values()].map((row) => row.id))
     for (const m of current.messages) {
       const old = before.get(m.index)
       baseline.set(m.index, { ...m, entry: chat[m.index] })
       if (!prior) continue
       if (m.index >= prior.total) {
-        // 预设在生成准备阶段已收到玩家事件，持久化回读无需再次触发。
-        if (m.role !== 'user' || !ctx.automatic)
-          changes.push([m.role === 'user' ? types.MESSAGE_SENT : types.MESSAGE_RECEIVED, m.index])
+        // An automatic panel receives the submitted player message during prompt preparation.
+        if (m.role !== 'user') changes.push([types.MESSAGE_RECEIVED, m.index, lifecycle.type ?? 'normal'])
+        else if (!lifecycle.sent) changes.push([types.MESSAGE_SENT, m.index])
       } else if (old && old.id !== m.id) {
         if (!priorIds.has(m.id) && old.swipe !== undefined && m.swipe !== undefined)
           changes.push([types.MESSAGE_SWIPED, m.index])
@@ -80,20 +104,27 @@ export function chatContext(ctx, host, events, getVariables) {
         if (index >= windowStart(current) && !baseline.has(index)) changes.push([types.MESSAGE_UPDATED, index])
       }
     }
-    if (!prior) changes.push([types.CHAT_CHANGED, String(current.chatId)])
-    else if (prior.total > current.total) changes.push([types.MESSAGE_DELETED, current.total])
+    if (!prior && !ctx.automatic) changes.push([types.CHAT_CHANGED, String(current.chatId)])
+    else if (prior && prior.total > current.total) changes.push([types.MESSAGE_DELETED, current.total])
     async function notify() {
       for (const change of changes) await emit(...change)
       notifyRendered()
     }
-    void notify().catch(ctx.failed)
+    lifecycle.enqueue(notify)
   })
   function edits() {
     if (!current || chat.length !== current.total) throw Error('Only in-place text edits are supported')
     const updates = []
     for (const [index, m] of baseline) {
       if (chat[index] !== m.entry || typeof m.entry.mes !== 'string') throw Error('Message identity changed')
-      if (m.entry.mes !== m.text) updates.push({ id: m.id, text: m.entry.mes })
+      const text = m.entry.mes !== m.text
+      const extra = JSON.stringify(m.entry.extra) !== JSON.stringify(m.extra ?? {})
+      if (text || extra)
+        updates.push({
+          id: m.id,
+          ...(text && { text: m.entry.mes }),
+          ...(extra && { extra: structuredClone(m.entry.extra) }),
+        })
     }
     return updates
   }

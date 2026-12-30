@@ -1,5 +1,36 @@
 import { hiddenFloor, loadRows } from './context.js'
+
+const positions = ['before', 'after', 'noteBefore', 'noteAfter', 'depth', 'exampleBefore', 'exampleAfter', 'outlet']
+// Deliver one read-only aggregate rather than exposing private scan passes, unselected entries or prompt text.
+function scanSummary(entries, scan, preview) {
+  const selected = new Map()
+  for (const [index, item] of entries.entries()) {
+    const key = item.world === undefined ? `public.${index}` : `${item.world}.${item.uid}`
+    selected.set(selected.has(key) ? item.entryId : key, { ...item, position: positions.indexOf(item.position) })
+  }
+  const visible = [...selected.values()]
+  return {
+    entries,
+    state: { current: scan?.state, next: 0, loopCount: scan?.passes },
+    new: { all: visible.slice(scan?.start), successful: visible.slice(scan?.start) },
+    activated: { entries: selected, text: '' },
+    sortedEntries: visible.slice(),
+    budget: { current: scan?.budget, overflowed: !!scan?.overflowed },
+    dryRun: preview,
+    preview,
+  }
+}
 export function startDialogue(ctx, host, getContext, { tavern_events, eventEmit }) {
+  // Automatic scripts subscribe only after initialization. Publish their initial context once here.
+  async function opened() {
+    const view = getContext()
+    await eventEmit(tavern_events.CHAT_CHANGED, view.chatId)
+    const player = ctx.read('messages').members.find((m) => m.role === 'user')
+    if (player) await eventEmit(tavern_events.PERSONA_CHANGED, player.name)
+    await eventEmit(tavern_events.OAI_PRESET_CHANGED_AFTER)
+    await eventEmit(tavern_events.PRESET_CHANGED, { apiId: 'openai', name: ctx.read('preset').name })
+  }
+  void opened().catch(ctx.failed)
   function createTurn(rows, earlier = '', id, speaker) {
     const namespace = `nobot:message:${crypto.getRandomValues(new Uint32Array(4)).join('-')}:`
     // 提示词中的不透明引用按可见顺序编号，脚本数组始终使用包含隐藏项的真实楼层。
@@ -29,7 +60,7 @@ export function startDialogue(ctx, host, getContext, { tavern_events, eventEmit 
       if (player.extra && JSON.stringify(player.extra).includes(namespace)) throw Error('Invalid metadata reference')
       return { user: player.mes, assistant: preceding.mes, ...(player.extra && { extra: player.extra }) }
     }
-    async function context({ text, activated }, { preview }) {
+    async function context({ text, activated, scan }, { preview }) {
       const user = latest(true)
       const assistant = latest(false)
       const before = [user?.mes, assistant?.mes]
@@ -39,7 +70,7 @@ export function startDialogue(ctx, host, getContext, { tavern_events, eventEmit 
         const { bookId, entryId, uid, bookName, position } = entry
         return { bookId, entryId, uid, world: bookName, position }
       })
-      await eventEmit(tavern_events.WORLDINFO_SCAN_DONE, { activated: entries, dryRun: preview, preview })
+      await eventEmit(tavern_events.WORLDINFO_SCAN_DONE, scanSummary(entries, scan, preview))
       if (!preview && entries.length) await eventEmit(tavern_events.WORLD_INFO_ACTIVATED, entries)
       if ([user, assistant].some((row) => row?.mes?.includes(namespace)))
         throw Error('An unread reference cannot become dialogue')

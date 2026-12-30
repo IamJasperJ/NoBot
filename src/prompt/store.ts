@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { DatabaseSync, StatementSync } from 'node:sqlite'
+import type { DatabaseSync } from 'node:sqlite'
 import type { ExchangePreset, PresetFormat } from '../../shared/prompt-exchange.ts'
 import { branchRanges } from '../chats/branch-path.ts'
 import type { ChatCursor } from '../chats/store.ts'
@@ -10,6 +10,7 @@ import { transaction } from '../storage/database.ts'
 import { encodePreset, orderProfiles } from './archive.ts'
 import { builtins, defaultPreset, type Preset, presetSchema } from './preset.ts'
 import { type PresetRef, presetImpact, type Replacement, removePreset, verifyPreset } from './removal.ts'
+import { ScriptSources } from './script-sources.ts'
 import type { PresetScript } from './scripts.ts'
 import { createSnapshotReader } from './snapshot.ts'
 
@@ -37,7 +38,7 @@ const scriptCount = '(SELECT count(*) FROM preset_scripts WHERE preset_id=p.id) 
 export class PromptStore {
   private db: DatabaseSync
   private readonly hooks?: HookBus
-  private readonly binding: StatementSync
+  readonly sources: ScriptSources
   readonly snapshot: ReturnType<typeof createSnapshotReader>
   private cached?: PresetRecord
 
@@ -45,9 +46,7 @@ export class PromptStore {
     this.db = db
     this.hooks = hooks
     this.snapshot = createSnapshotReader(db)
-    this.binding = db.prepare(`SELECT p.id,p.revision,${scriptCount}
-      FROM chats c JOIN worlds w ON w.id=c.world_id JOIN prompt_presets p ON p.id=coalesce(c.prompt_preset,w.prompt_preset)
-      WHERE c.id=? AND c.world_id=?`)
+    this.sources = new ScriptSources(db, this)
   }
 
   draft({ source, ...preset }: PresetDraft) {
@@ -102,16 +101,20 @@ export class PromptStore {
   }
 
   scriptBinding(chat: ChatCursor) {
-    const row = this.binding.get(chat.id, chat.worldId)
-    if (!row?.scripts) return
-    return { id: String(row.id), revision: Number(row.revision), scripts: Number(row.scripts) }
+    return this.sources.binding(chat)
   }
 
   scripts(id: string): PresetScript[] {
     return this.db
-      .prepare('SELECT name,content FROM preset_scripts WHERE preset_id=? ORDER BY position')
+      .prepare(
+        `SELECT s.name,s.content,d.metadata FROM preset_scripts s LEFT JOIN preset_script_details d USING(preset_id,position) WHERE s.preset_id=? ORDER BY s.position`,
+      )
       .all(id)
-      .map((row) => ({ name: String(row.name), content: String(row.content) }))
+      .map((row) => ({
+        name: String(row.name),
+        content: String(row.content),
+        ...JSON.parse(String(row.metadata ?? '{}')),
+      }))
   }
 
   // 附件只在明确导出时读取。版本校验避免将新版本的附件和旧草稿拼成同一个文件。
@@ -138,9 +141,19 @@ export class PromptStore {
           .prepare(`INSERT INTO preset_scripts SELECT ?, position, name, content
           FROM preset_scripts WHERE preset_id=?`)
           .run(id, source.id)
+        this.db
+          .prepare(
+            'INSERT INTO preset_script_details SELECT ?,position,enabled,metadata FROM preset_script_details WHERE preset_id=?',
+          )
+          .run(id, source.id)
       } else if (attachments?.scripts.length) {
         const add = this.db.prepare('INSERT INTO preset_scripts VALUES (?,?,?,?)')
-        for (const [position, item] of attachments.scripts.entries()) add.run(id, position, item.name, item.content)
+        const detail = this.db.prepare('INSERT INTO preset_script_details VALUES(?,?,?,?)')
+        for (const [position, { name, content, ...metadata }] of attachments.scripts.entries()) {
+          add.run(id, position, name, content)
+          if (Object.keys(metadata).length)
+            detail.run(id, position, Number(metadata.enabled !== false), JSON.stringify(metadata))
+        }
       }
       if (profiles)
         this.db

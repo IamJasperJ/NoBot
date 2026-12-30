@@ -9,6 +9,12 @@ type Source = { id: number; text: string }
 type Row = Source & { role: string }
 type Edit = [number, number, string]
 
+function target(state: PromptState) {
+  return 'binding' in state
+    ? { table: 'script_dialogue', column: 'binding', id: state.binding }
+    : { table: 'prompt_dialogue', column: 'preset', id: state.preset }
+}
+
 // 保存的只是同一轮中两条公开消息的差量。原文、注入内容、模型请求不进入这张表。
 function edit(before: string, after: string): Edit {
   let head = 0
@@ -42,12 +48,13 @@ export function saveDialogue(db: DatabaseSync, chat: ChatCursor, reply: number, 
   if (input?.role !== 'user' || previous?.role !== 'assistant') return
   const user = { id: Number(input.id), text: String(input.content) }
   const assistant = { id: Number(previous.id), text: String(previous.content) }
-  db.prepare(`INSERT INTO prompt_dialogue(reply,input_id,previous_id,preset,plugin,revision,stamp,changes)
+  const { table, column, id } = target(state)
+  db.prepare(`INSERT INTO ${table}(reply,input_id,previous_id,${column},plugin,revision,stamp,changes)
     VALUES(?,?,?,?,?,?,?,?)`).run(
     reply,
     user.id,
     assistant.id,
-    state.preset,
+    id,
     state.plugin,
     state.revision,
     stamp(user, assistant),
@@ -111,10 +118,11 @@ export function restoreDialogue(db: DatabaseSync, rows: Row[], state: PromptStat
   const user = rows.at(-2)
   const assistant = rows.at(-3)
   if (reply?.role !== 'assistant' || user?.role !== 'user' || assistant?.role !== 'assistant') return
+  const { table, column, id } = target(state)
   const row = db
-    .prepare(`SELECT stamp,changes FROM prompt_dialogue
-      WHERE reply=? AND input_id=? AND previous_id=? AND preset=? AND plugin=? AND revision=?`)
-    .get(reply.id, user.id, assistant.id, state.preset, state.plugin, state.revision)
+    .prepare(`SELECT stamp,changes FROM ${table}
+      WHERE reply=? AND input_id=? AND previous_id=? AND ${column}=? AND plugin=? AND revision=?`)
+    .get(reply.id, user.id, assistant.id, id, state.plugin, state.revision)
   if (!row || row.stamp !== stamp(user, assistant)) return
   const [u, a, extra] = JSON.parse(String(row.changes)) as [Edit, Edit, DialogueView['extra']]
   const dialogue = { user: apply(user.text, u), assistant: apply(assistant.text, a), ...(extra && { extra }) }

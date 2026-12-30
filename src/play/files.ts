@@ -39,7 +39,7 @@ export function createAndSelect(store: ChatStore, worldId: number, data: NewChat
   const options =
     history?.title && data.options.title === undefined ? { ...data.options, title: history.title } : data.options
   return store.transaction(() => {
-    const chat = store.start(worldId, data.roster, options, data.greeting, history?.messages)
+    const chat = store.start(worldId, data.roster, options, data.greeting, history?.messages, history?.state)
     if (data.location) store.atlas.edit(chat, data.location, 0)
     store.activate(worldId, chat.id)
     return history ? { ...chat, importReport: history.report } : chat

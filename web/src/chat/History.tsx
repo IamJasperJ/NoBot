@@ -4,6 +4,7 @@ import type { Draft } from '../../../shared/generation.ts'
 import type { ImageFeed } from '../../../shared/image-tasks.ts'
 import type { VisibleMessage } from '../../../src/chats/timeline.ts'
 import { ApiError, type Chat, chatPath, request } from '../api.ts'
+import { historyLoaded } from '../frontend-events.ts'
 import { IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
 import { trackHistory } from '../macro-view.ts'
@@ -68,6 +69,7 @@ export function History({
       if (!box.current || version.current !== current) return
       preserve()
       replace((list) => [...result, ...list])
+      historyLoaded(chat.cursor.id, result.filter((m) => m.kind !== 'comment' && !m.excluded).length)
     } catch (error) {
       onError(error)
     } finally {

@@ -4,6 +4,38 @@ import type { ChatCursor } from '../chats/store.ts'
 import { floorOf } from '../play/floors.ts'
 import type { PromptReport } from './compile.ts'
 
+// Both views use the same public-message lifecycle. Only preset projections are portable to another chat.
+function dialogueSchema(table: 'prompt_dialogue' | 'script_dialogue') {
+  const identity =
+    table === 'prompt_dialogue'
+      ? 'preset TEXT NOT NULL REFERENCES prompt_presets(id) ON DELETE CASCADE'
+      : 'binding TEXT NOT NULL'
+  const index =
+    table === 'prompt_dialogue' ? 'CREATE INDEX IF NOT EXISTS prompt_dialogue_preset ON prompt_dialogue(preset);' : ''
+  return `
+  CREATE TABLE IF NOT EXISTS ${table} (
+    reply INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    input_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    previous_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    ${identity},
+    plugin TEXT NOT NULL, revision INTEGER NOT NULL,
+    stamp TEXT NOT NULL, changes TEXT NOT NULL
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS ${table}_input ON ${table}(input_id);
+  CREATE INDEX IF NOT EXISTS ${table}_previous ON ${table}(previous_id);
+  ${index}
+  -- A continuation appends to a reply without editing its input. Manual edits
+  -- and reparenting also invalidate the reply's own view.
+  CREATE TRIGGER IF NOT EXISTS invalidate_${table}
+  AFTER UPDATE OF content, edited_at, parent_id ON messages BEGIN
+    DELETE FROM ${table} WHERE input_id=OLD.id OR previous_id=OLD.id;
+    DELETE FROM ${table} WHERE reply=OLD.id
+      AND (NEW.parent_id IS NOT OLD.parent_id OR NEW.edited_at IS NOT OLD.edited_at);
+  END;
+`
+}
+export const scriptDialogueSchema = dialogueSchema('script_dialogue')
+
 export const receiptSchema = `
   CREATE TABLE IF NOT EXISTS prompt_receipts(
     message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
@@ -14,25 +46,7 @@ export const receiptSchema = `
     report TEXT NOT NULL,
     PRIMARY KEY(message_id, request)
   ) STRICT;
-  CREATE TABLE IF NOT EXISTS prompt_dialogue (
-    reply INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
-    input_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-    previous_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-    preset TEXT NOT NULL REFERENCES prompt_presets(id) ON DELETE CASCADE,
-    plugin TEXT NOT NULL, revision INTEGER NOT NULL,
-    stamp TEXT NOT NULL, changes TEXT NOT NULL
-  ) STRICT;
-  CREATE INDEX IF NOT EXISTS prompt_dialogue_input ON prompt_dialogue(input_id);
-  CREATE INDEX IF NOT EXISTS prompt_dialogue_previous ON prompt_dialogue(previous_id);
-  CREATE INDEX IF NOT EXISTS prompt_dialogue_preset ON prompt_dialogue(preset);
-  -- A continuation appends to a reply without editing its input. Manual edits
-  -- and reparenting also invalidate the reply's own view.
-  CREATE TRIGGER IF NOT EXISTS invalidate_prompt_dialogue
-  AFTER UPDATE OF content, edited_at, parent_id ON messages BEGIN
-    DELETE FROM prompt_dialogue WHERE input_id=OLD.id OR previous_id=OLD.id;
-    DELETE FROM prompt_dialogue WHERE reply=OLD.id
-      AND (NEW.parent_id IS NOT OLD.parent_id OR NEW.edited_at IS NOT OLD.edited_at);
-  END;
+  ${dialogueSchema('prompt_dialogue')}
   CREATE INDEX IF NOT EXISTS prompt_history ON prompt_receipts(chat_id,message_id DESC,request DESC);
 `
 

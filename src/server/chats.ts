@@ -153,7 +153,14 @@ export function chatRoutes(app: Hono, services: Services) {
     c.header('Content-Disposition', `attachment; filename*=UTF-8''${title}${format === 'text' ? '.txt' : '.jsonl'}`)
     c.header('Content-Type', format === 'text' ? 'text/plain; charset=utf-8' : 'application/x-ndjson')
     return c.body(
-      exportHistory(store, chat, format, c.req.query('swipes') === 'true', c.req.query('excluded') === 'true'),
+      exportHistory(
+        store,
+        chat,
+        format,
+        c.req.query('swipes') === 'true',
+        c.req.query('excluded') === 'true',
+        c.req.query('metadata') === 'true',
+      ),
     )
   })
   app.post(`${path}/fork`, async (c) => {

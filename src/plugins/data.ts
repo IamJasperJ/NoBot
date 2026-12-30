@@ -51,10 +51,18 @@ function invalid(): never {
 }
 
 // Only the initial read from a host-approved, preset-bound panel needs the executable text.
-function scriptSource(store: ChatStore, id: string, rules: (Record<string, unknown> | null)[] = []) {
-  const scripts = store.prompts.scripts(id)
-  if (!scripts.length) invalid()
-  const source = scripts.length === 1 ? scripts[0]!.content : JSON.stringify(scripts.map((script) => script.content))
+function scriptSource(
+  store: ChatStore,
+  chat: ChatCursor,
+  binding: string,
+  rules: (Record<string, unknown> | null)[] = [],
+) {
+  const scripts = store.prompts.sources.load(chat, binding)
+  const source = scripts.some((s) => s.source.kind === 'character')
+    ? binding
+    : scripts.length === 1
+      ? scripts[0]!.content
+      : JSON.stringify(scripts.map((s) => s.content))
   return {
     scripts,
     scriptKey: createHash('sha256').update(source).digest('hex'),
@@ -106,7 +114,7 @@ export function pluginData(
     case 'preset.read': {
       const { scripts: include } = z.strictObject({ scripts: z.boolean().optional() }).parse(args)
       const { id, revision, builtin, preset } = store.prompts.get(activePreset())
-      if (include && scriptPreset !== id) throw new DomainError('PLUGIN_ACCESS_DENIED')
+      if (include && !scriptPreset) throw new DomainError('PLUGIN_ACCESS_DENIED')
       const { name, prompts, order, generation, completion, squashSystemMessages } = preset
       return {
         id,
@@ -118,7 +126,7 @@ export function pluginData(
         generation,
         stream: completion?.stream,
         squashSystemMessages,
-        ...(include && scriptSource(store, id, preset.regex?.scripts)),
+        ...(include && scriptSource(store, chat, scriptPreset!, preset.regex?.scripts)),
       }
     }
     case 'preset.write': {

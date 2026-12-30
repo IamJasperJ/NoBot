@@ -4,6 +4,7 @@ import type { PromptInjection } from '../../shared/generation.ts'
 import type { BookActivation, DialogueView, PromptFilter } from '../../shared/prompt-channel.ts'
 import { DomainError } from '../i18n/index.ts'
 import { type Activated, activationSteps, insertionOrder } from '../lore/activation.ts'
+import { loreBudget } from '../lore/settings.ts'
 import type { LoreEntry } from '../lore/store.ts'
 import type { MacroState } from '../macros/engine.ts'
 import type { SpeakerVariables } from '../variables/runtime.ts'
@@ -130,9 +131,14 @@ export function* prepareWorldInfo(
   const positions = new Map<string, Activated[]>()
   const activated: { key: string; title: string; reason: Activated['reason']; position: LoreEntry['position'] }[] = []
   const sharedEntries: BookActivation[] = []
+  let scanReport: { budget: number; overflowed: boolean; state?: number; passes?: number; start?: number } | undefined
   const books = hooks?.flow.has('lore') ? selectLore(hooks, person.books) : person.books
   if (books.length) {
-    const { accepted, excluded: unused } = yield* activationSteps(books, {
+    const {
+      accepted,
+      excluded: unused,
+      summary,
+    } = yield* activationSteps(books, {
       meter,
       recent: scanHistory(scan.messages, scan.text, speakers, preset.includeNames),
       trigger,
@@ -167,6 +173,16 @@ export function* prepareWorldInfo(
     for (const { key, entry, reason, publicReference } of accepted) {
       activated.push({ key, title: entry.title, reason, position: entry.position })
       if (promptFilter && publicReference) sharedEntries.push(publicReference)
+    }
+    // Pass counts and global overflow may reveal hidden books. Only report them for fully public scans.
+    if (promptFilter && books.every((item) => item.publicReference)) {
+      scanReport = {
+        budget: summary.budget,
+        overflowed: summary.overflow,
+        passes: summary.passes,
+        start: summary.startedAt,
+        state: summary.lastPass === 'initial' ? 1 : summary.lastPass === 'recursive' ? 2 : 3,
+      }
     }
     if (unused.length) {
       const titles = new Map(books.map(({ key, entry }) => [key, entry.title]))
@@ -231,6 +247,7 @@ export function* prepareWorldInfo(
             text,
             restored,
             activated: sharedEntries,
+            scan: scanReport ?? { budget: loreBudget(preset, maxContext), overflowed: false },
           },
           signal,
         ),

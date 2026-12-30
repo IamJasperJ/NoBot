@@ -1,14 +1,25 @@
 import { useEffect, useLayoutEffect } from 'react'
+import { isDraftType, type Progress } from '../../shared/generation.ts'
 import type { FrontendEvent } from '../../shared/plugins.ts'
-import type { Chat, Panel } from './api.ts'
+import type { Chat, Panel, PanelSession } from './api.ts'
 
 type Editor = { target: 'composer' | 'message' }
+type RunScope = { chatId: number; attempt: number }
 type Details = {
   'page.changed': { worldId: number; chatId: number | null }
   'page.visibility': { visible: boolean }
   'panel.changed': { active: Panel | null; pinned: Panel[] }
   'branch.changed': { chatId: number; leaf: number | null }
   'generation.busy': { busy: boolean }
+  'generation.started': RunScope & { operation: string; automatic: boolean; actor?: number; resumed: boolean }
+  'generation.stream': RunScope & { speaker: number; offset: number; text: string }
+  'generation.finished': RunScope & {
+    status: 'completed' | 'cancelled' | 'failed'
+    saved: boolean
+    revision?: number
+    code?: string
+  }
+  'history.loaded': { chatId: number; count: number }
   'editor.focus': Editor
   'editor.blur': Editor
   'editor.input': Editor
@@ -17,18 +28,96 @@ type Details = {
   'message.rendered': { chatId: number; id: number; role: 'user' | 'assistant' }
 }
 const listeners = new Map<FrontendEvent, Set<MessagePort>>()
+const owners = new WeakMap<MessagePort, PanelSession>()
 function emit<K extends FrontendEvent>(name: K, detail: Details[K]) {
-  for (const port of listeners.get(name) ?? []) port.postMessage({ type: 'event', name, detail })
+  for (const port of listeners.get(name) ?? []) {
+    if ('chatId' in detail && name !== 'page.changed') {
+      const owner = owners.get(port)
+      if (owner?.chat && owner.chat !== detail.chatId) continue
+      if (
+        (name === 'generation.stream' || name === 'history.loaded') &&
+        (!owner?.chat || !owner.permissions.includes('messages.read'))
+      )
+        continue
+    }
+    port.postMessage({ type: 'event', name, detail })
+  }
 }
 
-// Only deliver metadata. A DOM commit is not a database write or a completed generation.
-export function observe(port: MessagePort, events: readonly FrontendEvent[]) {
+// Only the scoped, read-authorized stream carries dialogue. Other UI notifications contain metadata.
+export function observe(port: MessagePort, events: readonly FrontendEvent[], session: PanelSession) {
+  owners.set(port, session)
   for (const name of events) {
     if (!listeners.has(name)) listeners.set(name, new Set())
     listeners.get(name)!.add(port)
   }
   return () => {
+    owners.delete(port)
     for (const name of events) listeners.get(name)?.delete(port)
+  }
+}
+
+export const historyLoaded = (chatId: number, count: number) => emit('history.loaded', { chatId, count })
+
+let serial = 0
+// Only public dialogue enters the stream. A snapshot replaces a draft after reconnect or tool use.
+export function generationEvents(chat: Chat, request: Progress['operation'], resumed: boolean) {
+  if (isDraftType(request.type)) return
+  const scope = { chatId: chat.cursor.id, attempt: ++serial }
+  const actor =
+    'target' in request && request.target
+      ? chat.members.filter((m) => m.controller === 'ai').findIndex((m) => m.id === request.target)
+      : -1
+  emit('generation.started', {
+    ...scope,
+    operation: request.type === 'retry' ? (request.mode ?? 'swipe') : request.type,
+    automatic: request.type === 'auto',
+    ...(actor >= 0 && { actor }),
+    resumed,
+  })
+  let timer: number | undefined
+  let text = '',
+    sent = '',
+    speaker = -1
+  function flush() {
+    clearTimeout(timer)
+    timer = undefined
+    if (text === sent) return
+    const offset = text.startsWith(sent) ? sent.length : 0
+    emit('generation.stream', { ...scope, speaker, offset, text: text.slice(offset) })
+    sent = text
+  }
+  function append(delta: string) {
+    if (!listeners.get('generation.stream')?.size) return
+    text += delta
+    timer ??= window.setTimeout(flush, 100)
+  }
+  function snapshot(run: Progress) {
+    const index = run.drafts.length - 1
+    if (index < 0) return
+    if (speaker !== index) {
+      flush()
+      speaker = index
+      sent = ''
+    }
+    text = run.drafts[index]!.text
+    if (text !== sent) append('')
+  }
+  return {
+    append,
+    snapshot,
+    dispose: () => clearTimeout(timer),
+    seal(run?: Progress) {
+      if (run?.phase === 'completed') {
+        snapshot(run)
+        flush()
+      }
+      clearTimeout(timer)
+    },
+    finish(run: Progress | undefined, cancelled: boolean, revision?: number) {
+      const status = run && run.phase !== 'writing' ? run.phase : cancelled ? 'cancelled' : 'failed'
+      emit('generation.finished', { ...scope, status, saved: !!run?.saved, revision, code: run?.diagnostic?.code })
+    },
   }
 }
 

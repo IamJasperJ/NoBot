@@ -24,6 +24,7 @@ function install(host) {
     ...worldbookApi(ctx, host),
     substitudeMacros: context.substitudeMacros,
   })
+  const runner = presetRunner(ctx, host, events, context.getContext)
   const sdk = Object.freeze({
     ...host,
     ...context,
@@ -34,7 +35,7 @@ function install(host) {
     prefetchMessages: ctx.prefetchMessages,
     initialize: ctx.initialize,
     flush: ctx.flush,
-    runPreset: presetRunner(ctx, host, events, context.getContext),
+    runPreset: runner,
   })
   Object.assign(window, api, { TavernHelper: api, NoBot: sdk })
 }

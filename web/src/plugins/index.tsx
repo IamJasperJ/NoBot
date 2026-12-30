@@ -7,6 +7,7 @@ import { Icon } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
 import { Editor } from './Editor.tsx'
 import { NativeScripts } from './NativeScripts.tsx'
+import { ScriptSources } from './ScriptSources.tsx'
 import './plugin.css'
 
 // Keep unsaved settings in this tab, independent of the drawer's lifetime and remote query revisions.
@@ -142,6 +143,14 @@ export function Plugins(props: PanelProps) {
       {failure(plugins, t('无法加载插件。'))}
       {plugins.isPending && <small>{t('加载中…')}</small>}
       {runner && <NativeScripts runner={runner} active={active} props={props} />}
+      {props.chat && (
+        <ScriptSources
+          key={props.chat.cursor.id}
+          chat={props.chat}
+          props={props}
+          running={!!(active || runner?.active)}
+        />
+      )}
       {plugins.data && !items.length && <p className="muted">{t('暂无可用插件')}</p>}
       {!!items.length && <Directory items={items} props={props} />}
     </div>

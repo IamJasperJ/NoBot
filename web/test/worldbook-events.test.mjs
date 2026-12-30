@@ -27,7 +27,10 @@ test('Preview uses dry-run callbacks without announcing a send, activating lore 
       return false
     }}])
     eventOn(tavern_events.MESSAGE_SENT,i=>observed.push(['sent',i]))
-    eventOn(tavern_events.WORLDINFO_SCAN_DONE,({activated,dryRun})=>observed.push(['scan',dryRun,activated]))
+    eventOn(tavern_events.WORLDINFO_SCAN_DONE,({activated,dryRun,entries,budget,state})=>{
+      window.scanCheck={ids:[...activated.entries.keys()],position:activated.entries.get('Public.71')?.position,text:activated.text,overflow:budget.overflowed,next:state.next}
+      observed.push(['scan',dryRun,entries])
+    })
     eventOn(tavern_events.WORLD_INFO_ACTIVATED,items=>observed.push(['active',items]))
     eventOn(tavern_events.CHAT_COMPLETION_PROMPT_READY,async({chat,dryRun,preview})=>{
       observed.push(['prompt',dryRun,preview])
@@ -93,6 +96,13 @@ test('Preview uses dry-run callbacks without announcing a send, activating lore 
     ['settings', true],
   ]
   assert.deepEqual(await history(), before)
+  assert.deepEqual(await loaded.evaluate(() => window.scanCheck), {
+    ids: ['Public.71'],
+    position: 0,
+    text: '',
+    overflow: false,
+    next: 0,
+  })
   const state = await (await apiFetch(`${base}/api/worlds/1/chats/${chat.id}/variables`)).json()
   assert.deepEqual(state.entries, [])
   assert.equal(state.revision, chat.revision)

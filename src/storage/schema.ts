@@ -4,11 +4,13 @@ import { commandInputSchema } from '../chats/command-input.ts'
 import { generatedImageSchema } from '../chats/generated-images.ts'
 import { groupSchema } from '../chats/group-schema.ts'
 import { illustrationSchema } from '../chats/illustrations.ts'
+import { metadataSchema } from '../chats/metadata.ts'
 import { versionSchema } from '../chats/version-schema.ts'
 import { bookIdentitySchema } from '../lore/book-identity.ts'
 import { bookSchema, personaBookSchema } from '../lore/book-schema.ts'
 import { quickReplySchema } from '../play/quick-replies.ts'
-import { receiptSchema } from '../prompt/receipts.ts'
+import { receiptSchema, scriptDialogueSchema } from '../prompt/receipts.ts'
+import { scriptSchema } from '../prompt/script-sources.ts'
 import { regexSchema } from '../regex/schema.ts'
 import { variableSchema } from '../variables/schema.ts'
 import { DEFAULT_WORLD_ID } from '../worlds/world.ts'
@@ -73,7 +75,15 @@ const greetingSchema = `
 
 // 快照副本只补充可重建的索引和独立附表。已有表的定义仍须与新库逐一匹配。
 const auxiliarySchema =
-  readIndexes + greetingSchema + commandInputSchema + versionSchema + bookIdentitySchema + quickReplySchema
+  readIndexes +
+  greetingSchema +
+  commandInputSchema +
+  versionSchema +
+  bookIdentitySchema +
+  quickReplySchema +
+  scriptSchema +
+  scriptDialogueSchema +
+  metadataSchema
 export const snapshotAdditions = auxiliarySchema + personaBookSchema
 
 const additionalSchema = `

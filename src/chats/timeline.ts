@@ -79,6 +79,7 @@ export interface VisibleMessage {
 }
 
 interface PublicMessage {
+  timestamp: number
   index: number
   id: number
   role: string
@@ -420,7 +421,7 @@ export class Timeline {
       "SELECT count(*) AS n FROM messages WHERE chat_id=? AND id BETWEEN ? AND ? AND kind<>'comment'",
     )
     const read = this.db.prepare(
-      `SELECT m.id,m.role,m.kind,m.speaker_name,m.content,
+      `SELECT m.id,m.role,m.kind,m.speaker_name,m.content,m.created_at,
         CASE WHEN m.role='assistant' AND m.kind IN ('dialogue','character')
           THEN (SELECT count(*) FROM messages s WHERE ${sibling} AND s.id<m.id) END AS swipe
         FROM messages m WHERE m.chat_id=? AND m.id BETWEEN ? AND ? AND m.excluded=0 AND m.kind<>'comment'
@@ -445,6 +446,7 @@ export class Timeline {
           list.push({
             index: total++,
             id,
+            timestamp: Number(row.created_at),
             role: String(row.role),
             name: stringOrNull(row.speaker_name),
             text,

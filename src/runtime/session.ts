@@ -377,7 +377,8 @@ export class ChatSession {
     }
     // Regeneration may need former participants. Other requests use only the active roster.
     // Select speakers and build prompts from the same snapshot.
-    const members = this.chat ? this.store.participants.list(this.chat, input.type !== 'retry') : []
+    const raw = input.type === 'quiet' && input.request.mode === 'raw'
+    const members = this.chat && !raw ? this.store.participants.list(this.chat, input.type !== 'retry') : []
     const plan = planTurn(this.store, this.chat, input, members, flow, preview)
     const chat = plan.parent && this.chat ? { ...this.chat, leaf: plan.parent } : this.chat
     const preferences = this.store.preferences.read()
@@ -392,13 +393,15 @@ export class ChatSession {
       input.type === 'ask',
       members,
       draftPreset,
+      raw,
     )
     const variableTurn = chat && !isDraft(input) ? this.store.variables.begin(chat) : undefined
     const { counter, policy } = round
     const { store, historyLimit, historyMode } = this
     // 试算仅参考设备信息。完整预览和正式生成才可使用已授权的浏览器投影。
-    const browser: GenerationContext | undefined =
-      draftPreset && this.browser
+    const browser: GenerationContext | undefined = raw
+      ? undefined
+      : draftPreset && this.browser
         ? { isMobile: this.browser.isMobile, firstDisplayed: this.browser.firstDisplayed }
         : this.browser
     const initial = [system]
@@ -419,7 +422,9 @@ export class ChatSession {
       const generation = yield* generationSteps(
         selected,
         preferences,
-        settings,
+        input.type === 'quiet' && input.request.maxTokens !== undefined
+          ? { ...settings, maxTokens: input.request.maxTokens }
+          : settings,
         counter,
         round.selected.preset.samplingMode ?? (round.shared ? 'extended' : 'standard'),
         policy.structured,
@@ -429,7 +434,7 @@ export class ChatSession {
       const { available } = generation.budget
       // Restore only the persisted prefix. Preserve the current group's uncommitted player and replies.
       const staged = previous.slice(1 + (loaded?.messages.length ?? 0))
-      const filtered = !!flow.matching('history', context).length
+      const filtered = !raw && !!flow.matching('history', context).length
       const variables = variableTurn?.forPreset(context.characterId, round.selected.preset.temporaryVariables)
       const extensions = speakerTools(flow, context, system, variables?.tool)
       // Multiple completions are siblings. A tool result, multi-speaker turn or a linear world cannot fork.
@@ -456,7 +461,7 @@ export class ChatSession {
       const stagedCount = staged.filter(isDialogue).length
       let text: string | undefined
       let originalQuestion: string | undefined
-      const renderer = store.macros(chat, {
+      const renderer = store.macros(raw ? undefined : chat, {
         browser,
         trigger: generationType(context.operation, input.type === 'retry' ? input.mode : undefined),
         swipeMessageId: input.type === 'retry' ? input.id : undefined,
@@ -471,7 +476,7 @@ export class ChatSession {
         history: (role) => macroHistory(visible, now, role === 'assistant' ? text : undefined),
       })
       const dialogue = prepareDialogue(round, index, renderer.regex, browser, context.operation)
-      if (chat && (!loaded || (loaded.truncated && historyLimit === null))) {
+      if (!raw && chat && (!loaded || (loaded.truncated && historyLimit === null))) {
         // Only a whole-history hook needs all rows up front. Such a hook can
         // inspect ordering and must be invoked exactly once per speaker.
         loaded = yield* store.promptHistory(chat, historyLimit, historyMode, {
@@ -521,8 +526,14 @@ export class ChatSession {
         variables,
         text,
         images: index === 0 && input.type === 'ask' ? input.images : undefined,
+        draft: input.type === 'quiet' ? input.request : undefined,
         hint: input.type === 'impersonate' ? input.hint : undefined,
-        player: input.type === 'impersonate' ? plan.speakers[0]?.user : undefined,
+        player:
+          input.type === 'quiet'
+            ? round.participants[index]?.speakers.user
+            : input.type === 'impersonate'
+              ? plan.speakers[0]?.user
+              : undefined,
       })
       return { generation, prompt, extensions, variables, renderer, text, originalQuestion, previous }
     }

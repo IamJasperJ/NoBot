@@ -11,10 +11,23 @@ export type PromptRow = {
 }
 export type BookActivation =
   { position: string } | { bookId: string; bookName: string; entryId: string; uid: number; position: string }
+export type MacroEnvironment = {
+  names: Record<'user' | 'char' | 'group' | 'groupnotmuted' | 'charifnotgroup' | 'notchar', string>
+  actor?: number
+  now: number
+  offset: number
+  locale?: 'zh' | 'en'
+  trigger: string
+  isMobile?: boolean
+  firstDisplayed?: number
+  firstIncluded?: number
+  model: string
+}
 export type PromptStage =
   | {
       stage: 'context'
       speaker: number
+      environment?: MacroEnvironment
       text?: string
       restored?: DialogueView
       activated: BookActivation[]

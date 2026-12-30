@@ -284,6 +284,7 @@ export const frontendEvents = [
 export type FrontendEvent = (typeof frontendEvents)[number]
 export const dataPermissions = [
   'prompt.inject',
+  'generation.draft',
   'commands.write',
   'messages.swipes',
   'messages.delete',

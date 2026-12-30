@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
+import type { DraftRequest } from '../../shared/drafts.ts'
 import {
   type Draft,
   describeOperation,
@@ -205,7 +206,8 @@ export class Generations {
   }
 
   current(chat: ChatCursor) {
-    return this.active.get(chat.id)?.state
+    const run = this.active.get(chat.id)
+    return run && this.jobs.has(run.state.id) ? run.state : undefined
   }
 
   assertIdle(chat: ChatCursor) {
@@ -213,13 +215,32 @@ export class Generations {
     if (this.store.files.removing(chat)) throw new Conflict('HISTORY_WRITE_BUSY')
   }
 
-  start(chat: ChatCursor, operation: Operation, browser?: GenerationContext, expectedModel?: string) {
+  private acquire(chat: ChatCursor, operation: Operation, browser?: GenerationContext, expectedModel?: string) {
     this.assertIdle(chat)
     const run = new Generation(this.store, chat, operation, this.t, browser, expectedModel)
-    this.jobs.set(run.state.id, run)
     this.active.set(chat.id, run)
+    void run.finished.then(() => this.active.delete(chat.id))
+    return run
+  }
+
+  // Request-bound drafts share the chat lock but never enter the resumable job registry.
+  async requestDraft(chat: ChatCursor, request: DraftRequest, signal: AbortSignal) {
+    signal.throwIfAborted()
+    const run = this.acquire(chat, { type: 'quiet', request })
+    const stop = () => run.stop()
+    signal.addEventListener('abort', stop, { once: true })
+    try {
+      await run.finished
+      return run.state
+    } finally {
+      signal.removeEventListener('abort', stop)
+    }
+  }
+
+  start(chat: ChatCursor, operation: Operation, browser?: GenerationContext, expectedModel?: string) {
+    const run = this.acquire(chat, operation, browser, expectedModel)
+    this.jobs.set(run.state.id, run)
     void run.finished.then(() => {
-      this.active.delete(chat.id)
       this.timers.set(run.state.id, setTimeout(() => this.forget(run.state.id), 120_000).unref())
     })
     return run

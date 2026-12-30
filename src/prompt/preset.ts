@@ -6,7 +6,7 @@ import { DEFAULT_WORLD_ID } from '../worlds/world.ts'
 import { completionSchema, generationSchema } from './generation.ts'
 
 export const promptRole = z.enum(['system', 'user', 'assistant'])
-export const trigger = z.enum(['ask', 'retry', 'follow', 'continue', 'impersonate', 'summarize'])
+export const trigger = z.enum(['ask', 'retry', 'follow', 'continue', 'impersonate', 'summarize', 'quiet'])
 // The same generation type drives macros, world info and prompt triggers.
 export function generationType(operation: Trigger, mode?: 'swipe' | 'regenerate') {
   if (operation === 'retry') return mode ?? 'swipe'
@@ -16,7 +16,7 @@ export function generationType(operation: Trigger, mode?: 'swipe' | 'regenerate'
 }
 export type PromptRole = z.infer<typeof promptRole>
 export type Trigger = z.infer<typeof trigger>
-export const promptTrigger = trigger.or(z.enum(['swipe', 'regenerate', 'quiet']))
+export const promptTrigger = trigger.or(z.enum(['swipe', 'regenerate']))
 export type PromptTrigger = z.infer<typeof promptTrigger>
 
 const identifier = z.string().trim().min(1).max(128)

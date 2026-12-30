@@ -1,3 +1,4 @@
+import { substitute } from './macros.js'
 // 隐藏楼层只表示位置，不能把原始 ID、姓名、消息变量或正文交给页面。
 export const hiddenFloor = Object.freeze({ is_system: true, system: true, is_user: false, name: '', mes: '' })
 export function windowStart(history) {
@@ -10,6 +11,7 @@ export function loadRows(rows, history) {
   for (const m of history.messages) {
     rows[m.index] = {
       id: m.id,
+      timestamp: m.timestamp,
       name: m.name,
       mes: m.text,
       system: m.system,
@@ -20,7 +22,7 @@ export function loadRows(rows, history) {
     }
   }
 }
-export function chatContext(ctx, host, events) {
+export function chatContext(ctx, host, events, getVariables) {
   const { tavern_events: types, eventEmit: emit } = events
   const eventSource = Object.freeze({
     on: (type, fn) => events.eventOn(type, fn).stop,
@@ -103,14 +105,15 @@ export function chatContext(ctx, host, events) {
   function getContext() {
     if (!current) throw Error('Call NoBot.loadChat() before reading the chat')
     const characters = current.members.filter((m) => m.role === 'assistant')
+    const env = ctx.macroContext
     return {
       chat: ctx.draft() ?? chat,
       chatId: String(current.chatId),
       getCurrentChatId: () => String(current.chatId),
-      name1: current.members.find((m) => m.role === 'user')?.name ?? 'User',
-      name2: characters[0]?.name ?? 'NoBot',
+      name1: env?.names.user ?? current.members.find((m) => m.role === 'user')?.name ?? 'User',
+      name2: env?.names.char ?? characters[0]?.name ?? 'NoBot',
       characters,
-      characterId: characters.length === 1 ? 0 : undefined,
+      characterId: env ? env.actor : characters.length === 1 ? 0 : undefined,
       eventSource,
       eventTypes: types,
       saveChat,
@@ -125,31 +128,9 @@ export function chatContext(ctx, host, events) {
       else await ctx.flush()
       return getContext()
     },
+
     substitudeMacros(text) {
-      const { name1, name2, chat } = getContext()
-      return String(text).replace(
-        /\{\{\s*(user|char|lastUserMessage|lastCharMessage|lastMessage|lastMessageId|allChatRange)\s*\}\}/gi,
-        (_, name) => {
-          switch (name.toLowerCase()) {
-            case 'user':
-              return name1
-            case 'char':
-              return name2
-            case 'lastmessageid':
-              return String(chat.length - 1)
-            case 'allchatrange':
-              return chat.length ? `0-${chat.length - 1}` : ''
-            case 'lastmessage':
-              return chat.findLast((m) => m && !m.is_system && !m.reference)?.mes ?? ''
-            default:
-              return (
-                chat.findLast(
-                  (m) => m && !m.is_system && !m.reference && m.is_user === (name.toLowerCase() === 'lastusermessage'),
-                )?.mes ?? ''
-              )
-          }
-        },
-      )
+      return substitute(String(text), ctx, getContext(), getVariables)
     },
   }
 }

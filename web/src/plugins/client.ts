@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { draftRequest } from '../../../shared/drafts.ts'
 import { type DataPermission, type PluginView, panelCall, promptPermissions } from '../../../shared/plugins.ts'
 import type { PromptAnswer } from '../../../shared/prompt-channel.ts'
 import { isJsonValue } from '../../../shared/variables.ts'
@@ -41,6 +42,7 @@ export function connectPanel(
   let renewed = 0
   let pending = 0
   let writing = false
+  let draft: AbortController | undefined
 
   function revoke() {
     void grant?.then(
@@ -152,9 +154,41 @@ export function connectPanel(
       return
     }
     const { id, op, args, revision } = data
+    if (op === 'generation.draft') {
+      if (!session.permissions.includes(op) || previewing(port)) return reply(id, { error: t('插件数据访问被拒绝。') })
+      if (z.strictObject({ cancel: z.literal(true) }).safeParse(args).success) {
+        const running = !!draft
+        draft?.abort()
+        return reply(id, { value: { result: running, revision } })
+      }
+      const value = draftRequest.safeParse(args)
+      if (!value.success || (value.data.mode === 'context' && !session.permissions.includes('messages.read')))
+        return reply(id, { error: t('插件数据访问被拒绝。') })
+      if (draft || writing) return reply(id, { error: t('请刷新后重试。') })
+      draft = new AbortController()
+      const requestSignal = AbortSignal.any([draft.signal, signal])
+      try {
+        if (!(await handlers.confirm(op, value.data)) || requestSignal.aborted) return reply(id, { error: t('已取消') })
+        const { token } = await authorize()
+        if (previewing(port)) return reply(id, { error: t('插件数据访问被拒绝。') })
+        const response = await request(`${base}/draft`, 'POST', { token, revision, args: value.data }, requestSignal)
+        reply(id, { value: response })
+      } catch (error) {
+        reply(id, {
+          error: requestSignal.aborted
+            ? t('已取消')
+            : error instanceof Error && error.message
+              ? error.message
+              : t('请求失败'),
+        })
+      } finally {
+        draft = undefined
+      }
+      return
+    }
     const write = op.endsWith('.write')
     if (
-      (write && previewing(port)) ||
+      (write && (previewing(port) || draft)) ||
       !session.permissions.includes(op) ||
       !isJsonValue(args) ||
       JSON.stringify(args).length > 1024000

@@ -19,6 +19,7 @@ const writes: Record<Extract<DataPermission, `${string}.write`>, Resource[]> = {
   'storage.write': [],
 }
 const labels: Record<DataPermission, string> = {
+  'generation.draft': '请求静默生成草稿（每次确认）',
   'prompt.inject': '向模型请求和世界书扫描注入临时提示词',
   'messages.swipes': '读取当前分支的其他备选回复',
   'messages.delete': '删除当前分支的消息',
@@ -97,8 +98,19 @@ export function useAccess(
       confirm: (op, args) =>
         ask({
           title: `${plugin.name} · ${t(labels[op])}`,
-          message: <pre className="plugin-changes">{JSON.stringify(args, null, 2)}</pre>,
-          confirmLabel: t('允许本次修改'),
+          message: (
+            <>
+              {op === 'generation.draft' && (
+                <p>
+                  {t(
+                    '将调用当前模型，可能产生费用。上下文模式会附带当前分支，原始模式仅发送指定消息。结果只返回给此插件。',
+                  )}
+                </p>
+              )}
+              <pre className="plugin-changes">{JSON.stringify(args, null, 2)}</pre>
+            </>
+          ),
+          confirmLabel: t(op === 'generation.draft' ? '允许本次生成' : '允许本次修改'),
         }),
     })
     active.current = client

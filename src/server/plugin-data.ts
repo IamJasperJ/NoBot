@@ -1,5 +1,6 @@
 import type { Hono } from 'hono'
 import { z } from 'zod'
+import { draftRequest } from '../../shared/drafts.ts'
 import { panelAccess, panelCall, pluginId } from '../../shared/plugins.ts'
 import { chatId, cursor, input, rev, type Services, uuid, worldId } from './input.ts'
 
@@ -29,6 +30,17 @@ export function pluginDataRoutes(app: Hono, services: Services) {
     const { token } = await input(c, access)
     panels.revoke(token, worldId(c), chatId(c), pluginId.parse(c.req.param('pluginId')))
     return c.json({ ok: true })
+  })
+  app.post(`${base}/draft`, async (c) => {
+    const { token, revision, args } = await input(c, turn.extend({ args: draftRequest }))
+    const chat = cursor(c, services, revision)
+    const grant = panels.draftSignal(chat, pluginId.parse(c.req.param('pluginId')), token, args.mode === 'context')
+    const signal = AbortSignal.any([c.req.raw.signal, grant])
+    c.header('Cache-Control', 'no-store')
+    const state = await services.jobs.requestDraft(chat, args, signal)
+    if (signal.aborted || state.phase === 'cancelled') return c.json({ error: services.t('已取消') }, 409)
+    if (state.phase !== 'completed') return c.json({ error: state.error }, 502)
+    return c.json({ revision, result: state.drafts.at(-1)!.text })
   })
   app.post(`${base}/dialogue`, async (c) => {
     const { token, revision } = await input(c, turn)

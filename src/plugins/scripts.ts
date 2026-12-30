@@ -3,6 +3,7 @@ import type { PluginHost } from './host.ts'
 
 // 预设执行器沿用面板的账号开关、授权和隔离机制，未启用时不会执行导入的文本。
 const additionalScopes = [
+  ['draft', '请求静默生成草稿（每次确认）', ['generation.draft']],
   ['swipes', '读取和选择其他备选回复', ['messages.swipes']],
   ['documents', '读写世界、预设和公开消息变量', ['documents.read', 'documents.write']],
   ['character', '读写当前单聊的角色变量', ['characterVariables.read', 'characterVariables.write']],

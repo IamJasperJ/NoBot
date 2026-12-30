@@ -95,8 +95,8 @@ export default function ChatView({
     },
     onDraft(kind, body, revision) {
       setModal(
-        kind === 'impersonate'
-          ? { kind: 'suggestion', text: body }
+        kind === 'impersonate' || kind === 'quiet'
+          ? { kind: 'suggestion', text: body, quiet: kind === 'quiet' }
           : { kind: 'summary', draft: { text: body, revision } },
       )
     },

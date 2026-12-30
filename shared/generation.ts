@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { draftRequest } from './drafts.ts'
 import { protocols } from './endpoints.ts'
 import { hasContent, playerContent } from './images.ts'
 import type { DialogueView, PromptFilter } from './prompt-channel.ts'
@@ -52,7 +53,7 @@ export const promptInjections = z
   .array(
     z.strictObject({
       id: z.string().trim().min(1).max(128),
-      position: z.enum(['in_chat', 'none']),
+      position: z.enum(['before', 'after', 'in_chat', 'none']),
       depth: z.number().int().min(0).max(500),
       role: z.enum(['system', 'assistant', 'user']),
       content: z.string().max(12000),
@@ -85,6 +86,7 @@ export type GenerationContext = Omit<BrowserContext, 'projection' | 'injections'
   promptState?: { plugin: string; preset: string; revision: number; dialogue?: DialogueView }
 }
 const ask = z.strictObject({ type: z.literal('ask'), target: key.optional() })
+const quiet = z.strictObject({ type: z.literal('quiet') })
 const impersonate = z.strictObject({ type: z.literal('impersonate') })
 const otherOperations = [
   z.strictObject({ type: z.literal('retry'), id, mode: z.enum(['swipe', 'regenerate']).optional() }),
@@ -101,6 +103,7 @@ export const operation = z.discriminatedUnion('type', [
   ask
     .extend({ ...playerContent, expanded: z.literal(true).optional(), commandInput: z.literal(true).optional() })
     .refine(hasContent),
+  quiet.extend({ request: draftRequest }),
   impersonate.extend({ hint: z.string().trim().max(4000).optional() }),
   ...otherOperations,
 ])
@@ -114,8 +117,12 @@ export const commandRun = z.strictObject({
   operation,
 })
 
+export function isDraftType(kind: string): kind is 'summarize' | 'impersonate' | 'quiet' {
+  return kind === 'summarize' || kind === 'impersonate' || kind === 'quiet'
+}
+
 export function projectsDialogue(operation: Operation) {
-  return operation.type !== 'summarize' && operation.type !== 'impersonate'
+  return !isDraftType(operation.type)
 }
 
 const draft = z.strictObject({
@@ -125,9 +132,10 @@ const draft = z.strictObject({
   tool: z.string().optional(),
 })
 // Public job snapshots must never echo the original input or private draft hints.
-const publicOperation = z.discriminatedUnion('type', [ask, impersonate, ...otherOperations])
+const publicOperation = z.discriminatedUnion('type', [ask, impersonate, quiet, ...otherOperations])
 export function describeOperation(input: Operation): z.output<typeof publicOperation> {
   if (input.type === 'ask') return input.target ? { type: 'ask', target: input.target } : { type: 'ask' }
+  if (input.type === 'quiet') return { type: 'quiet' }
   if (input.type === 'impersonate') return { type: 'impersonate' }
   return { ...input }
 }

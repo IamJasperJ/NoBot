@@ -22,7 +22,7 @@ export function budgetFields(budget: Limits) {
 // Greetings, presets, and cards share the same names. In groups, {{char}} always means the current speaker.
 type CardMember = Pick<ChatParticipant, 'id' | 'data' | 'muted'>
 type CardSpeakers = { user?: CardMember; assistant?: CardMember }
-function speakerNames({ user, assistant }: CardSpeakers, actors: CardMember[]) {
+export function speakerNames({ user, assistant }: CardSpeakers, actors: CardMember[]) {
   const player = user?.data.name || 'User'
   const char = assistant?.data.v3?.nickname || assistant?.data.name || 'NoBot'
   return participantNames(
@@ -162,5 +162,16 @@ export function macros(
   }
   const loreText = (text: string, resolve: NonNullable<MacroOptions['variables']>['resolve']) =>
     expand(text, '', assistant, {}, { resolve })
-  return { persona, expand, loreText, presetText, format, example, exampleMarker, unsupported, cards }
+  return {
+    persona,
+    expand,
+    loreText,
+    presetText,
+    format,
+    example,
+    exampleMarker,
+    unsupported,
+    cards,
+    publicNames: () => speakerNames({ user, assistant }, actors),
+  }
 }

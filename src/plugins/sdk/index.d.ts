@@ -1,3 +1,4 @@
+import type { DraftInput } from '../../../shared/drafts.ts'
 import type { InjectionApi } from './injections.js'
 import type { MessageApi } from './messages.js'
 import type { VariableApi } from './variables.js'
@@ -157,6 +158,8 @@ export interface NoBotSdk extends NativeApi {
   onState(listener: (state: PanelState) => void): () => void
   initialize(): Promise<void>
   flush(): Promise<void>
+  generateDraft(request: DraftInput): Promise<string>
+  cancelDraft(): Promise<boolean>
   executeProgram(name: string, source: string): Promise<string>
   prefetchMessages(first?: number): Promise<void>
   loadChat(options?: { refresh?: boolean }): Promise<ChatContext>
@@ -187,6 +190,7 @@ declare global {
   const deleteVariable: NativeApi['deleteVariable']
   const injectPrompts: NativeApi['injectPrompts']
   const uninjectPrompts: NativeApi['uninjectPrompts']
+  const listPromptInjections: NativeApi['listPromptInjections']
   const getPresetNames: NativeApi['getPresetNames']
   const getLoadedPresetName: NativeApi['getLoadedPresetName']
   const getPreset: NativeApi['getPreset']

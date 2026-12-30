@@ -28,11 +28,4 @@ export const documentPatch = z.union([
 ])
 export type DocumentPatch = z.infer<typeof documentPatch>
 export type VariableDocument = { token: string; values: Record<string, JsonValue> }
-export function readPath(data: unknown, keys: readonly string[]): string {
-  let value = data
-  for (const k of keys) {
-    if (!value || typeof value !== 'object' || !Object.hasOwn(value, k)) return ''
-    value = Reflect.get(value, k)
-  }
-  return typeof value === 'string' ? value : (JSON.stringify(value) ?? '')
-}
+export { readPath } from './value-path.ts'

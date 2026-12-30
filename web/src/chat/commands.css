@@ -38,3 +38,11 @@
   overflow: auto;
   border-radius: 6px;
 }
+
+.quick-sets select {
+  min-width: 0;
+  flex: 1 1 160px;
+}
+.reply-conflicts {
+  overflow-wrap: anywhere;
+}

@@ -1,5 +1,6 @@
 import type { AgentTool } from '@earendil-works/pi-agent-core'
 import { type SystemMessage, type Tool, toToolDeclaration } from '@earendil-works/pi-ai'
+import { isDraftType } from '../../shared/generation.ts'
 import { DomainError } from '../i18n/index.ts'
 import type { SpeakerContext } from './bus.ts'
 import type { HookFlow } from './flow.ts'
@@ -30,7 +31,7 @@ export function defineTool({ name, description, parameters, execute }: HookTool)
 
 // The declaration and executable set must agree or Pi inserts a tool-change message into the transcript.
 export function speakerTools(flow: HookFlow, context: SpeakerContext, system: SystemMessage, builtin?: HookTool) {
-  if (context.operation === 'impersonate' || context.operation === 'summarize') return
+  if (isDraftType(context.operation)) return
   const providers = flow.matching('toolDefinition', context)
   if (!providers.length && !builtin) return
   const definitions = providers.map((p) => ({ ...p.callback(), timeout: p.scope.timeoutMs }))

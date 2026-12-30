@@ -217,8 +217,13 @@ export async function collectInjections(chat: Chat, preview: boolean, signal: Ab
     injections: result.data.length ? result.data : undefined,
     accepted() {
       if (preview) return
-      for (const { binding, receipt } of batches)
-        binding.port.postMessage({ type: 'event', name: 'injections.accepted', detail: { receipt } })
+      for (const { binding, receipt, prompts } of batches)
+        if (prompts.length)
+          binding.port.postMessage({
+            type: 'event',
+            name: 'injections.accepted',
+            detail: { receipt, ids: prompts.map((p) => p.id) },
+          })
     },
   }
 }

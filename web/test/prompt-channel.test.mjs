@@ -45,7 +45,11 @@ async function setup(
       ${
         inject
           ? `NoBot.initialize().then(() => {
-        injectPrompts([{id:'one',position:'in_chat',role:'user',content:'Temporary marker',depth:1,filter:async()=>true}], {once:true})
+        injectPrompts([
+          {id:'one',position:'in_chat',role:'user',content:'Temporary marker',depth:1,filter:async()=>true},
+          {id:'leading',position:'before',content:'Lead marker'},
+          {id:'trailing',position:'after',content:'Trail marker'},
+        ], {once:true})
         NoBot.ready()
       }).catch(e=>NoBot.ready(e.message))`
           : ready
@@ -203,6 +207,9 @@ test('A one-shot injection survives preview, runs once and leaves history untouc
   await button('预览提示词').click()
   const preview = await (await response).json()
   assert.match(JSON.stringify(preview.messages), /Temporary marker/)
+  const main = preview.messages.findIndex((m) => m.content.includes('Guide says'))
+  assert.equal(preview.messages[main - 1]?.content, 'Lead marker')
+  assert.equal(preview.messages[main + 1]?.content, 'Trail marker')
   assert.equal(bodies.length, 0)
   await button('关闭').click()
   await button('发送').click()
@@ -213,7 +220,7 @@ test('A one-shot injection survives preview, runs once and leaves history untouc
   await button('发送').click()
   await delivered.nth(1).waitFor()
   assert.equal(bodies.length, 2)
-  assert.doesNotMatch(JSON.stringify(bodies[1].messages), /Temporary marker/)
+  assert.doesNotMatch(JSON.stringify(bodies[1].messages), /Temporary marker|Lead marker|Trail marker/)
   assert.deepEqual(await read(), ['Earlier', 'Current', 'Delivered', 'Later', 'Delivered'])
 })
 

@@ -1,12 +1,10 @@
-import { faArrowDown, faArrowUp, faPlus, faTrashCan } from '@fortawesome/free-solid-svg-icons'
 import { useEffect, useRef, useState } from 'react'
 import { commandRun, type Operation } from '../../../shared/generation.ts'
 import type { QuickReply } from '../../../src/play/schema.ts'
 import { type Chat, chatPath, request, sendRequest, useData } from '../api.ts'
-import { useConfirm } from '../Confirm.tsx'
-import { Icon, IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
 import type { Draft, DraftBuffer } from './drafts.ts'
+import { QuickReplySets } from './QuickReplySets.tsx'
 import type { DialogTask } from './StoryTools.tsx'
 import './commands.css'
 
@@ -24,6 +22,7 @@ const examples = [
   ['/auto', '自动接话，指定 1 到 8 条'],
   ['/impersonate', '代拟我的台词'],
   ['/summarize', '生成摘要草稿'],
+  ['/draft', '结合当前对话生成草稿，不写入聊天'],
   ['/hide', '隐藏楼层或范围，如 0-2，可用 name= 筛选'],
   ['/unhide', '恢复楼层或范围，如 0-2，可用 name= 筛选'],
   ['/checkpoint', '以指定名称创建检查点'],
@@ -59,14 +58,12 @@ export function Commands({
   literal,
 }: Props) {
   const t = useT()
-  const confirm = useConfirm()
   const saved = chat.options.quickReplies
   const [revision] = useState(chat.cursor.revision)
   const [tab, view] = useState<Choice>(source || !saved.length ? 'command' : 'quick')
   const [query, type] = useState(source?.text ?? '')
   const [picked, select] = useState(saved[0]?.label ?? '')
   const [input, fill] = useState('')
-  const [replies, set] = useState<QuickReply[]>(saved)
   const path = chatPath(chat)
   const programs = useData<{ name: string; example?: string }[]>(tab === 'command' ? `${path}/commands` : null)
   const resolving = useRef<AbortController | null>(null)
@@ -74,17 +71,7 @@ export function Commands({
   const { pending, submit, problem } = task
   const stale = chat.cursor.revision !== revision
   const choice = saved.find((item) => item.label === picked)
-  const normalized = replies.map((item) => ({ label: item.label.trim(), text: item.text.trim() }))
-  const duplicate = new Set(normalized.map((item) => item.label)).size < replies.length
-  function patch(index: number, change: Partial<QuickReply>) {
-    set(replies.map((item, i) => (i === index ? { ...item, ...change } : item)))
-  }
-  function move(from: number, to: number) {
-    const next = replies.slice()
-    next.splice(to, 0, ...next.splice(from, 1))
-    set(next)
-  }
-  function save() {
+  function save(normalized: QuickReply[]) {
     submit(async () => {
       await request(path, 'PATCH', { revision, options: { quickReplies: normalized } })
       await refresh()
@@ -197,71 +184,7 @@ export function Commands({
         ) : (
           <p>{t('这个会话还没有快捷回复，请先添加模板。')}</p>
         ))}
-      {tab === 'edit' && (
-        <>
-          <small>{t('模板仅属于当前会话，可填写普通消息或单条命令。用 {{input}} 引用运行时参数。')}</small>
-          {replies.map((item, index) => (
-            <div className="quick-row" key={index}>
-              <div className="row">
-                <input
-                  aria-label={`${t('模板名称')} ${index + 1}`}
-                  placeholder={t('模板名称')}
-                  maxLength={64}
-                  value={item.label}
-                  onChange={(e) => patch(index, { label: e.target.value })}
-                />
-                <IconButton
-                  icon={faArrowUp}
-                  label={t('上移')}
-                  disabled={!index}
-                  onClick={() => move(index, index - 1)}
-                />
-                <IconButton
-                  icon={faArrowDown}
-                  label={t('下移')}
-                  disabled={index === replies.length - 1}
-                  onClick={() => move(index, index + 1)}
-                />
-                <IconButton
-                  icon={faTrashCan}
-                  label={t('删除模板')}
-                  onClick={async () => {
-                    if (item.label || item.text) {
-                      if (
-                        !(await confirm({
-                          title: t('删除模板？'),
-                          message: item.label || t('未命名模板'),
-                          confirmLabel: t('删除'),
-                          danger: true,
-                        }))
-                      )
-                        return
-                    }
-                    set(replies.filter((_, i) => i !== index))
-                  }}
-                />
-              </div>
-              <textarea
-                aria-label={`${t('模板内容')} ${index + 1}`}
-                placeholder={t('模板内容')}
-                value={item.text}
-                rows={2}
-                maxLength={40000}
-                onChange={(e) => patch(index, { text: e.target.value })}
-              />
-            </div>
-          ))}
-          {duplicate && <small role="alert">{t('同一会话中的模板名不能重复。')}</small>}
-          <button
-            type="button"
-            disabled={replies.length >= 80}
-            onClick={() => set([...replies, { label: '', text: '' }])}
-          >
-            <Icon icon={faPlus} size={13} />
-            {t('添加快捷回复')}
-          </button>
-        </>
-      )}
+      <QuickReplySets active={tab === 'edit'} saved={saved} stale={stale} task={task} onSave={save} notify={notify} />
       {problem}
       {stale && <small role="alert">{t('会话已变化，请复制草稿并重新打开。')}</small>}
       <div className="row">
@@ -270,16 +193,7 @@ export function Commands({
             {t('按原文发送')}
           </button>
         )}
-        {tab === 'edit' ? (
-          <button
-            type="button"
-            className="primary"
-            disabled={stale || duplicate || normalized.some((item) => !item.label || !item.text)}
-            onClick={save}
-          >
-            {t('保存快捷回复')}
-          </button>
-        ) : (
+        {tab !== 'edit' && (
           <button
             type="button"
             className="primary"

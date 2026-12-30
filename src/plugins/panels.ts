@@ -24,6 +24,7 @@ type Grant = {
   permissions: ReadonlySet<DataPermission>
   history?: HistoryReceipt
   expires: number
+  lifetime: AbortController
 }
 const ttl = 30 * 60 * 1000
 function denied(): never {
@@ -59,7 +60,7 @@ export class PanelSessions {
   close() {
     this.unsubscribe()
     for (const channel of this.channels.values()) channel.close()
-    this.grants.clear()
+    for (const token of this.grants.keys()) this.drop(token)
   }
   private selected(chat: ChatCursor) {
     if (this.store.worlds.selectedId() !== chat.worldId || this.store.selectedChatId(chat.worldId) !== chat.id) denied()
@@ -87,6 +88,7 @@ export class PanelSessions {
       signal,
       preset,
       permissions: new Set(permissions),
+      lifetime: new AbortController(),
       expires: now + ttl,
     })
     return { token }
@@ -98,6 +100,7 @@ export class PanelSessions {
   }
   private drop(token: string) {
     for (const channel of this.channels.values()) if (channel.token === token) channel.close()
+    this.grants.get(token)?.lifetime.abort()
     this.grants.delete(token)
   }
   private authorize(chat: ChatCursor, token: string, permission: DataPermission, id?: string) {
@@ -119,6 +122,19 @@ export class PanelSessions {
     g.expires = Date.now() + ttl
     return { panel, grant: g, binding }
   }
+  private assertWritable(chat: ChatCursor, token: string) {
+    // A preview has no job lock. Its callbacks must still reject writes and nested generation.
+    for (const channel of this.channels.values()) if (channel.token === token && channel.preparing) denied()
+    this.assertIdle(chat)
+  }
+
+  draftSignal(chat: ChatCursor, id: string, token: string, context: boolean) {
+    const { grant } = this.authorize(chat, token, 'generation.draft', id)
+    if (context && !grant.permissions.has('messages.read')) denied()
+    this.assertWritable(chat, token)
+    return AbortSignal.any([grant.signal, grant.lifetime.signal])
+  }
+
   execute(
     chat: ChatCursor,
     id: string,
@@ -136,11 +152,8 @@ export class PanelSessions {
     )
       denied()
     if (call.revision !== chat.revision) throw new Conflict('CHAT_REVISION_CONFLICT')
-    if (call.op.endsWith('.write')) {
-      // 预览没有生成任务，仍需阻止提示回调直接通过低层数据接口写入。
-      for (const channel of this.channels.values()) if (channel.token === call.token && channel.preparing) denied()
-      this.assertIdle(chat)
-    }
+    if (call.op === 'generation.draft') denied()
+    if (call.op.endsWith('.write')) this.assertWritable(chat, call.token)
     const result = pluginData(this.store, chat, id, grant.signal, call.op, call.args, grant.preset, grant.permissions)
     if (
       call.op === 'messages.read' &&

@@ -7,6 +7,7 @@ import { illustrationSchema } from '../chats/illustrations.ts'
 import { versionSchema } from '../chats/version-schema.ts'
 import { bookIdentitySchema } from '../lore/book-identity.ts'
 import { bookSchema, personaBookSchema } from '../lore/book-schema.ts'
+import { quickReplySchema } from '../play/quick-replies.ts'
 import { receiptSchema } from '../prompt/receipts.ts'
 import { regexSchema } from '../regex/schema.ts'
 import { variableSchema } from '../variables/schema.ts'
@@ -71,7 +72,8 @@ const greetingSchema = `
 `
 
 // 快照副本只补充可重建的索引和独立附表。已有表的定义仍须与新库逐一匹配。
-const auxiliarySchema = readIndexes + greetingSchema + commandInputSchema + versionSchema + bookIdentitySchema
+const auxiliarySchema =
+  readIndexes + greetingSchema + commandInputSchema + versionSchema + bookIdentitySchema + quickReplySchema
 export const snapshotAdditions = auxiliarySchema + personaBookSchema
 
 const additionalSchema = `

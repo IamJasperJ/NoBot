@@ -1,6 +1,7 @@
-import type { Operation } from '../../shared/generation.ts'
+import { isDraftType, type Operation } from '../../shared/generation.ts'
 import { hasContent } from '../../shared/images.ts'
-import { groupRandom, planSpeakers } from '../chats/group.ts'
+import { seededRandom } from '../../shared/random.ts'
+import { planSpeakers } from '../chats/group.ts'
 import type { ChatParticipant, Speakers } from '../chats/participant.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
 import type { HookFlow } from '../hooks/flow.ts'
@@ -12,7 +13,7 @@ export interface Plan {
   parent?: number
 }
 export function isDraft(op: Operation) {
-  return op.type === 'impersonate' || op.type === 'summarize'
+  return isDraftType(op.type)
 }
 
 // Previews and generation share the same speaker selection rules.
@@ -34,7 +35,7 @@ export function planTurn(
   const current = store.cursor(chat.id, chat.worldId)
   if (current.revision !== chat.revision) throw new Conflict('CHAT_REOPEN_REQUIRED')
   const user = members.find((p) => p.controller === 'human')
-  if (input.type === 'impersonate') return { speakers: [{ user }] }
+  if (input.type === 'impersonate' || input.type === 'quiet') return { speakers: [{ user }] }
   if (input.type === 'summarize') return { speakers: [{}] }
   if (input.type === 'continue') {
     const id = store.play.continuation(chat)
@@ -64,7 +65,7 @@ export function planTurn(
     fresh,
     spoken: fresh ? undefined : recent.spoken,
     allowSelfReplies,
-    random: groupRandom(`${chat.id}/${chat.leaf}/${chat.revision}/${question}`),
+    random: seededRandom(`${chat.id}/${chat.leaf}/${chat.revision}/${question}`),
   })
   if (selectors.length) {
     // Restrict overrides to the current roster. Explicit targets, continuations and retries keep their identity.

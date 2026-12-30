@@ -1,4 +1,5 @@
 import type { SystemMessage } from '@earendil-works/pi-ai'
+import type { DraftRequest } from '../../shared/drafts.ts'
 import type { ChatParticipant } from '../chats/participant.ts'
 import type { Block } from './blocks.ts'
 import type { Round } from './context.ts'
@@ -8,11 +9,31 @@ import type { WorldInfo } from './world-info.ts'
 // Drafts use separate instructions. Player impersonation uses the player persona and public scene data.
 export function draftPrompt(
   round: Round,
-  kind: 'impersonate' | 'summarize',
+  kind: 'impersonate' | 'summarize' | DraftRequest,
   info: WorldInfo,
   player?: ChatParticipant,
   hint?: string,
 ) {
+  const system: SystemMessage = { role: 'system', content: '', timestamp: 0 }
+  const blocks: Block[] = []
+  if (typeof kind !== 'string' && kind.mode === 'raw') {
+    // Budget every explicit message in order. Fail instead of trimming the start.
+    for (const [index, row] of kind.messages.entries()) {
+      const id = `raw/${index}`
+      blocks.push({
+        id,
+        source: id,
+        text: row.content,
+        role: row.role,
+        placement: 'before',
+        order: 0,
+        priority: 100,
+        required: true,
+      })
+    }
+    return { system, blocks, unsupported: [], excluded: [] }
+  }
+  const trigger = typeof kind === 'string' ? kind : 'quiet'
   const summary = kind === 'summarize'
   const { formats } = round.selected.preset
   const { expand, unsupported } = macros(
@@ -21,8 +42,6 @@ export function draftPrompt(
     info.outletLookup,
     info.macroOptions,
   )
-  const system: SystemMessage = { role: 'system', content: '', timestamp: 0 }
-  const blocks: Block[] = []
   function add(id: string, text: string, required = false) {
     if (text)
       blocks.push({ id, source: id, text, role: 'system', placement: 'before', order: 0, priority: 70, required })
@@ -74,7 +93,7 @@ export function draftPrompt(
   for (const slot of round.selected.preset.order) {
     if (slot.identifier === 'chatHistory') after = true
     const p = definitions.get(slot.identifier)!
-    if (!slot.enabled || !(p.triggers.includes(kind) || (summary && p.triggers.includes('quiet')))) continue
+    if (!slot.enabled || !(p.triggers.includes(trigger) || (summary && p.triggers.includes('quiet')))) continue
     info.references.clear()
     const content = expand(p.content)
     if (content.trim())
@@ -93,14 +112,19 @@ export function draftPrompt(
       })
   }
   info.references.clear()
-  const text = summary ? expand(formats.summary) : [expand(formats.impersonation), hint].filter(Boolean).join('\n')
+  const text =
+    typeof kind !== 'string'
+      ? kind.prompt
+      : summary
+        ? expand(formats.summary)
+        : [expand(formats.impersonation), hint].filter(Boolean).join('\n')
   if (text.trim())
     blocks.push({
-      id: kind,
-      source: kind,
+      id: trigger,
+      source: trigger,
       outlets: [...info.references],
       text,
-      role: 'user',
+      role: typeof kind === 'string' ? 'user' : kind.role,
       placement: 'after',
       order: 100,
       priority: 100,

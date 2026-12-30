@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from 'react'
-import { progress as job, type Operation, type Progress, update } from '../../shared/generation.ts'
+import { isDraftType, progress as job, type Operation, type Progress, update } from '../../shared/generation.ts'
 import { sessionURL } from './accounts/session.ts'
 import { type Chat, chatPath, type PanelProps, request } from './api.ts'
 import type { Draft, DraftBuffer } from './chat/drafts.ts'
@@ -24,7 +24,7 @@ interface Options extends Pick<PanelProps, 'onError'> {
   chat: Chat
   buffer: DraftBuffer
   onSettled: (saved: boolean) => void
-  onDraft: (kind: 'impersonate' | 'summarize', text: string, revision: number) => void
+  onDraft: (kind: 'impersonate' | 'summarize' | 'quiet', text: string, revision: number) => void
 }
 
 export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
@@ -79,8 +79,7 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
     }
     if (result?.phase === 'completed') {
       const kind = result.operation.type
-      if (kind === 'impersonate' || kind === 'summarize')
-        onDraft(kind, result.drafts.at(-1)?.text ?? '', attempt?.revision ?? revision)
+      if (isDraftType(kind)) onDraft(kind, result.drafts.at(-1)?.text ?? '', attempt?.revision ?? revision)
       if (attempt?.command?.source) buffer.clear(attempt.command.source)
     }
     if (op?.type === 'ask' && !result?.saved) onSettled(false)
@@ -226,7 +225,7 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
     stopping,
     reconnecting,
     start,
-    draftOnly: operation?.type === 'summarize' || operation?.type === 'impersonate',
+    draftOnly: !!operation && isDraftType(operation.type),
     stop: () => {
       // A submitted run must return its ID so the server can cancel the right job.
       if (turn.current && !turn.current.posted) turn.current.controller.abort()

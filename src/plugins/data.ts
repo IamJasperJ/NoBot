@@ -79,6 +79,8 @@ export function pluginData(
   switch (op) {
     case 'commands.write': {
       const completed = executeProgram(store, chat, programRequest.parse(args), '', permissions)
+      if (completed.type === 'run' && completed.operation.type === 'quiet')
+        return { draft: completed.operation.request }
       if (completed.type !== 'completed') throw new DomainError('PLUGIN_ACCESS_DENIED')
       return completed.result
     }
@@ -96,6 +98,7 @@ export function pluginData(
     case 'storage.read':
     case 'storage.write':
       return variableData(store, chat, op, args, permissions, pluginId, signal)
+    case 'generation.draft':
     case 'prompt.inject':
     case 'messages.swipes':
     case 'messages.delete':

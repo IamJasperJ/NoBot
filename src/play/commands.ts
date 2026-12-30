@@ -25,6 +25,7 @@ export const builtinCommands = new Set([
   'auto',
   'continue',
   'summarize',
+  'draft',
 ])
 
 type Action =
@@ -123,6 +124,8 @@ export function parseCommand(store: ChatStore, chat: ChatCursor, template: strin
         type: 'follow',
         target: actor?.id ?? (text ? actorsFor(store, chat)(text.replace(/^"(.*)"$/, '$1'), true).id : undefined),
       })
+    case 'draft':
+      return run({ type: 'quiet', request: { mode: 'context', prompt: text } })
     case 'impersonate':
       return run({ type: 'impersonate', hint: text || undefined })
     case 'regenerate':

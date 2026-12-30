@@ -84,10 +84,15 @@ export function messageData(
       ...window,
       ...(earlier && { earlier }),
       ...(swipes && { swipes: true }),
-      members: store.participants.summary(chat).map((m) => ({
-        name: m.data.name,
-        role: m.controller === 'human' ? 'user' : 'assistant',
-      })),
+      inheritWorld: !worldRules(chat.worldId).isDefault,
+      members: store.participants
+        .summary(chat)
+        .filter((m) => m.controller !== null)
+        .map((m) => ({
+          name: m.data.name,
+          muted: m.muted,
+          role: m.controller === 'human' ? 'user' : 'assistant',
+        })),
     }
   }
 

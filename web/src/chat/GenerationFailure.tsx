@@ -78,6 +78,7 @@ export function GenerationFailure({
     auto: '自动接话',
     impersonate: '代拟我的台词',
     summarize: '生成摘要',
+    quiet: '生成草稿',
   }[failure.operation.type]
   const model = failure.diagnostic?.model && describe(catalog, failure.diagnostic.model, t('连接不可用'))
   const message = failure.completedReplies ? `${cause} ${t('已保存的回复')} · ${failure.completedReplies}` : cause

@@ -53,13 +53,15 @@ export function timeValue(name: string, args: string[], options?: MacroOptions) 
     const time = `${options?.locale === 'en' ? hour % 12 || 12 : pad(hour)}:${pad(minute)}${seconds === undefined ? '' : `:${pad(seconds)}`}`
     return options?.locale === 'en' ? `${time} ${hour < 12 ? 'AM' : 'PM'}` : time
   }
-  const date = new Date(options.now)
-  const h = date.getHours()
-  const m = date.getMinutes()
-  const d = date.getDate()
-  const mo = date.getMonth() + 1
-  const y = date.getFullYear()
-  const weekday = zh ? `星期${'日一二三四五六'[date.getDay()]}` : weekdays[date.getDay()]!
+  // Use the server offset sampled for the turn, even if the browser is in a different time zone.
+  const offset = options.offset ?? new Date(options.now).getTimezoneOffset()
+  const date = new Date(options.now - offset * 60000)
+  const h = date.getUTCHours()
+  const m = date.getUTCMinutes()
+  const d = date.getUTCDate()
+  const mo = date.getUTCMonth() + 1
+  const y = date.getUTCFullYear()
+  const weekday = zh ? `星期${'日一二三四五六'[date.getUTCDay()]}` : weekdays[date.getUTCDay()]!
   if (name === 'time' && args.length === 1) {
     const zone = /^utc(?:([+-])(\d{1,2})(?::(\d{2}))?)?$/i.exec(args[0]!)
     if (!zone) return
@@ -78,7 +80,7 @@ export function timeValue(name: string, args: string[], options?: MacroOptions) 
   if (name === 'isodate') return `${y}-${pad(mo)}-${pad(d)}`
   if (name === 'date') return long
   if (args.length !== 1 || !args[0] || args[0].length > 512) return
-  const off = -date.getTimezoneOffset()
+  const off = -offset
   const zone = `${(off < 0 ? '-' : '+') + pad(Math.floor(Math.abs(off) / 60))}:${pad(Math.abs(off) % 60)}`
   const month = zh ? `${mo}月` : months[mo - 1]!
   const shortDay = zh ? `周${weekday.at(-1)}` : weekday.slice(0, 3)
@@ -86,14 +88,14 @@ export function timeValue(name: string, args: string[], options?: MacroOptions) 
   const day = (Date.UTC(y, mo - 1, d) - Date.UTC(y, 0, 1)) / 86400000 + 1
   const ordinal = (value: number) =>
     `${value}${value % 100 >= 11 && value % 100 <= 13 ? 'th' : (['th', 'st', 'nd', 'rd'][value % 10] ?? 'th')}`
-  const milliseconds = String(date.getMilliseconds()).padStart(3, '0')
+  const milliseconds = String(date.getUTCMilliseconds()).padStart(3, '0')
   const tokens: Record<string, string | number> = {
     Q: quarter,
     Qo: zh ? `${quarter}季` : ordinal(quarter),
     DDD: day,
     DDDD: String(day).padStart(3, '0'),
     Do: zh ? `${d}日` : ordinal(d),
-    E: date.getDay() || 7,
+    E: date.getUTCDay() || 7,
     YYYY: y,
     YY: pad(y % 100),
     MMMM: month,
@@ -105,15 +107,15 @@ export function timeValue(name: string, args: string[], options?: MacroOptions) 
     dddd: weekday,
     ddd: shortDay,
     dd: shortDay.slice(0, 2),
-    d: date.getDay(),
+    d: date.getUTCDay(),
     HH: pad(h),
     H: h,
     hh: pad(h % 12 || 12),
     h: h % 12 || 12,
     mm: pad(m),
     m,
-    ss: pad(date.getSeconds()),
-    s: date.getSeconds(),
+    ss: pad(date.getUTCSeconds()),
+    s: date.getUTCSeconds(),
     S: milliseconds[0]!,
     SS: milliseconds.slice(0, 2),
     SSS: milliseconds,
@@ -121,10 +123,10 @@ export function timeValue(name: string, args: string[], options?: MacroOptions) 
     a: h < 12 ? 'am' : 'pm',
     Z: zone,
     ZZ: zone.replace(':', ''),
-    X: Math.floor(date.getTime() / 1000),
-    x: date.getTime(),
+    X: Math.floor(options.now / 1000),
+    x: options.now,
     LT: clock,
-    LTS: localTime(h, m, date.getSeconds()),
+    LTS: localTime(h, m, date.getUTCSeconds()),
     L: zh ? `${y}/${pad(mo)}/${pad(d)}` : `${pad(mo)}/${pad(d)}/${y}`,
     LL: long,
     LLL: `${long} ${clock}`,

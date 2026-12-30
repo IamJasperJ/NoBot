@@ -19,18 +19,21 @@ function publicView(member: ChatParticipant): ChatParticipant {
 function* readRound(
   store: ChatStore,
   worldId: number,
-  chat: ChatCursor | undefined,
+  current: ChatCursor | undefined,
   model: ResolvedModel,
   people: Speakers[],
   newInput: boolean,
   members: ChatParticipant[],
   speakers: string[],
   draftPreset?: PresetDraft,
+  raw = false,
 ) {
-  const options = chat ? store.options(chat) : undefined
+  const settings = current ? store.options(current) : undefined
+  const chat = raw ? undefined : current
+  const options = raw ? undefined : settings
   const selected = draftPreset
     ? store.prompts.draft(draftPreset)
-    : { ...store.prompts.forPrompt(options?.promptPreset ?? store.prompts.worldPreset(worldId)) }
+    : { ...store.prompts.forPrompt(settings?.promptPreset ?? store.prompts.worldPreset(worldId)) }
   const shared = !worldRules(worldId).isDefault
   const policy = promptPolicy(model, shared, selected.preset)
   const counter = store.hooks.counters.resolve(model)
@@ -38,7 +41,7 @@ function* readRound(
   const bias = model.provider === 'compatible' && selected.preset.completion?.biasTerms?.length
   if ((policy.structured && !counter) || bias)
     yield { local() {}, dispatch: completionCounter(model.id, model.encoding).warm }
-  const world = shared ? store.worlds.get(worldId) : undefined
+  const world = shared && !raw ? store.worlds.get(worldId) : undefined
   const actors = members.filter((p) => p.controller === 'ai').map((p) => (shared ? publicView(p) : p))
   const group = actors.length > 1 ? options?.groupGeneration : undefined
   // Profile defaults are copied to a chat; never mutate the shared preset.
@@ -130,10 +133,11 @@ export function* prepareRound(
   newInput: boolean,
   members: ChatParticipant[],
   draftPreset?: PresetDraft,
+  raw = false,
 ) {
   const speakers = people.flatMap(({ assistant }) => (assistant ? [assistant.characterId] : []))
   const check = store.prompts.snapshot(worldId, chat, speakers)
-  const round = yield* readRound(store, worldId, chat, model, people, newInput, members, speakers, draftPreset)
+  const round = yield* readRound(store, worldId, chat, model, people, newInput, members, speakers, draftPreset, raw)
   check()
   return { round, check }
 }

@@ -30,11 +30,18 @@ export function injectionApi(ctx, host) {
     }
   }
 
-  // Only an accepted generation consumes its snapshot. Previews and rejected requests send no receipt.
-  host.on('injections.accepted', ({ receipt }) => remove((_, item) => item.once && item.version <= receipt))
+  // Only consume accepted versions. Previews and rejected prompts have no receipt.
+  host.on('injections.accepted', ({ receipt, ids }) => {
+    const accepted = new Set(ids)
+    remove((id, item) => item.once && item.version <= receipt && accepted.has(id))
+  })
+
+  function authorize() {
+    if (!ctx.can('prompt.inject')) throw Error('Permission denied: prompt.inject')
+  }
 
   function injectPrompts(prompts, { once = false } = {}) {
-    if (!ctx.can('prompt.inject')) throw Error('Permission denied: prompt.inject')
+    authorize()
     if (!Array.isArray(prompts) || typeof once !== 'boolean') throw TypeError('Invalid prompt injection options')
     const staged = new Map(active)
     const version = revision + 1
@@ -44,7 +51,8 @@ export function injectionApi(ctx, host) {
         typeof id !== 'string' ||
         !id.trim() ||
         id.length > 128 ||
-        !['none', 'in_chat'].includes(position) ||
+        id !== id.trim() ||
+        !['before', 'after', 'none', 'in_chat'].includes(position) ||
         !['system', 'assistant', 'user'].includes(role) ||
         !Number.isInteger(depth) ||
         depth < 0 ||
@@ -65,8 +73,13 @@ export function injectionApi(ctx, host) {
   }
 
   function uninjectPrompts(ids) {
+    authorize()
     const selected = new Set(ids)
     remove((id) => selected.has(id))
   }
-  return { injectPrompts, uninjectPrompts }
+  function listPromptInjections() {
+    authorize()
+    return Array.from(active.values(), ({ prompt, once }) => ({ ...prompt, once }))
+  }
+  return { injectPrompts, uninjectPrompts, listPromptInjections }
 }

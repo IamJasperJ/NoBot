@@ -23,6 +23,7 @@ import { macroRoutes } from './macros.ts'
 import { playRoutes } from './play.ts'
 import { pluginRoutes } from './plugins.ts'
 import { promptRoutes } from './prompts.ts'
+import { quickReplyRoutes } from './quick-replies.ts'
 import { regexRoutes } from './regex.ts'
 import { settingsRoutes } from './settings.ts'
 import { themeRoutes } from './themes.ts'
@@ -69,6 +70,7 @@ export function createWorkspace(store: ChatStore, downloader = createDownloader(
   pluginRoutes(app, plugins, services)
   mediaRoutes(app, services)
   const stopImages = imageRoutes(app, plugins, services)
+  quickReplyRoutes(app, services)
   regexRoutes(app, services)
   variableRoutes(app, services)
   promptRoutes(app, services)

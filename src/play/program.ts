@@ -27,6 +27,13 @@ const step = z.discriminatedUnion('type', [
     name,
     echo: z.boolean().optional(),
   }),
+  z.strictObject({
+    type: z.literal('draft'),
+    raw: z.boolean(),
+    text,
+    role: z.enum(['system', 'user', 'assistant']),
+    maxTokens: z.number().int().min(1).max(65536).optional(),
+  }),
   z.strictObject({ type: z.literal('generate'), name, text: text.optional() }),
 ])
 const steps = z.array(step).min(1).max(32)
@@ -62,7 +69,11 @@ export function executeProgram(
   requireAccess('variables.read')
   let writes = false
   for (const item of plan) {
-    if (item.type === 'generate' && (permissions || writes || item !== plan.at(-1))) invalid()
+    if (item.type === 'generate' || item.type === 'draft') {
+      if (writes || item !== plan.at(-1)) invalid()
+      if (item.type === 'draft') requireAccess('generation.draft')
+      else if (permissions) invalid()
+    }
     if (item.type === 'line' || item.type === 'visibility') {
       if (permissions && item.type === 'line' && item.kind === 'comment') invalid()
       requireAccess('messages.write')
@@ -158,6 +169,15 @@ export function executeProgram(
           cursor = store.play.append(cursor, line, true).cursor
           result = item.echo ? text : ''
           break
+        }
+        case 'draft': {
+          const content = render(item.text)
+          const { role, maxTokens } = item
+          const limits = maxTokens === undefined ? {} : { maxTokens }
+          const request = item.raw
+            ? { mode: 'raw', messages: [{ role, content }], ...limits }
+            : { mode: 'context', role, prompt: content, ...limits }
+          return { type: 'run' as const, operation: operation.parse({ type: 'quiet', request }) }
         }
         case 'generate': {
           const target = named ? actors(named, item.text === undefined).id : undefined

@@ -173,7 +173,7 @@ export function* prepareWorldInfo(
       for (const item of unused)
         excluded.push({ id: item.key, reason: item.reason, label: titles.get(item.key) || undefined })
     }
-    // 递归扫描和世界书预算依据激活原文。替换只影响最终上下文，不能触发新条目或改写书库。
+    // Scan and budget the original lore. Substitutions only affect the final context.
     const ordered = insertionOrder(accepted)
     const projected =
       projectWorld &&
@@ -205,6 +205,8 @@ export function* prepareWorldInfo(
   // 世界书只扫描本轮原始对话。扫描结束后，插件可以更新宏所见的临时对话，
   // 但不能改变已经命中的条目、用户原文或尚未裁剪的模型历史。
   if (promptFilter) {
+    // Expose only public names and request metadata to scripts.
+    const actor = round.actors.findIndex((member) => member.id === speakers.assistant?.id)
     const answer = yield* compute(
       () => {
         throw new DomainError('PLUGIN_PROMPT_FAILED')
@@ -214,6 +216,18 @@ export function* prepareWorldInfo(
           {
             stage: 'context',
             speaker: index,
+            environment: {
+              names: templates.publicNames(),
+              actor: actor < 0 ? undefined : actor,
+              now,
+              offset: new Date(now).getTimezoneOffset(),
+              locale,
+              trigger,
+              isMobile: state?.isMobile,
+              firstDisplayed: state?.firstDisplayedMessageId,
+              firstIncluded: state?.firstIncludedMessageId,
+              model: fields.model ?? '',
+            },
             text,
             restored,
             activated: sharedEntries,

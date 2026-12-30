@@ -16,7 +16,7 @@ export type ChatDialogState =
   | { kind: 'fork'; id: number; revision: number; alternativeId?: number }
   | { kind: 'summary'; draft?: SummaryDraft }
   | { kind: 'commands'; source?: Draft }
-  | { kind: 'suggestion'; text: string }
+  | { kind: 'suggestion'; text: string; quiet?: boolean }
   | { kind: 'auto' | 'as' | 'hint' | 'preview' | 'search' | 'greetings' }
 
 type Props = Pick<PanelProps, 'onError' | 'notify' | 'busy'> & {
@@ -178,7 +178,7 @@ export default function ChatDialog(props: Props) {
       )
     case 'suggestion':
       return sheet(
-        t('代拟我的台词'),
+        t(view.quiet ? '生成草稿' : '代拟我的台词'),
         <>
           <p>{view.text}</p>
           <button
@@ -188,7 +188,7 @@ export default function ChatDialog(props: Props) {
               close()
             }}
           >
-            {t('使用代写结果')}
+            {t(view.quiet ? '放入输入框' : '使用代写结果')}
           </button>
         </>,
       )

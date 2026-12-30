@@ -459,6 +459,12 @@ export const errors = {
     '模型连接失败，请检查地址、密钥、模型和网络。',
     'The model connection failed. Check the endpoint, API key, model, and network connection.',
   ],
+  REPLY_SET_NOT_FOUND: ['找不到这个快捷回复集合。', 'Quick reply set not found.'],
+  REPLY_SET_TAKEN: ['已有同名快捷回复集合，请换一个名称。', 'A quick reply set with this name already exists.'],
+  REPLY_SET_CONFLICT: [
+    '集合已被修改或删除，请重新载入后再试。',
+    'This set was changed or deleted. Reload it before trying again.',
+  ],
   QUICK_REPLY_NOT_FOUND: ['找不到快捷回复。', 'Quick reply not found.'],
   QUICK_REPLY_TOO_LONG: ['快捷回复展开后过长。', 'Quick reply is too long after expanding variables.'],
   REPLY_NOT_FOUND: ['找不到要重新生成的回复。', 'Reply to regenerate not found.'],

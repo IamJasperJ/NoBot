@@ -15,6 +15,7 @@ import { chatMacros } from '../macros/chat.ts'
 import { hasMacros } from '../macros/engine.ts'
 import { type ImportedMessage, importMessages } from '../play/exchange.ts'
 import { ChatFiles } from '../play/files.ts'
+import { QuickReplyStore } from '../play/quick-replies.ts'
 import { quickReplies } from '../play/schema.ts'
 import { PlayStore } from '../play/store.ts'
 import { restoreDialogue, saveDialogue } from '../prompt/dialogue-view.ts'
@@ -82,6 +83,7 @@ export class ChatStore {
   readonly preferences: PreferenceStore
   readonly pluginSettings: PluginSettingsStore
   readonly themes: ThemeStore
+  readonly quickReplies: QuickReplyStore
   readonly personas: PersonaStore
   readonly prompts: PromptStore
   readonly play: PlayStore
@@ -116,6 +118,7 @@ export class ChatStore {
     this.preferences = new PreferenceStore(db, this.hooks)
     this.pluginSettings = new PluginSettingsStore(db, catalog.vault)
     this.themes = new ThemeStore(db)
+    this.quickReplies = new QuickReplyStore(db)
     this.personas = new PersonaStore(db, this.hooks)
     this.prompts = new PromptStore(db, this.hooks)
     this.variables = new VariableStore(db, (chat) => this.advance(chat, chat.leaf, 'configured'))

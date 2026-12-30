@@ -13,6 +13,7 @@ export function createSession(host) {
   let syncError
   let revision = 0
   let draft
+  let macroContext
   const can = (op) => !!state?.permissions.includes(op)
   const failed = (error) => {
     host.ready(error?.message ?? String(error))
@@ -170,16 +171,35 @@ export function createSession(host) {
     get automatic() {
       return state?.automatic
     },
+    get language() {
+      return state?.language
+    },
+    get macroContext() {
+      return macroContext
+    },
     observe: (fn) => observers.add(fn),
     draft: () => draft,
-    async withDraft(rows, fn) {
+    async withDraft(rows, fn, environment) {
       if (draft) throw Error('Concurrent script drafts')
       draft = rows
+      macroContext = environment
       try {
         return await fn()
       } finally {
         draft = undefined
+        macroContext = undefined
       }
+    },
+    async generateDraft(request) {
+      if (draft) throw Error('Generation is unavailable while preparing a turn')
+      if (!state) await initialize()
+      if (!can('generation.draft')) throw Error('Missing generation.draft permission')
+      await flush()
+      if (draft || state.busy) throw Error('Chat is busy')
+      return (await host.data('generation.draft', request, revision)).result
+    },
+    async cancelDraft() {
+      return (await host.data('generation.draft', { cancel: true }, revision)).result
     },
     async executeProgram(name, source) {
       if (!state) await initialize()
@@ -198,6 +218,10 @@ export function createSession(host) {
             syncError = error
             throw error
           }
+        }
+        if (response.result?.draft) {
+          if (!can('generation.draft')) throw Error('Missing generation.draft permission')
+          return (await host.data('generation.draft', response.result.draft, revision)).result
         }
         return response.result
       })

@@ -45,16 +45,6 @@ export interface ReplyContext {
   random?: () => number
 }
 
-// Use the same seed for preview and generation so sending a message does not change the chosen speakers.
-export function groupRandom(seed: string) {
-  let x = 2166136261
-  for (let i = 0; i < seed.length; i++) x = Math.imul(x ^ seed.charCodeAt(i), 16777619)
-  return () => {
-    x = (Math.imul(x, 1664525) + 1013904223) >>> 0
-    return x / 4294967296
-  }
-}
-
 // Queue whole-word matches in order, breaking ties by roster position. Also match unsegmented CJK names.
 const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+/gu
 function words(text: string) {

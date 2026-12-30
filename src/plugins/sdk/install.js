@@ -13,12 +13,13 @@ function install(host) {
   observePresentation(host)
   const events = eventApi(host)
   const ctx = createSession(host)
-  const context = chatContext(ctx, host, events)
+  const variables = variableApi(ctx)
+  const context = chatContext(ctx, host, events, variables.getVariables)
   const api = Object.freeze({
     ...events,
     ...injectionApi(ctx, host),
     ...messageApi(ctx),
-    ...variableApi(ctx),
+    ...variables,
     ...presetApi(ctx),
     ...worldbookApi(ctx, host),
     substitudeMacros: context.substitudeMacros,
@@ -27,6 +28,8 @@ function install(host) {
     ...host,
     ...context,
     ...api,
+    generateDraft: ctx.generateDraft,
+    cancelDraft: ctx.cancelDraft,
     executeProgram: ctx.executeProgram,
     prefetchMessages: ctx.prefetchMessages,
     initialize: ctx.initialize,

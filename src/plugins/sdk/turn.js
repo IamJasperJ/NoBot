@@ -145,7 +145,7 @@ export function startDialogue(ctx, host, getContext, { tavern_events, eventEmit 
     if (op.type === 'retry' && op.mode === 'regenerate') rows.pop()
     if (stage.text !== undefined)
       rows.push({ is_user: true, mes: stage.text, name: getContext().name1, is_system: false })
-    return createTurn(rows, history.earlier, meta.turn, stage.speaker)
+    return { ...createTurn(rows, history.earlier, meta.turn, stage.speaker), environment: stage.environment }
   }
   host.prompt(async (stage, meta) => {
     const opening = stage.stage === 'context'
@@ -169,7 +169,7 @@ export function startDialogue(ctx, host, getContext, { tavern_events, eventEmit 
       if (opening) active.turn = await begin(stage, meta)
       if (owner !== active) throw Error('Script turn cancelled')
       const turn = owner.turn
-      return await ctx.withDraft(turn.rows, () => turn.process(stage, meta))
+      return await ctx.withDraft(turn.rows, () => turn.process(stage, meta), turn.environment)
     } catch (error) {
       release(meta.turn)
       throw error

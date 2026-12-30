@@ -1,4 +1,8 @@
 export const pluginsEn = {
+  '请求静默生成草稿（每次确认）': 'Request a draft (confirm each time)',
+  允许本次生成: 'Allow this generation',
+  '将调用当前模型，可能产生费用。上下文模式会附带当前分支，原始模式仅发送指定消息。结果只返回给此插件。':
+    'This uses the current model and may incur charges. Context mode includes this branch. Raw mode sends only the provided messages. The plugin receives the result.',
   '插件将在后台运行，可在插件页停止。': 'The plugin will run in the background. Stop it in Plugins.',
   '插件将在聊天区悬浮显示，可在插件页停止。': 'The plugin will float over the chat. Stop it in Plugins.',
   附加权限: 'Additional permissions',

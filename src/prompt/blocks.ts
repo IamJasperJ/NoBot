@@ -1,4 +1,5 @@
 import { contentText, type Message } from '@earendil-works/pi-ai'
+import type { PromptInjection } from '../../shared/generation.ts'
 import type { ChatParticipant } from '../chats/participant.ts'
 import type { Activated } from '../lore/activation.ts'
 import { dialogueExamples } from './card-fields.ts'
@@ -36,8 +37,10 @@ export function planPrompts(
   const available = new Map(preset.prompts.map((p) => [p.identifier, p]))
   const excluded: { id: string; reason: string }[] = []
   const enabled = new Map<string, Definition>()
+  let main: { definition: Definition; afterHistory: boolean } | undefined
   for (const slot of preset.order) {
     const p = available.get(slot.identifier)!
+    if (p.identifier === 'main') main = { definition: p, afterHistory: enabled.has('chatHistory') }
     if (!slot.enabled) excluded.push({ id: p.identifier, reason: 'disabled' })
     else if (
       p.triggers.length &&
@@ -49,7 +52,37 @@ export function planPrompts(
     else enabled.set(p.identifier, p)
   }
 
-  return { enabled, excluded }
+  return { enabled, excluded, main }
+}
+
+// Anchor relative injections to the main prompt, including its absolute depth and order.
+function injectionBlocks(items: readonly PromptInjection[], plan: ReturnType<typeof planPrompts>) {
+  const main = plan.main?.definition
+  const groups: { before: Block[]; after: Block[]; in_chat: Block[] } = { before: [], after: [], in_chat: [] }
+  for (const { id, position, role, depth, content } of items) {
+    if (position === 'none' || !content.trim()) continue
+    const relative = position !== 'in_chat'
+    if (relative && !main) {
+      plan.excluded.push({ id, reason: 'disabled' })
+      continue
+    }
+    const absolute = relative && main?.depth != null
+    groups[position].push({
+      id,
+      source: id,
+      text: content,
+      priority: 70,
+      required: true,
+      locked: true,
+      placement: relative ? (main?.depth ?? (plan.main?.afterHistory ? 'after' : 'before')) : depth,
+      order: absolute ? main.order : 100,
+      role: absolute ? main.role : role,
+    })
+  }
+  // Prepend relative before items and insert absolute after items immediately after main.
+  if (main?.depth != null) groups.after.reverse()
+  else groups.before.reverse()
+  return groups
 }
 
 export function buildBlocks(
@@ -60,6 +93,7 @@ export function buildBlocks(
   info: WorldInfo,
   structured: boolean,
   plan: ReturnType<typeof planPrompts>,
+  injections?: readonly PromptInjection[],
 ) {
   const { preset } = round.selected
   const person = round.participants[index]!
@@ -82,9 +116,17 @@ export function buildBlocks(
     return joined ? joined.prepare(member, 'Description', value) : value
   }
   let after = false
-  for (const [id, p] of enabled) {
+  // A disabled or empty main slot still anchors injections.
+  const additions = injections?.length ? injectionBlocks(injections, plan) : undefined
+  for (const { identifier: id } of preset.order) {
+    if (id === 'main' && additions) blocks.push(...additions.before)
+    const p = enabled.get(id)
+    if (!p) {
+      if (id === 'main' && additions) blocks.push(...additions.after)
+      continue
+    }
     references.clear()
-    function add(text: string, options: Partial<Block> = {}) {
+    const add = (text: string, options: Partial<Block> = {}) => {
       if (!text || (!structured && !text.trim())) return
       blocks.push({
         id,
@@ -238,6 +280,8 @@ export function buildBlocks(
       default:
         add(presetText(id, p.content), { presetText: p.content, reserve: p.depth === null, label: p.name })
     }
+    if (id === 'main' && additions) blocks.push(...additions.after)
   }
+  if (additions) blocks.push(...additions.in_chat)
   return { blocks, excluded, unsupported: [...unsupported] }
 }

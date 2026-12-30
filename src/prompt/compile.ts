@@ -1,4 +1,5 @@
 import { contentText, type Message, type SystemMessage } from '@earendil-works/pi-ai'
+import type { DraftRequest } from '../../shared/drafts.ts'
 import type { PromptInjection, WireResponse } from '../../shared/generation.ts'
 import type { PromptFilter } from '../../shared/prompt-channel.ts'
 import { imageRefs, type PlayerMessage } from '../chats/images.ts'
@@ -34,6 +35,7 @@ export interface PromptInput extends HistoryInput {
   retryMode?: 'swipe' | 'regenerate'
   images?: string[]
   operation: Trigger
+  draft?: DraftRequest
   hint?: string
   player?: ChatParticipant
   model: ResolvedModel
@@ -98,26 +100,10 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
     maxContext: Math.max(1, budget.window - budget.output),
     enabled: plan.enabled,
   })
-  const draft =
-    operation === 'impersonate' || operation === 'summarize'
-      ? draftPrompt(round, operation, info, input.player, input.hint)
-      : null
-  const result = draft ?? buildBlocks(round, index, history, operation, info, input.policy.structured, plan)
-  // Add literal, authorized fragments before layout. They cannot expand private macros or bypass token accounting.
-  for (const item of input.injections ?? []) {
-    if (item.position !== 'in_chat' || !item.content.trim()) continue
-    result.blocks.push({
-      id: item.id,
-      source: item.id,
-      placement: item.depth,
-      role: item.role,
-      text: item.content,
-      order: 100,
-      priority: 70,
-      required: true,
-      locked: true,
-    })
-  }
+  const task = operation === 'impersonate' || operation === 'summarize' ? operation : input.draft
+  const draft = task ? draftPrompt(round, task, info, input.player, input.hint) : null
+  const result =
+    draft ?? buildBlocks(round, index, history, operation, info, input.policy.structured, plan, input.injections)
   const completion = generation.completion
   const prefill = operation === 'impersonate' ? completion.impersonationPrefill : completion.prefill
   const continuing = operation === 'continue' && history.at(-1)?.role === 'assistant'
@@ -138,7 +124,7 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
         required: true,
       })
     }
-  } else if (prefill && operation !== 'summarize') {
+  } else if (prefill && operation !== 'summarize' && operation !== 'quiet') {
     const text = info.expand(prefill)
     if (text)
       result.blocks.push({

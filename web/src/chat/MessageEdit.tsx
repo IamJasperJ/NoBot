@@ -4,6 +4,8 @@ import type { Chat } from '../api.ts'
 import { useT } from '../i18n.ts'
 import { Sheet } from './Sheet.tsx'
 
+export type EditSource = VisibleMessage | (() => Promise<VisibleMessage>)
+
 type Content = { text: string; reasoning?: string }
 
 function content(line: VisibleMessage): Content {

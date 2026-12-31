@@ -40,8 +40,10 @@ export function* chooseGroups(
       continue
     }
     if (group.some((item) => item.entry.useGroupScoring ?? useGroupScoring)) {
-      const scores: number[] = []
-      for (const item of group) scores.push(yield* matcher.match(item.entry, true))
+      const scores = yield* matcher.matchAll(
+        group.map((item) => item.entry),
+        true,
+      )
       const best = scores.reduce((n, score) => Math.max(n, score), 0)
       for (const [i, item] of group.entries())
         if ((item.entry.useGroupScoring ?? useGroupScoring) && scores[i]! < best) dropped.add(item)

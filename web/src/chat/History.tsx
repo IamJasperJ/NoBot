@@ -1,5 +1,5 @@
 import { faArrowDown } from '@fortawesome/free-solid-svg-icons'
-import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Draft } from '../../../shared/generation.ts'
 import type { ImageFeed } from '../../../shared/image-tasks.ts'
 import type { VisibleMessage } from '../../../src/chats/timeline.ts'
@@ -9,6 +9,7 @@ import { IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
 import { trackHistory } from '../macro-view.ts'
 import { MessageRow } from './Message.tsx'
+import type { EditSource } from './MessageEdit.tsx'
 import { MessageWindow, type Reveal } from './MessageWindow.tsx'
 import { useReadingPosition } from './reading-position.ts'
 import type { LiveText } from './stream.ts'
@@ -22,7 +23,7 @@ interface Props {
   editedLine?: Pick<VisibleMessage, 'id'>
   removed?: ReadonlySet<number>
   follow: boolean
-  row: (line: VisibleMessage, replacement?: string, stream?: LiveText) => ReactNode
+  row: (line: VisibleMessage, source: EditSource, replacement?: string, stream?: LiveText) => ReactNode
   stream?: LiveText
   retryId?: number
   outgoing?: ReactNode
@@ -51,6 +52,8 @@ export function History({
   const t = useT()
   const box = useRef<HTMLElement>(null)
   const [lines, replace] = useState(chat.messages)
+  const recent = useMemo(() => new Map(chat.messages.map((line) => [line.id, line])), [chat.messages])
+  const [origins] = useState(() => new WeakMap<VisibleMessage, number>())
   const { reading, bottom, preserve, track, restore } = useReadingPosition(box, follow)
   const [pending, loading] = useState(false)
   const first = lines[0]
@@ -63,6 +66,20 @@ export function History({
   const historyEpoch = useRef(epoch)
   const current = `${epoch}/${chat.cursor.revision}/${display ?? 0}`
   const version = useRef(current)
+  // Retained pages can predate the latest cursor. Only a row read at that revision
+  // may seed an editor. The next row anchors the lookup even across nonconsecutive IDs.
+  async function readForEdit(line: VisibleMessage) {
+    const index = lines.indexOf(line)
+    const next = lines[index + 1]
+    const stale = () => new ApiError(409, t('消息已变化，请刷新后再编辑。'))
+    if (index < 0 || !next) throw stale()
+    const url = `${chatPath(chat)}/messages?before=${next.id}&revision=${chat.cursor.revision}&limit=1`
+    const [source] = await request<VisibleMessage[]>(url)
+    if (source?.id !== line.id || version.current !== current) throw stale()
+    origins.set(source, chat.cursor.revision)
+    replace((list) => list.map((row) => (row.id === source.id ? source : row)))
+    return source
+  }
   async function older() {
     if (!first?.parentId || pending) return
     loading(true)
@@ -70,6 +87,7 @@ export function History({
       const result = await request<VisibleMessage[]>(`${chatPath(chat)}/messages?before=${first.id}`)
       if (!box.current || version.current !== current) return
       preserve()
+      for (const line of result) origins.set(line, chat.cursor.revision)
       replace((list) => [...result, ...list])
       historyLoaded(chat.cursor.id, result.filter((m) => m.kind !== 'comment' && !m.excluded).length)
     } catch (error) {
@@ -130,6 +148,7 @@ export function History({
         if (controller.signal.aborted) return
         if (page.at(-1)?.id !== lines[stale]!.id || page[0]?.displayRevision !== display)
           throw new ApiError(409, t('规则已在别处修改，请取消后重新打开。'))
+        for (const line of page) origins.set(line, chat.cursor.revision)
         const updated = new Map(page.map((line) => [line.id, line]))
         if (changed !== undefined && updated.has(changed)) appliedEdit.current = editedLine
         replace((list) => list.map((line) => updated.get(line.id) ?? line))
@@ -162,7 +181,11 @@ export function History({
           box={box}
           reveal={reveal}
           editing={editing}
-          row={(line) => (line.id === retryId ? row(line, replacement, stream) : row(line))}
+          row={(line) => {
+            const source =
+              origins.get(line) === chat.cursor.revision ? line : (recent.get(line.id) ?? (() => readForEdit(line)))
+            return line.id === retryId ? row(line, source, replacement, stream) : row(line, source)
+          }}
         />
         {outgoing}
         {retryId === undefined &&

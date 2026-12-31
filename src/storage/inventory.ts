@@ -9,7 +9,8 @@ const graceDays = 7
 const previewLifetime = 10 * 60_000
 const empty = (): StorageSize => ({ count: 0, bytes: 0 })
 const buckets = ['images', 'playback_clips'] as const
-type Inventory = Omit<StoragePreview, 'ticket'> & { fingerprint: string }
+type Inspection = { fingerprint: string; preview: Omit<StoragePreview, 'ticket'> } | { deleted: StorageCleanup }
+type Permit = () => boolean
 type Task = { task: 'storage'; file: string; expected?: string; now: number }
 
 function add(size: StorageSize, bytes: number) {
@@ -61,7 +62,7 @@ function markReferences(db: DatabaseSync, candidates: Map<string, number>) {
   }
 }
 
-function inventory(db: DatabaseSync, now: number, expected?: string): Inventory {
+function selectMedia(db: DatabaseSync, now: number) {
   const images = empty(),
     clips = empty(),
     protectedRecent = empty(),
@@ -95,17 +96,24 @@ function inventory(db: DatabaseSync, now: number, expected?: string): Inventory 
       digest.update(`${table}:${id}:${size}\n`)
     }
   }
-  const fingerprint = digest.digest('hex')
-  if (expected !== undefined) {
-    if (expected !== fingerprint) throw new Conflict('STORAGE_CHANGED')
-    for (const table of buckets) {
-      if (!remove[table].length) continue
-      const ids = JSON.stringify(remove[table])
-      const deleted = db.prepare(`DELETE FROM ${table} WHERE id IN (SELECT value FROM json_each(?))`).run(ids)
-      if (deleted.changes !== remove[table].length) throw new Conflict('STORAGE_CHANGED')
-      db.prepare('DELETE FROM media_lifetime WHERE kind=? AND id IN (SELECT value FROM json_each(?))').run(table, ids)
-    }
+  return {
+    fingerprint: digest.digest('hex'),
+    remove,
+    totals: { images, clips, protectedRecent, protectedUnknown, reclaimable, graceDays },
   }
+}
+
+function deleteMedia(db: DatabaseSync, remove: ReturnType<typeof selectMedia>['remove']) {
+  for (const table of buckets) {
+    if (!remove[table].length) continue
+    const ids = JSON.stringify(remove[table])
+    const deleted = db.prepare(`DELETE FROM ${table} WHERE id IN (SELECT value FROM json_each(?))`).run(ids)
+    if (deleted.changes !== remove[table].length) throw new Conflict('STORAGE_CHANGED')
+    db.prepare('DELETE FROM media_lifetime WHERE kind=? AND id IN (SELECT value FROM json_each(?))').run(table, ids)
+  }
+}
+
+function usage(db: DatabaseSync) {
   // A recovery version owns only its state and retained differences. Never charge
   // every version for the same unchanged messages or shared image bytes.
   const chats = db
@@ -120,13 +128,6 @@ function inventory(db: DatabaseSync, now: number, expected?: string): Inventory 
     FROM chat_versions v ORDER BY bytes DESC,v.id`)
     .all() as StoragePreview['snapshots']
   return {
-    fingerprint,
-    images,
-    clips,
-    protectedRecent,
-    protectedUnknown,
-    reclaimable,
-    graceDays,
     chats,
     snapshots,
     messages: chats.reduce((sum, chat) => ({ count: sum.count + chat.count, bytes: sum.bytes + chat.bytes }), empty()),
@@ -139,41 +140,76 @@ function inventory(db: DatabaseSync, now: number, expected?: string): Inventory 
   }
 }
 
-// Recompute the exact selection in the deleting transaction. A preview only
-// acquires a read snapshot, so other WAL connections can continue writing.
-function inspect(db: DatabaseSync, now: number, expected?: string) {
-  if (expected !== undefined) return transaction(db, () => inventory(db, now, expected))
+// Compare the same connection before and after the read snapshot. SQLite's data_version
+// covers other connections, while total_changes covers writes to an in-memory store.
+function version(db: DatabaseSync) {
+  const state = db.prepare('SELECT total_changes() AS local, data_version AS remote FROM pragma_data_version').get()!
+  return `${state.local}:${state.remote}`
+}
+
+async function inspect(
+  db: DatabaseSync,
+  now: number,
+  expected: string | undefined,
+  permit: () => boolean | Promise<boolean>,
+): Promise<Inspection> {
+  let candidates: ReturnType<typeof selectMedia>
+  const stamp = expected === undefined ? undefined : version(db)
   db.exec('BEGIN')
   try {
-    return inventory(db, now)
+    candidates = selectMedia(db, now)
+    if (expected === undefined)
+      return { fingerprint: candidates.fingerprint, preview: { ...candidates.totals, ...usage(db) } }
+    if (candidates.fingerprint !== expected) throw new Conflict('STORAGE_CHANGED')
   } finally {
     db.exec('ROLLBACK')
   }
+
+  // No read lock remains while the workspace checks for overlapping writes.
+  const approved = permit()
+  if (!(typeof approved === 'boolean' ? approved : await approved)) throw new Conflict('STORAGE_BUSY')
+  return transaction(db, () => {
+    if (version(db) !== stamp) throw new Conflict('STORAGE_CHANGED')
+    deleteMedia(db, candidates.remove)
+    return { deleted: candidates.totals.reclaimable }
+  })
 }
 
-type Result = Inventory | 'STORAGE_CHANGED' | 'STORAGE_BUSY'
-if (!isMainThread && workerData?.task === 'storage') {
-  const { file, expected, now } = workerData as Task
+type Result = Inspection | 'STORAGE_CHANGED' | 'STORAGE_BUSY'
+async function work({ file, expected, now }: Task) {
+  const port = parentPort!
   const db = new DatabaseSync(file, { readOnly: expected === undefined, timeout: 80 })
   try {
     db.exec('PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON')
-    parentPort!.postMessage(inspect(db, now, expected))
+    const result = await inspect(
+      db,
+      now,
+      expected,
+      () =>
+        new Promise<boolean>((resolve) => {
+          port.once('message', resolve)
+          port.postMessage('permit')
+        }),
+    )
+    port.postMessage(result)
   } catch (error) {
-    if (isBusy(error) || (error instanceof Conflict && error.code === 'DATABASE_BUSY'))
-      parentPort!.postMessage('STORAGE_BUSY')
-    else if (error instanceof Conflict && error.code === 'STORAGE_CHANGED') parentPort!.postMessage(error.code)
+    if (isBusy(error) || (error instanceof Conflict && error.code === 'DATABASE_BUSY')) port.postMessage('STORAGE_BUSY')
+    else if (error instanceof Conflict && (error.code === 'STORAGE_BUSY' || error.code === 'STORAGE_CHANGED'))
+      port.postMessage(error.code)
     else throw error
   } finally {
     db.close()
   }
 }
+if (!isMainThread && workerData?.task === 'storage') void work(workerData as Task)
 
-function background(job: Task) {
-  return new Promise<Inventory>((resolve, reject) => {
+function background(job: Task, permit: Permit) {
+  return new Promise<Inspection>((resolve, reject) => {
     const worker = new Worker(new URL(import.meta.url), { workerData: job, execArgv: [], env: {} })
     let result: Result | undefined
-    worker.once('message', (item: Result) => {
-      result = item
+    worker.on('message', (item: Result | 'permit') => {
+      if (item === 'permit') worker.postMessage(permit())
+      else result = item
     })
     worker.once('error', () => reject(new DomainError('STORAGE_FAILED')))
     worker.once('exit', (status) => {
@@ -187,43 +223,56 @@ function background(job: Task) {
 export class StorageInventory {
   private readonly db: DatabaseSync
   private latest?: { ticket: string; expires: number; fingerprint: string }
-  private busy = false
+  private phase: 'idle' | 'scan' | 'delete' = 'idle'
   private imageEpoch = 0
 
   get imageRevision() {
     return this.imageEpoch
   }
 
+  get writing() {
+    return this.phase === 'delete'
+  }
+
   constructor(db: DatabaseSync) {
     this.db = db
   }
 
-  private async run(expected?: string) {
-    if (this.busy || this.db.isTransaction) throw new Conflict('STORAGE_BUSY')
-    this.busy = true
+  private async run(expected?: string, canWrite?: Permit) {
+    if (this.phase !== 'idle' || this.db.isTransaction) throw new Conflict('STORAGE_BUSY')
+    this.phase = 'scan'
+    const permit = () => {
+      if (expected === undefined || (canWrite && !canWrite())) return false
+      this.phase = 'delete'
+      return true
+    }
     try {
       const file = this.db.location()
       const now = Date.now()
-      return file ? await background({ task: 'storage', file, expected, now }) : inspect(this.db, now, expected)
+      return file
+        ? await background({ task: 'storage', file, expected, now }, permit)
+        : await inspect(this.db, now, expected, permit)
     } finally {
-      this.busy = false
+      this.phase = 'idle'
     }
   }
 
   async preview(): Promise<StoragePreview> {
-    const { fingerprint, ...stats } = await this.run()
+    const result = await this.run()
+    if (!('preview' in result)) throw new DomainError('STORAGE_FAILED')
     const ticket = randomUUID()
-    this.latest = { ticket, expires: Date.now() + previewLifetime, fingerprint }
-    return { ticket, ...stats }
+    this.latest = { ticket, expires: Date.now() + previewLifetime, fingerprint: result.fingerprint }
+    return { ticket, ...result.preview }
   }
 
-  async cleanup(ticket: string): Promise<StorageCleanup> {
+  async cleanup(ticket: string, canWrite?: Permit): Promise<StorageCleanup> {
     if (!this.latest || ticket !== this.latest.ticket || Date.now() >= this.latest.expires)
       throw new Conflict('STORAGE_CHANGED')
     const { fingerprint } = this.latest
     this.latest = undefined
-    const { reclaimable } = await this.run(fingerprint)
-    if (reclaimable.images.count) this.imageEpoch++
-    return reclaimable
+    const result = await this.run(fingerprint, canWrite)
+    if (!('deleted' in result)) throw new DomainError('STORAGE_FAILED')
+    if (result.deleted.images.count) this.imageEpoch++
+    return result.deleted
   }
 }

@@ -2,7 +2,7 @@ import { DomainError } from '../i18n/index.ts'
 import { compute, type Steps } from '../prompt/work.ts'
 import { WorkerQueue } from '../runtime/worker-queue.ts'
 import { LiteralIndex } from './keyword-index.ts'
-import { evaluatePattern, type PatternQuery } from './pattern.ts'
+import { evaluateBatch, type Match, type PatternQuery } from './pattern.ts'
 import type { LoreSettings } from './settings.ts'
 import type { LoreEntry } from './store.ts'
 
@@ -17,7 +17,11 @@ export interface ScanFields {
 }
 
 type BufferText = { raw: string; exact?: LiteralIndex; lower?: LiteralIndex; matches?: Map<RegExp, boolean> }
-const queue = new WorkerQueue<PatternQuery, boolean | null>({
+type Decision<T> = Generator<RegExp, T, Match>
+type Pending = { index: number; rule: Decision<number>; pattern: RegExp }
+const batchSize = 128
+const maxBuffers = 64
+const queue = new WorkerQueue<PatternQuery, Match[]>({
   url: new URL('./pattern-worker.ts', import.meta.url),
   timeout: 5000,
   busy: 'REGEX_BUSY',
@@ -34,24 +38,49 @@ export function patternFor(key: string) {
   }
 }
 
-function* testPattern(pattern: RegExp, buffer: BufferText): Steps<boolean | null> {
+function* testPattern(pattern: RegExp, buffer: BufferText): Decision<Match> {
   // Simple bounded patterns have no unbounded repetitions or backreferences.
   if (pattern.source.length <= 256 && !/[+*?{}()|\\]/.test(pattern.source)) {
     pattern.lastIndex = 0
     return pattern.test(buffer.raw)
   }
-  buffer.matches ??= new Map()
-  const cached = buffer.matches.get(pattern)
-  if (cached !== undefined) return cached
-  const query = { pattern, input: buffer.raw }
-  const match = yield* compute(
-    () => evaluatePattern(query),
-    (signal) => queue.submit(query, signal),
-  )
-  if (match !== null) buffer.matches.set(pattern, match)
-  return match
+  const cached = buffer.matches?.get(pattern)
+  return cached === undefined ? yield pattern : cached
 }
 
+// Each suspended decision requests only its next necessary expression. Equal expressions
+// share a result within the exact same scan buffer, never across passes or accounts.
+function* resolve(buffer: BufferText, waiting: Pending[], scores: number[]): Steps<void> {
+  buffer.matches ??= new Map()
+  while (waiting.length) {
+    const patterns = [...new Set(waiting.map((task) => task.pattern))]
+    const query = { patterns, input: buffer.raw }
+    const results = yield* compute(
+      () => evaluateBatch(query),
+      (signal) => queue.submit(query, signal),
+    )
+    if (!results.length || results.length > patterns.length) throw new DomainError('REGEX_WORKER_FAILED')
+    const completed = new Map<RegExp, Match>()
+    for (const [index, result] of results.entries()) {
+      const pattern = patterns[index]!
+      completed.set(pattern, result)
+      if (result !== null) buffer.matches.set(pattern, result)
+    }
+    const next: Pending[] = []
+    for (const task of waiting) {
+      const value = completed.get(task.pattern)
+      if (value === undefined) next.push(task)
+      else {
+        const step = task.rule.next(value)
+        if (step.done) scores[task.index] = step.value
+        else next.push({ ...task, pattern: step.value })
+      }
+    }
+    waiting = next
+  }
+}
+
+const dynamicKey = (key: string) => key.includes('{{') || key.includes('<')
 const separator = '\n\x01'
 function fieldMask(entry: LoreEntry) {
   return (
@@ -114,7 +143,7 @@ export class LoreMatcher {
       if (this.extra) raw += separator + this.extra
     }
     const value = { raw }
-    if (this.buffers.size >= 64) this.buffers.clear()
+    if (this.buffers.size >= maxBuffers) this.buffers.clear()
     this.buffers.set(id, value)
     return value
   }
@@ -136,13 +165,17 @@ export class LoreMatcher {
   }
 
   private expandKey(key: string) {
-    return key.includes('{{') || key.includes('<') ? this.expand(key).trim() : key
+    return dynamicKey(key) ? this.expand(key).trim() : key
   }
 
   // An OR needs one hit; an AND needs one miss to disprove it. Only group scoring needs
   // every hit. Fail the scan when an interrupted evaluation could still change the decision.
-  private *count(entry: LoreEntry, keys: readonly string[], mode: 'any' | 'all' | 'score'): Steps<number> {
-    const buffer = this.buffer(entry)
+  private *count(
+    buffer: BufferText,
+    entry: LoreEntry,
+    keys: readonly string[],
+    mode: 'any' | 'all' | 'score',
+  ): Decision<number> {
     const sensitive = entry.caseSensitive ?? this.settings.caseSensitive
     const whole = entry.matchWholeWords ?? this.settings.matchWholeWords
     // Validate the entire explicit V3 list before applying short-circuit evaluation.
@@ -187,11 +220,11 @@ export class LoreMatcher {
     return hits
   }
 
-  *match(entry: LoreEntry, scoring = false): Steps<number> {
-    const primary = yield* this.count(entry, entry.keys, scoring ? 'score' : 'any')
+  private *decide(buffer: BufferText, entry: LoreEntry, scoring: boolean): Decision<number> {
+    const primary = yield* this.count(buffer, entry, entry.keys, scoring ? 'score' : 'any')
     if (!primary || !entry.secondary.length || entry.useRegex) return primary
     const requireAll = entry.logic === 'all' || entry.logic === 'notAll'
-    const secondary = yield* this.count(entry, entry.secondary, scoring ? 'score' : requireAll ? 'all' : 'any')
+    const secondary = yield* this.count(buffer, entry, entry.secondary, scoring ? 'score' : requireAll ? 'all' : 'any')
     const all = secondary === entry.secondary.length
     switch (entry.logic) {
       case 'all':
@@ -203,5 +236,38 @@ export class LoreMatcher {
       case 'notAll':
         return !all || scoring ? primary : 0
     }
+  }
+
+  *matchAll(entries: readonly (LoreEntry | null)[], scoring = false): Steps<number[]> {
+    const scores: number[] = []
+    const pending = new Map<BufferText, Pending[]>()
+    function* flush() {
+      for (const [buffer, waiting] of pending) yield* resolve(buffer, waiting, scores)
+      pending.clear()
+    }
+    for (const [index, entry] of entries.entries()) {
+      if (index && index % 32 === 0) yield
+      if (pending.size >= maxBuffers) yield* flush()
+      // Sticky, forced and vector matches already passed eligibility without a keyword test.
+      if (!entry) {
+        scores[index] = 1
+        continue
+      }
+      const dynamic = entry.keys.some(dynamicKey) || entry.secondary.some(dynamicKey)
+      // Expansion can read variables or consume randomness. Finish earlier decisions first.
+      if (dynamic) yield* flush()
+      const buffer = this.buffer(entry)
+      const rule = this.decide(buffer, entry, scoring)
+      const first = rule.next()
+      if (first.done) scores[index] = first.value
+      else {
+        const waiting = pending.get(buffer) ?? []
+        waiting.push({ index, rule, pattern: first.value })
+        pending.set(buffer, waiting)
+        if (dynamic || waiting.length >= batchSize) yield* flush()
+      }
+    }
+    yield* flush()
+    return scores
   }
 }

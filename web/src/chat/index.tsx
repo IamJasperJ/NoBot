@@ -292,7 +292,7 @@ export default function ChatView({
           drafts={visibleTurn && (preferences.stream || run.unsynced) ? run.progress?.drafts : undefined}
           status={run.busy && !run.unsynced ? status : undefined}
           onError={onError}
-          row={(item, replacement, stream) => {
+          row={(item, source, replacement, stream) => {
             const current = item.id === leaf
             const model = item.info ? describe(catalog, item.info.model, t('连接不可用')) : undefined
             return (
@@ -336,7 +336,7 @@ export default function ChatView({
                   }
                   editing={editing?.id === item.id ? editing : undefined}
                   editBlocked={!!conflict}
-                  edit={(on) => (on ? edit(item) : timeline.cancelEdit())}
+                  edit={(on) => (on ? edit(source) : timeline.cancelEdit())}
                   more={more(item, model)}
                   illustrate={(url) => void illustration(item.id, { select: url })}
                   removeIllustration={(url) => void illustration(item.id, { remove: url })}

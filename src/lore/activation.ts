@@ -153,7 +153,8 @@ export function* activationSteps(input: Candidate[], scan: Scan) {
     startedAt = accepted.length
     lastPass = state
     yield
-    const matches: Candidate[] = []
+    const eligible: Candidate[] = []
+    const tests: (LoreEntry | null)[] = []
     matcher.begin(depth, state === 'minimum' ? '' : additions)
     let pool = candidates
     if (delta !== undefined) {
@@ -165,17 +166,18 @@ export function* activationSteps(input: Candidate[], scan: Scan) {
       if (++checked % 32 === 0) yield
       if (done.has(candidate)) continue
       const { entry, key } = candidate
-      if (!sticky.has(candidate)) {
+      const held = sticky.has(candidate)
+      if (!held) {
         if (state === 'recursive') {
           if ((settings.recursive && entry.excludeRecursion) || entry.delayUntilRecursion > (delayed[level] ?? 0))
             continue
         } else if (entry.delayUntilRecursion) continue
-        if (!entry.constant && !directives.get(candidate)?.force && !vectorHits?.has(key)) {
-          if (!(yield* matcher.match(entry))) continue
-        }
       }
-      matches.push(candidate)
+      eligible.push(candidate)
+      tests.push(held || entry.constant || directives.get(candidate)?.force || vectorHits?.has(key) ? null : entry)
     }
+    const hits = yield* matcher.matchAll(tests)
+    const matches = eligible.filter((_, i) => hits[i])
     const dropped = yield* chooseGroups(matches, occupied, sticky, matcher, settings.useGroupScoring, random)
     // Resolve equal-priority initializers first, after group selection. Never scan the entire book for macros.
     if (scan.evaluate) {

@@ -5,7 +5,7 @@ import type { VisibleMessage } from '../../../src/chats/timeline.ts'
 import { ApiError, type Chat, chatPath, type PanelProps, request } from '../api.ts'
 import { useT } from '../i18n.ts'
 import type { Draft, DraftBuffer } from './drafts.ts'
-import { beginEdit, type MessageEdit } from './MessageEdit.tsx'
+import { beginEdit, type EditSource, type MessageEdit } from './MessageEdit.tsx'
 import { type MessageRemoval, useRemoval } from './removal.ts'
 import type { SwipeTarget } from './replies.ts'
 
@@ -57,6 +57,27 @@ export function useTimeline(
     })
   }
 
+  // A read or write can race a remote change before the next foreground check.
+  // Refresh the chat on conflict, retaining the draft without retrying the write.
+  function editWork(work: TimelineWrite) {
+    void save(async () => {
+      try {
+        return await work()
+      } catch (error) {
+        if (!(error instanceof ApiError && error.status === 409)) throw error
+        notify(error.message, 'warning')
+      }
+    })
+  }
+
+  function edit(source: EditSource) {
+    if (typeof source !== 'function') return setSession(beginEdit(source, chat))
+    editWork(async () => {
+      setSession(beginEdit(await source(), chat))
+      return false
+    })
+  }
+
   function submitEdit(line: VisibleMessage) {
     if (!editing || editing.id !== line.id) return
     const { text, reasoning } = editing.draft
@@ -66,16 +87,8 @@ export function useTimeline(
     const patch = noteChanged
       ? { text: text === editing.original.text ? undefined : text.trim(), reasoning }
       : { text: text.trim() }
-    void save(async () => {
-      try {
-        await request(`${path}/messages/${editing.id}`, 'PATCH', { revision: editing.revision, ...patch })
-      } catch (error) {
-        // A write can race with a remote change before the next foreground check.
-        // Ask the normal save flow to refresh without losing the draft or retrying.
-        if (!(error instanceof ApiError && error.status === 409)) throw error
-        notify(error.message, 'warning')
-        return
-      }
+    editWork(async () => {
+      await request(`${path}/messages/${editing.id}`, 'PATCH', { revision: editing.revision, ...patch })
       refreshOlder(editing.id)
       setSession(undefined)
     })
@@ -149,7 +162,7 @@ export function useTimeline(
   return {
     editing,
     conflict,
-    edit: (line: VisibleMessage) => setSession(beginEdit(line, chat)),
+    edit,
     cancelEdit: () => setSession(undefined),
     resumeEdit: (line: VisibleMessage) => {
       if (line.id === conflict?.id) setSession(beginEdit(line, chat, conflict))

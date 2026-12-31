@@ -1,4 +1,4 @@
 import { parentPort } from 'node:worker_threads'
-import { evaluatePattern, type PatternQuery } from './pattern.ts'
+import { evaluateBatch, type PatternQuery } from './pattern.ts'
 
-parentPort!.on('message', (query: PatternQuery) => parentPort!.postMessage(evaluatePattern(query)))
+parentPort!.on('message', (query: PatternQuery) => parentPort!.postMessage(evaluateBatch(query)))

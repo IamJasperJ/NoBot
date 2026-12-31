@@ -227,3 +227,66 @@ test('Deleting a chat releases exactly its uploaded drafts in the same transacti
   assert.equal((await inspect()).reclaimable.images.count, 2)
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
 })
+
+test('Cleanup scans before the write lock and never computes the overview a second time', async (t) => {
+  const { db, store, age, inspect } = setup(t)
+  store.images.add(photo(1))
+  age()
+  const prepared = t.mock.method(db, 'prepare')
+  const commands = t.mock.method(db, 'exec')
+  const sql = () => prepared.mock.calls.map((call) => String(call.arguments[0]))
+  const preview = await inspect()
+  assert.ok(sql().some((query) => query.includes('GROUP BY m.chat_id')))
+  prepared.mock.resetCalls()
+  commands.mock.resetCalls()
+  let beforeLock = 0
+  const result = await store.storage.cleanup(preview.ticket, () => {
+    assert.equal(db.isTransaction, false)
+    assert.equal(store.storage.writing, false)
+    beforeLock = sql().length
+    return true
+  })
+  assert.deepEqual(result, preview.reclaimable)
+  assert.ok(beforeLock > 0)
+  assert.ok(sql().every((query) => !/GROUP BY m.chat_id|nobot_files|FROM chat_versions v/.test(query)))
+  assert.ok(
+    sql()
+      .slice(beforeLock)
+      .every((query) => /^(SELECT total_changes|DELETE FROM)/.test(query)),
+  )
+  assert.deepEqual(
+    commands.mock.calls.map((call) => call.arguments[0]),
+    ['BEGIN', 'ROLLBACK', 'BEGIN IMMEDIATE', 'COMMIT'],
+  )
+  assert.equal(store.storage.writing, false)
+})
+
+test('A new reference committed after the scan cancels cleanup before deletion', async (t) => {
+  const { db, store, age, inspect } = setup(t, true)
+  const image = store.images.add(photo(1))
+  const other = store.images.add(photo(2))
+  age()
+  const preview = await inspect()
+  assert.equal(preview.reclaimable.images.count, 2)
+  let committed = false
+  await assert.rejects(
+    store.storage.cleanup(preview.ticket, () => {
+      store.mediaHolds.wallpaper(key(image))
+      committed = true
+      return true
+    }),
+    { code: 'STORAGE_CHANGED' },
+  )
+  assert.ok(committed)
+  assert.equal(store.storage.writing, false)
+  assert.equal(db.isTransaction, false)
+  assert.ok(store.images.get(key(image)))
+  assert.ok(store.images.get(key(other)))
+  const fresh = await inspect()
+  assert.equal(fresh.reclaimable.images.count, 1)
+  await assert.rejects(
+    store.storage.cleanup(fresh.ticket, () => false),
+    { code: 'STORAGE_BUSY' },
+  )
+  assert.ok(store.images.get(key(other)))
+})

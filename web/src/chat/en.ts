@@ -1,4 +1,5 @@
 export const chatEn = {
+  '消息已变化，请刷新后再编辑。': 'The message changed. Refresh before editing.',
   '会话有更新，已保留编辑草稿。': 'The chat changed. Your message draft is still available.',
   核对草稿: 'Review draft',
   核对编辑草稿: 'Review message draft',

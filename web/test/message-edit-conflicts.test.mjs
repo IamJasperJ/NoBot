@@ -130,3 +130,42 @@ test('Deleting the edited row remotely preserves a copyable draft without lockin
   assert.equal(await page.getByLabel('消息草稿').inputValue(), 'Next line')
   assert.ok(!(await get()).messages.some((line) => line.id === cursor.leaf))
 })
+
+test('Older pages revalidate an edited row once after a local bookmark observes a concurrent change', async (t) => {
+  const { page, base, post } = await fixture(t)
+  const actor = await post('/characters', { name: 'Guide' })
+  const chat = await post('/worlds/1/chats', {
+    roster: { actors: [actor.id], muted: [] },
+    options: {},
+    history: Array.from({ length: 66 }, (_, index) =>
+      JSON.stringify({ name: 'Guide', is_user: false, mes: `Line ${index}` }),
+    ).join('\n'),
+  })
+  const path = `/worlds/1/chats/${chat.id}`
+  const button = (name, root = page) => root.getByRole('button', { name, exact: true })
+  await page.goto(base)
+  await button('加载更早的消息').click()
+  const rows = page.locator('article[data-id]')
+  await rows.first().getByText('Line 0', { exact: true }).waitFor()
+  const older = rows.nth(1)
+  const id = Number(await older.getAttribute('data-id'))
+  const before = Number(await rows.nth(2).getAttribute('data-id'))
+  const lookups = []
+  page.on('request', (r) => {
+    const url = new URL(r.url())
+    if (url.pathname.endsWith('/messages')) lookups.push(Object.fromEntries(url.searchParams))
+  })
+  const latest = await post(`${path}/messages/${id}`, { revision: chat.revision, text: 'Remote edit' }, 'PATCH')
+  await button('消息操作', rows.last()).click()
+  await button('收藏消息').click()
+  await rows.last().getByLabel('已收藏').waitFor()
+  const editor = page.getByRole('textbox', { name: '编辑消息', exact: true })
+  for (let i = 0; i < 2; i++) {
+    await button('编辑消息', older).click()
+    assert.equal(await editor.inputValue(), 'Remote edit')
+    await editor.press('Escape')
+    await older.locator('.prose').getByText('Remote edit', { exact: true }).waitFor()
+  }
+  assert.deepEqual(lookups, [{ before: String(before), revision: String(latest.revision), limit: '1' }])
+  assert.equal(await rows.count(), 66)
+})

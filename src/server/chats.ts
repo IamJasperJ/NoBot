@@ -231,7 +231,13 @@ export function chatRoutes(app: Hono, services: Services) {
   })
   app.get(`${path}/messages`, async (c) => {
     const before = id.parse(Number(c.req.query('before')))
-    return c.json(await runSteps(store.timeline.pageSteps(cursor(c, services), before), c.req.raw.signal))
+    const chat = cursor(c, services)
+    const expected = c.req.query('revision')
+    if (expected !== undefined && chat.revision !== rev.parse(Number(expected)))
+      throw new Conflict('CHAT_REVISION_CONFLICT')
+    const limit = c.req.query('limit')
+    const size = limit === undefined ? chatPageSize : pageSize.parse(limit)
+    return c.json(await runSteps(store.timeline.pageSteps(chat, before, size), c.req.raw.signal))
   })
   app.get(`${path}/search`, async (c) => {
     const q = z

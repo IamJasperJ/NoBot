@@ -1,11 +1,12 @@
 import { type Context, createContext, Script } from 'node:vm'
 
-export type PatternQuery = { pattern: RegExp; input: string }
+export type PatternQuery = { patterns: RegExp[]; input: string }
+export type Match = boolean | null
 const test = new Script('pattern.test(input)')
 let context: Context | undefined
 
 // A hard stop protects against pathological backtracking. An interrupted test has no truth value.
-export function evaluatePattern({ pattern, input }: PatternQuery): boolean | null {
+function evaluatePattern(pattern: RegExp, input: string): Match {
   context ??= createContext({}, { codeGeneration: { strings: false, wasm: false } })
   context.pattern = pattern
   context.input = input
@@ -20,4 +21,16 @@ export function evaluatePattern({ pattern, input }: PatternQuery): boolean | nul
     delete context.pattern
     delete context.input
   }
+}
+
+// Yield the worker to other scans between expressions. This slice controls scheduling
+// only. A result always belongs to a completed test, and the caller resubmits the rest.
+export function evaluateBatch({ patterns, input }: PatternQuery) {
+  const results: Match[] = []
+  const until = performance.now() + 32
+  for (const pattern of patterns) {
+    results.push(evaluatePattern(pattern, input))
+    if (performance.now() >= until) break
+  }
+  return results
 }

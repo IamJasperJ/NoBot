@@ -448,7 +448,7 @@ function PresetEditor({
               )}
               {(['topK', 'repetitionPenalty', 'minP', 'topA'] as const).map(slider)}
               <strong>{t('停止序列')}</strong>
-              {stopNote && <small>{stopNote}</small>}
+              {stopNote && <small>{t('此模型不接收停止字符串，仅在本地处理。')}</small>}
               <StopSequences {...editor} />
             </Drawer>
             <Drawer title={t('世界书扫描')}>

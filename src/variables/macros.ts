@@ -30,7 +30,7 @@ export function readScope(inheritWorld: boolean, load: (scope: PublicScope) => V
   }
 }
 
-export function addValue(current: string | undefined, value: string) {
+export function addValue(current: string | undefined, value: string | number) {
   const before = current ?? ''
   if (before.trimStart().startsWith('[')) {
     const array = parseCollection(before)

@@ -104,9 +104,19 @@ function* allocate(
 }
 
 const roleOrder = { assistant: 0, user: 1, system: 2 }
-const extension = (b: Block) =>
-  Number(b.id === 'charDepth' || b.id === 'authorsNote' || b.id === 'personaDescription' || !!b.lore)
-function place(blocks: PreparedBlock[], length: number, structured: boolean) {
+// Depth prompts follow the preset, then the note (including its wrappers), card, persona and lore.
+// Use the owning slot so note-bound lore and persona text stay together.
+function depthSource(block: Block) {
+  if (block.owner === 'authorsNote') return 1
+  if (block.owner === 'charDepth') return 2
+  if (block.id === 'personaDescription' && !block.owner) return 3
+  if (block.lore) return 4
+  return 0
+}
+
+function place(blocks: PreparedBlock[], length: number, structured: boolean, continuation?: OutgoingMessage) {
+  // A nudged continuation moves the final reply after injection. Prefill removes it before injection.
+  const depthOrigin = length + Number(structured && !!continuation)
   const before: PreparedBlock[] = [],
     after: PreparedBlock[] = []
   const depth = new Map<number, PreparedBlock[]>()
@@ -114,7 +124,7 @@ function place(blocks: PreparedBlock[], length: number, structured: boolean) {
     if (block.placement === 'before') before.push(block)
     else if (block.placement === 'after') after.push(block)
     else {
-      const i = Math.max(0, length - block.placement)
+      const i = Math.min(length, Math.max(0, depthOrigin - block.placement))
       const list = depth.get(i) ?? []
       list.push(block)
       depth.set(i, list)
@@ -127,7 +137,7 @@ function place(blocks: PreparedBlock[], length: number, structured: boolean) {
         ? Number(b.placement) - Number(a.placement) ||
           a.order - b.order ||
           roleOrder[a.role] - roleOrder[b.role] ||
-          extension(a) - extension(b)
+          depthSource(a) - depthSource(b)
         : a.order - b.order,
     )
   return { before, after, depth }
@@ -214,7 +224,7 @@ export function* layoutSteps(
       blockTokens[key] = (blockTokens[key] ?? 0) + b.cost
     }
     blockTokens.chatHistory = (blockTokens.chatHistory ?? 0) + historyCost + continuationCost
-    const { before, after, depth } = place(selected, history.length - start, policy.structured)
+    const { before, after, depth } = place(selected, history.length - start, policy.structured, continuation)
     const lines: PromptPiece[] = []
     function emit(block: PreparedBlock, joined?: Block[], combined?: OutgoingMessage[]) {
       for (const message of combined ?? block.lines)

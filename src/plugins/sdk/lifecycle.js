@@ -18,12 +18,10 @@ export function observeLifecycle(ctx, host, { tavern_events: types, eventEmit: e
     }
     return enqueue(async () => {
       await emit('nobot.generation.started', detail)
-      await emit(
-        types.GENERATION_STARTED,
-        type,
-        { automatic_trigger: detail.automatic, force_chid: detail.actor, resumed: detail.resumed },
-        false,
-      )
+      const options = { automatic_trigger: detail.automatic, force_chid: detail.actor, resumed: detail.resumed }
+      await emit(types.GENERATION_STARTED, type, options, false)
+      // A resumed stream observes an existing turn. Its input commands must not be replayed.
+      if (!detail.resumed) await emit(types.GENERATION_AFTER_COMMANDS, type, options, false)
     })
   })
   host.on('generation.stream', (detail) => {

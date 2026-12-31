@@ -81,8 +81,10 @@ export function projections(db: DatabaseSync, chat: ChatCursor, scope: RegexRule
   function include(rules: ProjectionRule[]) {
     for (const rule of rules) {
       if (rule.scope !== scope && rule.scope !== 'both') continue
-      if (rule.runOnEdit !== undefined) active.push(rule)
-      else destination.push(rule)
+      // Source processing precedes placement in the history. Only destination rules see message depth.
+      if (rule.runOnEdit === undefined) destination.push(rule)
+      else if (rule.minDepth == null && rule.maxDepth == null) active.push(rule)
+      else active.push({ ...rule, minDepth: null, maxDepth: null })
     }
   }
   include(global.active)

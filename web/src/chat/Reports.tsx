@@ -173,6 +173,12 @@ export function Diagnostics({ report }: { report: PromptReport }) {
         <summary>
           {t('世界书命中')} · {report.activated.length}
         </summary>
+        {report.loreScan && (
+          <small>
+            {t('扫描轮数')} {report.loreScan.passes} · {t('激活预算')} {report.loreScan.budget} tokens
+            {report.loreScan.overflowed && ` · ${t('已触及激活预算')}`}
+          </small>
+        )}
         <small>{t('命中后仍可能因预算或预设被排除。')}</small>
         {report.activated.map(({ key, title, reason, position, status }) => (
           <div className="prompt-stat" key={key}>

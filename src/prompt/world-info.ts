@@ -182,7 +182,7 @@ export function* prepareWorldInfo(
       if (promptFilter && publicReference) sharedEntries.push(publicReference)
     }
     // Pass counts and global overflow may reveal hidden books. Only report them for fully public scans.
-    if (promptFilter && books.every((item) => item.publicReference)) {
+    if (books.every((item) => item.publicReference)) {
       scanReport = {
         budget: summary.budget,
         overflowed: summary.overflow,
@@ -332,6 +332,7 @@ export function* prepareWorldInfo(
     macroOptions,
     loreKeys: activated.map((item) => item.key),
     activated,
+    scanReport,
     references,
     excluded,
     emitLore,

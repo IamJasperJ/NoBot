@@ -27,6 +27,9 @@ test('A visible entry keeps its original UID across sparse activation, overrides
   )
   let view = store.books.link(1, book.id, 1, chat.id, true)
   const read = () => store.books.publicPage(1, book.id, chat.id, 0).entries
+  const preview = await new ChatSession(store, chat).previewAsync('compatible/test', { type: 'ask', text: 'original' })
+  assert.ok(preview.loreScan?.passes)
+  assert.ok(preview.loreScan.budget > 0)
   const first = read()
   assert.deepEqual(
     first.map((e) => e.uid),
@@ -134,6 +137,7 @@ test('Worldbook callbacks share stable public identities without leaking actor, 
   const view = await session.previewAsync('compatible/test', { type: 'ask', text: 'Hi' })
   for (const text of ['Actor secret', 'Persona secret', 'Audience secret', 'Local scene'])
     assert.ok(JSON.stringify(view.messages).includes(text), text)
+  assert.equal(view.loreScan, undefined)
   assert.equal(captured.length, 3)
   for (const ref of publicRefs)
     assert.deepEqual(

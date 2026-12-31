@@ -129,22 +129,41 @@ export function QuickPrompts({ preset: { prompts }, update }: Editor) {
   })
 }
 
-export function StopSequences({ preset: { generation }, update }: Editor) {
+export function StopSequences({ preset: { generation, completion }, update }: Editor) {
   const t = useT()
-  return [0, 1, 2, 3].map((i) => (
-    <textarea
-      key={i}
-      aria-label={`${t('停止序列')} ${i + 1}`}
-      rows={1}
-      maxLength={512}
-      value={generation?.stop?.[i] ?? ''}
-      onChange={(e) => {
-        const stop = [...(generation?.stop ?? [])]
-        stop[i] = e.target.value
-        update({ generation: { ...generation, stop } })
-      }}
-    />
-  ))
+  const flags = [
+    ['allowUserName', '允许模型代替用户发言'],
+    ['allowActorName', '保留角色名称前缀'],
+    ['disableGroupTrimming', '允许同一回复包含其他群成员的台词'],
+    ['expandStops', '展开停止字符串中的宏'],
+  ] as const
+  return (
+    <>
+      {flags.map(([key, label]) => (
+        <Toggle
+          key={key}
+          label={t(label)}
+          value={completion?.[key] ?? true}
+          change={(value) => update({ completion: { ...completion, [key]: value } })}
+        />
+      ))}
+      <small>{t('仅按行首的名称和英文冒号识别发言。停止字符串在本地也生效，模型仍可能继续计费。')}</small>
+      {[0, 1, 2, 3].map((i) => (
+        <textarea
+          key={i}
+          aria-label={`${t('停止序列')} ${i + 1}`}
+          rows={1}
+          maxLength={512}
+          value={generation?.stop?.[i] ?? ''}
+          onChange={(e) => {
+            const stop = [...(generation?.stop ?? [])]
+            stop[i] = e.target.value
+            update({ generation: { ...generation, stop } })
+          }}
+        />
+      ))}
+    </>
+  )
 }
 
 export function FormatGrid(props: Editor & { supportsStop?: boolean; tools: ReactNode; selectPreset: ReactNode }) {
@@ -175,7 +194,7 @@ export function FormatGrid(props: Editor & { supportsStop?: boolean; tools: Reac
           <h4 className="standout">{t('系统提示词')}</h4>
           <QuickPrompts {...props} />
           <h4 className="standout">{t('自定义停止字符串')}</h4>
-          {props.supportsStop === false && <small>{t('当前模型不采用')}</small>}
+          {props.supportsStop === false && <small>{t('此模型不接收停止字符串，仅在本地处理。')}</small>}
           <StopSequences {...props} />
         </section>
       </div>

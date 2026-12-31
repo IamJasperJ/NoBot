@@ -1,4 +1,7 @@
 export const chatEn = {
+  扫描轮数: 'Scan passes',
+  激活预算: 'Activation budget',
+  已触及激活预算: 'Activation budget reached',
   添加文本附件: 'Attach text file',
   下载附件: 'Download attachment',
   移除附件: 'Remove attachment',

@@ -1,4 +1,11 @@
 export const settingsEn = {
+  允许模型代替用户发言: 'Allow user lines in model replies',
+  保留角色名称前缀: 'Keep character name prefixes',
+  允许同一回复包含其他群成员的台词: 'Allow lines from other group members',
+  展开停止字符串中的宏: 'Expand macros in stopping strings',
+  '仅按行首的名称和英文冒号识别发言。停止字符串在本地也生效，模型仍可能继续计费。':
+    'Speaker labels must start a line and end in a colon. Local stops also apply, but the provider may continue billing.',
+  '此模型不接收停止字符串，仅在本地处理。': 'This model only supports local stop processing.',
   关键词模式: 'Keyword mode',
   自动识别: 'Automatic',
   纯文本: 'Literal',

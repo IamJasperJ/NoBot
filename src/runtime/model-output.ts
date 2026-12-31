@@ -2,6 +2,7 @@ import type { AgentTool } from '@earendil-works/pi-agent-core'
 import { type AssistantMessage, contentText, validateToolArguments } from '@earendil-works/pi-ai'
 import { DomainError } from '../i18n/index.ts'
 import type { Alternative } from '../providers/completions.ts'
+import type { OutputPolicy } from './output-policy.ts'
 
 // Recognize protocol boundaries independently of provider error wording.
 // Text in a Markdown code example is literal. Never interpret text as an executable call.
@@ -28,6 +29,10 @@ export function checkModelText(text: string) {
 // Only retain a possible split delimiter. If one appears, wait for the completed message
 // before showing the remainder so that examples can still be displayed verbatim.
 export class ReplyStream {
+  private readonly project
+  constructor(policy?: OutputPolicy) {
+    this.project = policy?.stream()
+  }
   private tail = ''
   private paused = false
   private published = 0
@@ -43,12 +48,14 @@ export class ReplyStream {
     }
     this.tail = this.paused ? '' : text.slice(end)
     this.published += end
-    return text.slice(0, end)
+    const chunk = text.slice(0, end)
+    return this.project ? this.project(chunk) : chunk
   }
 
   finish(content: AssistantMessage['content']) {
     // Streaming events concatenate blocks without the formatting newlines used by the transcript.
-    return this.paused ? contentText(content, '').slice(this.published) : this.tail
+    const rest = this.paused ? contentText(content, '').slice(this.published) : this.tail
+    return this.project ? this.project(rest, true) : rest
   }
 }
 

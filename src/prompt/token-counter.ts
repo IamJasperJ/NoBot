@@ -74,6 +74,12 @@ export class TokenMeter {
     }
   }
 
+  // Treat a deliberately split tokenizer run as a mixed measurement, just like
+  // the worker does for pathological stretches of punctuation or whitespace.
+  markSegmented() {
+    this.#segmented = true
+  }
+
   // Undefined tells the caller to use the UTF-8 estimator. Stop calling a failing counter for this speaker.
   measure(text: string) {
     return finish(this.count(text))

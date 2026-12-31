@@ -1,7 +1,8 @@
 import type { BookActivation } from '../../shared/prompt-channel.ts'
-import { countText, estimateBytes } from '../prompt/budget.ts'
+import { countText } from '../prompt/budget.ts'
 import type { TokenMeter } from '../prompt/token-counter.ts'
 import { finish } from '../prompt/work.ts'
+import { emptyCost, joinCost, lineCost, loreCost } from './budget.ts'
 import { chooseGroups, groupNames } from './groups.ts'
 import { LoreIndex } from './keyword-index.ts'
 import { LoreMatcher, type ScanFields } from './match.ts'
@@ -134,8 +135,7 @@ export function* activationSteps(input: Candidate[], scan: Scan) {
     startedAt = 0
   let lastPass: Pass = 'initial'
   let additions = ''
-  let priorBytes = 0
-  let priorTokens = 0
+  let prior = emptyCost
   const remaining = new Map<string, number>()
   let overflow = false
   let index: LoreIndex | undefined
@@ -188,9 +188,9 @@ export function* activationSteps(input: Candidate[], scan: Scan) {
       if (writers.size) matches.sort((a, b) => priority(a, b) || Number(writers.has(b)) - Number(writers.has(a)))
     }
     const next: string[] = []
-    const priorCost = priorTokens + estimateBytes(priorBytes)
-    let currentBytes = 0
-    let currentTokens = 0
+    const priorCost = loreCost(prior, scan.meter)
+    let current = emptyCost
+    let recursive = emptyCost
     for (const candidate of matches) {
       const { key, entry } = candidate
       if (dropped.has(candidate)) continue
@@ -219,12 +219,10 @@ export function* activationSteps(input: Candidate[], scan: Scan) {
         }
         remaining.set(limit.id, left - size)
       }
-      // Count each line once. Round only the unmeasured bytes at the batch boundary.
-      const measured = !text ? 0 : scan.meter ? yield* scan.meter.count(`${text}\n`) : undefined
-      const bytes = measured === undefined ? Buffer.byteLength(text) + 1 : 0
-      currentBytes += bytes
-      currentTokens += measured ?? 0
-      if (!entry.ignoreBudget && priorCost + currentTokens + estimateBytes(currentBytes) >= budget) {
+      const line = yield* lineCost(text, scan.meter)
+      const before = current
+      current = yield* joinCost(current, line, scan.meter)
+      if (!entry.ignoreBudget && priorCost + loreCost(current, scan.meter) >= budget) {
         overflow = true
         excluded.push({ key, reason: 'loreBudget' })
         continue
@@ -247,17 +245,16 @@ export function* activationSteps(input: Candidate[], scan: Scan) {
       if (entry.group) for (const name of groupNames(candidate)) occupied.add(name)
       if (text && !entry.preventRecursion) {
         next.push(text)
-        priorBytes += bytes
-        priorTokens += measured ?? 0
+        recursive = recursive === before ? current : yield* joinCost(recursive, line, scan.meter)
       }
     }
-    if (overflow || done.size === candidates.length) break
+    if (done.size === candidates.length) break
     const last: Pass = state
     if (state === 'minimum') minimumDepth = depth
     if (state === 'recursive') recursiveDepth = depth
     const recurse = settings.recursive && (next.length || (state === 'minimum' && additions))
-    if (recurse) state = 'recursive'
-    else if (accepted.length < settings.minActivations && depth < maxDepth) {
+    if (!overflow && recurse) state = 'recursive'
+    else if (!overflow && accepted.length < settings.minActivations && depth < maxDepth) {
       state = 'minimum'
       depth++
     } else if (level + 1 < delayed.length) {
@@ -272,6 +269,7 @@ export function* activationSteps(input: Candidate[], scan: Scan) {
     if (state === 'recursive' && recursiveDepth === depth - 1 && recursiveDepth > 0 && !text)
       delta = scan.recent.at(-depth)
     if (text) {
+      prior = yield* joinCost(recursive, prior, scan.meter)
       additions += (additions ? '\n\x01' : '') + text
     }
   }

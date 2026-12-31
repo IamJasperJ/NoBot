@@ -260,6 +260,7 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
         ...(coverage?.unloaded && { historyTruncated: true }),
         placements: packed.placements.map((p) => ({ ...p, label: p.id === 'lore' ? undefined : labels.get(p.id) })),
         blockTokens: packed.blockTokens,
+        ...(info.scanReport && { loreScan: info.scanReport }),
         activated: info.activated.map((item) => ({
           ...item,
           status: injected.has(item.key) ? 'included' : info.silent.has(item.key) ? 'variable' : 'omitted',

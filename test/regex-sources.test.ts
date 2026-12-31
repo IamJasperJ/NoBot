@@ -192,7 +192,7 @@ test('Source regex honors edits independently of destination, projection cache a
   const { store, chat } = setup(t, [
     { ...common, findRegex: 'new', replaceString: 'ordered', markdownOnly: true },
     common,
-    { ...common, findRegex: 'second', replaceString: 'always', runOnEdit: true },
+    { ...common, findRegex: 'second', replaceString: 'always', runOnEdit: true, minDepth: 4 },
     { ...common, findRegex: 'third', replaceString: 'screen', markdownOnly: true, runOnEdit: false },
     { ...common, findRegex: 'third', replaceString: 'model', promptOnly: true, runOnEdit: false },
   ])

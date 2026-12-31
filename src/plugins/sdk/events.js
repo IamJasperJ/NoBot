@@ -11,6 +11,7 @@ export function eventApi(host) {
     CHAT_COMPLETION_PROMPT_READY: 'chat_completion_prompt_ready',
     CHAT_COMPLETION_SETTINGS_READY: 'chat_completion_settings_ready',
     CHAT_CHANGED: 'chat_id_changed',
+    GENERATION_AFTER_COMMANDS: 'GENERATION_AFTER_COMMANDS',
     GENERATION_STARTED: 'generation_started',
     GENERATION_STOPPED: 'generation_stopped',
     GENERATION_FAILED: 'generation_failed',

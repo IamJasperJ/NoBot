@@ -260,6 +260,14 @@ export const errors = {
     '模型服务拦截了这次回复，请调整输入内容。',
     'The model provider filtered this reply. Adjust your input.',
   ],
+  INVALID_STOP_SEQUENCE: [
+    '停止字符串展开后须为 1 至 512 个字符。',
+    'Expanded stop strings must contain 1 to 512 characters.',
+  ],
+  EMPTY_PROCESSED_REPLY: [
+    '回复清理后没有正文，请检查停止字符串和角色名设置。',
+    'Reply cleanup removed all text. Check stop strings and speaker settings.',
+  ],
   EMPTY_MACRO_REPLY: [
     '模型返回了文本，但展开宏后正文为空。请检查回复中的宏和变量。',
     'The model returned text, but macro expansion left no reply. Check the macros and variables.',

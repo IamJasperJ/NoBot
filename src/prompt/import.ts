@@ -141,6 +141,22 @@ export function preparePresetImport(
     }
   }
   const { file, bundle } = extractSource(source)
+  // Some settings exports wrap stop strings as a JSON-encoded array.
+  if (
+    file.custom_stopping_strings !== undefined &&
+    file.custom_stopping_strings !== '' &&
+    includeGeneration &&
+    !merge
+  ) {
+    if (file.stop !== undefined) throw new DomainError('PRESET_IMPORT_INVALID', { field: 'stop' })
+    const value = file.custom_stopping_strings
+    try {
+      file.stop = typeof value === 'string' ? JSON.parse(value) : value
+    } catch {
+      throw new DomainError('PRESET_IMPORT_INVALID', { field: 'custom_stopping_strings' })
+    }
+    delete file.custom_stopping_strings
+  }
   const data = stPreset.parse(file)
   const active = merge ? undefined : activeOrderId(file.extensions)
   if (active !== undefined) {

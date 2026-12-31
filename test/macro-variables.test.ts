@@ -90,6 +90,8 @@ test('Object keys and array indexes remain in bounded JSON values and never addr
   assert.equal(parse('{{setvarkey::bag::a::red}}{{getvarindex::bag::a}}'), 'red')
   assert.equal(parse('{{setvarindex::items::0::a}}{{addvar::items::b}}{{getvarkey::items::1}}'), 'b')
   assert.equal(parse('{{getvar::items}}'), '["a","b"]')
+  assert.equal(parse('{{setvar::route::[]}}{{incvar::route}}/{{decvar::route}}'), '[1]/[1,-1]')
+  assert.equal(parse('{{if false}}{{incvar::route}}{{/if}}{{getvar::route}}'), '[1,-1]')
   assert.equal(parse('{{getvarkey::bag::toString}}'), '')
   for (const key of ['__proto__', 'constructor', 'prototype', '4294967294', '-1']) {
     assert.throws(() => variables.resolve('setvarkey', ['items', key, 'x'], 'main', true), { code: 'INVALID_VARIABLE' })

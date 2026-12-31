@@ -34,6 +34,8 @@ test('Sampler values, prompt blocks and lore scanning survive drawer changes and
   })) {
     await number(key).fill(String(value))
   }
+  await panel.getByLabel('保留角色名称前缀').uncheck()
+  await panel.getByLabel('允许模型代替用户发言').uncheck()
   await panel.getByLabel('停止序列 2').fill('\nNext:')
   await panel.getByText('角色与群聊', { exact: true }).click()
   await panel.getByLabel('优先保留对话示例').check()
@@ -56,6 +58,8 @@ test('Sampler values, prompt blocks and lore scanning survive drawer changes and
   await page.getByText('副本已保存并启用').waitFor()
   const { options, cursor } = await get(path)
   const { preset } = await get(`/prompt-presets/${options.promptPreset}`)
+  assert.equal(preset.completion.allowActorName, false)
+  assert.equal(preset.completion.allowUserName, false)
   assert.deepEqual(preset.generation, {
     contextWindow: 24576,
     maxTokens: 1024,

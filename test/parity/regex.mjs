@@ -11,9 +11,9 @@ test('Edited text and public reasoning use separate source and display regex pha
   const scripts = [
     { findRegex: '/first/g', replaceString: 'ordered', markdownOnly: true },
     { findRegex: '/blue/g', replaceString: 'first', runOnEdit: false },
-    { findRegex: '/red/g', replaceString: 'every', runOnEdit: true },
-    { findRegex: '/gold/g', replaceString: 'screen', markdownOnly: true, runOnEdit: false },
-    { findRegex: '/gold/g', replaceString: 'model', promptOnly: true, runOnEdit: false },
+    { findRegex: '/red/g', replaceString: 'every', runOnEdit: true, minDepth: 3, maxDepth: 4 },
+    { findRegex: '/gold/g', replaceString: 'screen', markdownOnly: true, runOnEdit: false, maxDepth: 0 },
+    { findRegex: '/gold/g', replaceString: 'model', promptOnly: true, runOnEdit: false, minDepth: 1 },
   ].map((rule, i) => ({
     id: String(i),
     scriptName: `Rule ${i}`,
@@ -31,7 +31,7 @@ test('Edited text and public reasoning use separate source and display regex pha
       return [false, true].map((isEdit) => {
         const render = (source, isPrompt = false) => {
           const stored = getRegexedString(text, source, { isEdit })
-          return getRegexedString(stored, source, { isMarkdown: !isPrompt, isPrompt, depth: 0 })
+          return getRegexedString(stored, source, { isMarkdown: !isPrompt, isPrompt, depth: isPrompt ? 1 : 0 })
         }
         return {
           body: render(regex_placement.AI_OUTPUT),

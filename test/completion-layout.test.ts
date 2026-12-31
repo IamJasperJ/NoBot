@@ -167,3 +167,48 @@ test('Local token counts respect data-only special strings and bound pathologica
   assert.equal(meter.source, 'mixed')
   assert.equal(meter.measure('甲'.repeat(20000)), count)
 })
+
+test('A continuation reserves the target once and measures in-chat positions against the correct origin', (t) => {
+  const { store, roster } = fixture(t)
+  const prompts = [0, 1, 2].map((depth) => ({
+    identifier: `depth-${depth}`,
+    content: `D${depth}`,
+    injection_position: 1,
+    injection_depth: depth,
+    injection_trigger: ['continue'],
+  }))
+  for (const prefill of [false, true]) {
+    const { preset } = importPreset({ prompts, continue_nudge_prompt: 'Resume', continue_prefill: prefill })
+    const chat = store.start(1, roster, { promptPreset: store.prompts.create(preset).id }, null, [
+      { role: 'assistant', name: 'Mira', text: 'Opening', timestamp: 1 },
+      { role: 'user', name: 'Lin', text: 'Question', timestamp: 2 },
+      { role: 'assistant', name: 'Mira', text: 'Answer', timestamp: 3 },
+    ])
+    const session = new ChatSession(store, chat)
+    const view = session.preview(model, { type: 'continue' })
+    const lines = view.messages.map((m) => m.content)
+    const expected = prefill
+      ? ['D2', 'Opening', 'D1', 'Question', 'D0', 'Answer']
+      : ['Opening', 'D2', 'Question', 'D1', 'D0', 'Answer', 'Resume']
+    assert.deepEqual(lines.slice(-expected.length), expected)
+    for (const mode of ['swipe', 'regenerate'] as const) {
+      const retry = session.preview(model, { type: 'retry', mode, id: chat.leaf! })
+      assert.deepEqual(
+        retry.messages.slice(-2).map((m) => m.content),
+        ['Opening', 'Question'],
+      )
+    }
+  }
+})
+
+test('Shared depth preserves note wrappers and orders the independent card, persona and lore', (t) => {
+  const { store, roster, actor, player } = fixture(t)
+  store.characters.update(actor.id, { extensions: { depth_prompt: { depth: 1, role: 'system', prompt: 'Card' } } })
+  store.characters.update(player.id, { personaInjection: { position: 'depth', depth: 1, role: 'system' } })
+  const chat = store.start(1, roster, {
+    authorNote: { text: 'Note', depth: 1, role: 'system', interval: 1, order: 100 },
+  })
+  store.lore.add(1, [{ constant: true, position: 'depth', content: 'Lore', depth: 1, role: 'system' }], chat)
+  const view = new ChatSession(store, chat).preview(model, ask)
+  assert.equal(view.messages.at(-2)?.content, 'Note\nCard\nA passenger\nLore')
+})

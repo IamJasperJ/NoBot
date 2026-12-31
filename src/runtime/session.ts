@@ -28,6 +28,7 @@ import { connectModel, createChatAgent, generationStream, readReply } from './ag
 import { GenerationTrace } from './diagnostics.ts'
 import { imageInput } from './image-input.ts'
 import { checkModelReply, ReplyStream } from './model-output.ts'
+import { outputPolicy } from './output-policy.ts'
 
 type GenerationStep = Exclude<Operation, { type: 'auto' }> | { type: 'auto'; count: 1 }
 
@@ -502,6 +503,16 @@ export class ChatSession {
         if (!hasContent({ text, images: input.images, files: input.files })) throw new DomainError('EMPTY_MESSAGE')
         if (text !== input.text) originalQuestion = input.text
       }
+      const { completion, options } = generation
+      const pair = plan.speakers[index]!
+      const stops =
+        settings.stop?.map((value) => {
+          const token =
+            completion.expandStops === false ? value : renderer.message(value, 'assistant', context.participantId)
+          if (!token || token.length > 512) throw new DomainError('INVALID_STOP_SEQUENCE')
+          return token
+        }) ?? []
+      if (options.samplingParams?.stop) options.samplingParams.stop = stops
       const prompt = yield* compilePrompt(round, index, {
         state: renderer.state,
         injections: browser?.injections,
@@ -534,7 +545,16 @@ export class ChatSession {
         hint: input.type === 'impersonate' ? input.hint : undefined,
         player: input.type === 'impersonate' ? plan.speakers[0]?.user : undefined,
       })
-      return { generation, prompt, extensions, variables, renderer, text, originalQuestion, previous }
+      const prepareOutput = () =>
+        outputPolicy(
+          input.type === 'quiet' || input.type === 'summarize' ? {} : completion,
+          Array.isArray(options.samplingParams?.stop) ? options.samplingParams.stop : stops,
+          pair.user?.data.name ?? 'User',
+          pair.assistant?.data.name ?? 'NoBot',
+          round.actors.map((actor) => actor.data.name),
+          input.type === 'impersonate',
+        )
+      return { generation, prompt, extensions, variables, renderer, text, originalQuestion, previous, prepareOutput }
     }
     return {
       input,
@@ -630,16 +650,12 @@ export class ChatSession {
       const fresh = index === 0 && input.type === 'ask'
       const filter = draft ? undefined : flow.reply(run.speaker)
       const gated = !draft && flow.matching('commit', target).length > 0
-      const { prompt, generation, extensions, variables, renderer, text, originalQuestion, previous } = await runSteps(
-        compile(index, this.agent.state.messages, run.speaker),
-        signal,
-        check,
-      )
+      const { prompt, generation, extensions, variables, renderer, text, originalQuestion, previous, prepareOutput } =
+        await runSteps(compile(index, this.agent.state.messages, run.speaker), signal, check)
       this.agent.state.messages = previous
       const start = previous.length
       const continuing = plan.parent !== undefined && previous.at(-1)?.role === 'user'
-      // Pi may stream prose before a tool call. Only the final answer belongs in the visible transcript.
-      if (draft || (!filter && !gated && !extensions && !tools.length)) this.stream = new ReplyStream()
+      let output: ReturnType<typeof prepareOutput>
       let guardError: unknown
       const { stream, alternatives } = generationStream(
         generation,
@@ -703,6 +719,11 @@ export class ChatSession {
             effects,
             report,
           } = await runSteps(prompt.render(messages.slice(offset)), signal, check)
+          // Resolve once after request hooks have finalized the stop strings. Tool rounds share the policy.
+          if (!run.requests) {
+            output = prepareOutput()
+            if (draft || (!filter && !gated && !extensions && !tools.length)) this.stream = new ReplyStream(output)
+          }
           const request = { ...target, request: run.requests + 1, model, tokens: report.tokens }
           if (flow.has('request')) {
             await flow.allow('request', request, signal)
@@ -737,7 +758,14 @@ export class ChatSession {
       let reply = result.reply
       const original = result.text
       // Use the same processing and diagnostics for every visible alternative.
-      const expand = draft ? undefined : (value: string) => renderer.message(value, 'assistant', run.speakerId)
+      const expand =
+        draft && !output
+          ? undefined
+          : (value: string) => {
+              const cleaned = output ? output.clean(value) : value
+              if (output && !cleaned.trim()) throw new DomainError('EMPTY_PROCESSED_REPLY')
+              return draft ? cleaned : renderer.message(cleaned, 'assistant', run.speakerId)
+            }
       const { source, final } = this.trace.render(original, filter, expand)
       if (final !== original) {
         reply = { ...reply, content: [{ type: 'text', text: final }] }

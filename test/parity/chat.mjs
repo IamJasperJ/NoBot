@@ -40,6 +40,7 @@ test('same roleplay turn on both hosts', { timeout: 150000 }, async (t) => {
     window.timeline = []
     for (const key of [
       'GENERATION_STARTED',
+      'GENERATION_AFTER_COMMANDS',
       'MESSAGE_SENT',
       'CHAT_COMPLETION_PROMPT_READY',
       'STREAM_TOKEN_RECEIVED',
@@ -48,7 +49,11 @@ test('same roleplay turn on both hosts', { timeout: 150000 }, async (t) => {
       api.on(events[key], (value, _options, dryRun) => {
         if (key === 'CHAT_COMPLETION_PROMPT_READY' && value.dryRun) return
         const payload =
-          key === 'CHAT_COMPLETION_PROMPT_READY' ? value.dryRun : key === 'GENERATION_STARTED' ? [value, dryRun] : value
+          key === 'CHAT_COMPLETION_PROMPT_READY'
+            ? value.dryRun
+            : key.startsWith('GENERATION_') && key !== 'GENERATION_ENDED'
+              ? [value, dryRun]
+              : value
         window.timeline.push([key, payload])
       })
     }
@@ -66,7 +71,14 @@ test('same roleplay turn on both hosts', { timeout: 150000 }, async (t) => {
   assert.equal(requests.length, 1)
   assert.deepEqual(
     expected.map(([key]) => key),
-    ['GENERATION_STARTED', 'MESSAGE_SENT', 'CHAT_COMPLETION_PROMPT_READY', 'STREAM_TOKEN_RECEIVED', 'GENERATION_ENDED'],
+    [
+      'GENERATION_STARTED',
+      'GENERATION_AFTER_COMMANDS',
+      'MESSAGE_SENT',
+      'CHAT_COMPLETION_PROMPT_READY',
+      'STREAM_TOKEN_RECEIVED',
+      'GENERATION_ENDED',
+    ],
   )
   const ref = requests[0]
   assert.deepEqual(

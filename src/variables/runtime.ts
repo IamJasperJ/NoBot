@@ -145,10 +145,10 @@ export class VariableTurn {
           value = null
           break
         case 'incvar':
-          value = addValue(previous, '1')
+          value = addValue(previous, 1)
           break
         case 'decvar':
-          value = addValue(previous, '-1')
+          value = addValue(previous, -1)
           break
         case 'addvar':
           value = addValue(previous, args[1]!)

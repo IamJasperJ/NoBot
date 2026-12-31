@@ -145,6 +145,52 @@ test('Named API profiles discover their own models, retain bindings and send to 
   assert.doesNotMatch(await page.evaluate(() => JSON.stringify({ localStorage, sessionStorage })), /sk-secret/)
 })
 
+test('Connection timeouts show defaults, validate seconds and clear individual overrides', async (t) => {
+  const { page, post, base, modelURL } = await fixture(t, (_req, res) =>
+    res.end(JSON.stringify({ data: [{ id: 'route' }] })),
+  )
+  const ep = await post('/endpoints', { name: 'Slow gateway', baseUrl: modelURL, auth: 'none' })
+  await post('/app-settings', { model: `${ep.id}/route` }, 'PATCH')
+  const panel = page.locator('aside.left')
+  const button = (name) => panel.getByRole('button', { name, exact: true })
+  const field = (name) => panel.getByRole('spinbutton', { name, exact: true })
+  const first = field('流式 · 等待首次输出')
+  const idle = field('流式 · 两次输出的最长间隔')
+  const buffered = field('非流式 · 等待完整回复')
+  async function edit() {
+    await button('编辑连接').click()
+    await panel.getByText('生成超时（秒）', { exact: true }).click()
+  }
+  async function save() {
+    await button('保存并拉取模型').click()
+    await button('route').waitFor()
+    const { endpoints } = await (await apiFetch(`${base}/api/providers`)).json()
+    return endpoints[0].timeouts
+  }
+  await page.goto(base)
+  await page.locator('nav').getByRole('button', { name: '连接与模型' }).click()
+  await edit()
+  assert.equal(await first.getAttribute('placeholder'), '120')
+  assert.equal(await idle.getAttribute('placeholder'), '60')
+  assert.equal(await buffered.getAttribute('placeholder'), '300')
+  for (const value of ['0', '1.5', '3601']) {
+    await first.fill(value)
+    assert.equal(await first.evaluate((input) => input.validity.valid), false)
+  }
+  await first.fill('180')
+  await buffered.fill('600')
+  assert.deepEqual(await save(), { first: 180, buffered: 600 })
+  await edit()
+  assert.equal(await first.inputValue(), '180')
+  assert.equal(await idle.inputValue(), '')
+  assert.equal(await buffered.inputValue(), '600')
+  await first.clear()
+  assert.deepEqual(await save(), { buffered: 600 })
+  await edit()
+  await buffered.clear()
+  assert.equal(await save(), undefined)
+})
+
 test('An alias without declared limits follows its preset until a model override is saved or cleared', async (t) => {
   const { page, post, base, modelURL } = await fixture(t, (_req, res) =>
     res.end(JSON.stringify({ data: [{ id: 'route' }, { id: 'other', context_length: 32000 }] })),

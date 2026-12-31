@@ -169,7 +169,32 @@ test('A stalled stream times out one minute after its last progress and discards
   })
   await assert.rejects(session.ask('deepseek/demo', 'Go'), { code: 'GENERATION_TIMEOUT' })
   assert.equal(session.status?.elapsedMs, 100_000)
+  assert.deepEqual(session.trace.snapshot().timeout, { phase: 'idle', seconds: 60 })
   assert.deepEqual(agent.state.messages, baseline)
+})
+
+test('Each tool round gets a new first-output deadline and a thinking delta starts the idle window', async (t) => {
+  const { session, agent, fake } = setup(t)
+  mockIdleClock(t)
+  installFixture(session)
+  fake.setResponses([
+    fauxAssistantMessage(fauxToolCall('fixture', {}), { stopReason: 'toolUse' }),
+    fauxAssistantMessage([fauxThinking('plan'), fauxText('never committed')]),
+  ])
+  agent.subscribe((event) => {
+    if (event.type !== 'message_update') return
+    const part = event.assistantMessageEvent
+    if (part.type === 'thinking_start') t.mock.timers.tick(119_999)
+    if (part.type === 'thinking_delta') {
+      t.mock.timers.tick(59_999)
+      assert.equal(session.status?.outcome, undefined)
+      t.mock.timers.tick(1)
+    }
+  })
+  await assert.rejects(session.ask('deepseek/demo', 'Go'), { code: 'GENERATION_TIMEOUT' })
+  assert.equal(fake.state.callCount, 2)
+  assert.deepEqual(session.trace.snapshot().timeout, { phase: 'idle', seconds: 60 })
+  assert.equal(session.status?.elapsedMs, 179_999)
 })
 
 test('A timeout rolls back the turn and resets the timer for the next one', async (t) => {
@@ -180,6 +205,7 @@ test('A timeout rolls back the turn and resets the timer for the next one', asyn
     if (event.type === 'turn_start') t.mock.timers.tick(60_000)
   })
   await assert.rejects(session.ask('deepseek/demo', '超时'), { code: 'GENERATION_TIMEOUT' })
+  assert.deepEqual(session.trace.snapshot().timeout, { phase: 'local', seconds: 60 })
   assert.equal(session.status?.outcome, 'timeout')
   assert.equal(session.busy, false)
   assert.deepEqual(agent.state.messages, baseline)

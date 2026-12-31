@@ -134,6 +134,8 @@ function PresetEditor({
   const { data: caps, error } = useData<Capabilities>(`/providers/capabilities?model=${encodeURIComponent(model)}`)
   const update = (values: Partial<Preset>) => set({ ...data, preset: { ...preset, ...values } })
   const g = preset.generation ?? {}
+  const streamOnly = caps?.supportsBuffered === false
+  const streaming = streamOnly || preset.completion?.stream !== false
   const effective =
     caps &&
     effectiveBudget(
@@ -141,7 +143,7 @@ function PresetEditor({
       g.contextWindow,
       g.maxTokens ?? app.settings.maxTokens,
       g.maxTokens === undefined ? 'preferences' : 'preset',
-      preset.completion?.stream !== false,
+      streaming,
     )
   const stopNote = unsupported('stop')
   const defaultSampling = world.rules.isDefault ? 'standard' : 'extended'
@@ -388,11 +390,22 @@ function PresetEditor({
             />
             <hr />
             <div>
-              <Toggle label={t('流式传输')} value={look.value.stream} change={(stream) => look.change({ stream })} />
+              <Toggle
+                label={t('向服务端请求流式响应')}
+                value={streaming}
+                disabled={streamOnly}
+                change={(stream) => update({ completion: { ...preset.completion, stream } })}
+              />
               <small>
-                {t('生成回复时逐段显示内容。')}
-                <br />
-                {t('关闭后，回复将在完成后一次显示。')}
+                {streamOnly
+                  ? t('当前模型固定使用流式请求，预设中的选择会保留。')
+                  : t('保存预设后生效。关闭时需等待模型返回完整回复。')}
+                {streaming && !look.value.stream && (
+                  <>
+                    <br />
+                    {t('本设备已在用户设置中关闭「逐段显示回复」。')}
+                  </>
+                )}
               </small>
             </div>
             <AutoSwipeSettings look={look} />

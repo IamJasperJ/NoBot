@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import type { AgentEvent } from '@earendil-works/pi-agent-core'
 import { type AssistantMessage, contentText, type Message, type UserMessage } from '@earendil-works/pi-ai'
 import type { GenerationContext, Operation } from '../../shared/generation.ts'
 import { hasContent } from '../../shared/images.ts'
@@ -25,25 +24,13 @@ import { finish, type Result, runSteps } from '../prompt/work.ts'
 import { macroHistory } from '../prompt/world-info.ts'
 import { worldRules } from '../worlds/world.ts'
 import { connectModel, createChatAgent, generationStream, readReply } from './agent.ts'
+import { GenerationDeadline } from './deadline.ts'
 import { GenerationTrace } from './diagnostics.ts'
 import { imageInput } from './image-input.ts'
 import { checkModelReply, ReplyStream } from './model-output.ts'
 import { outputPolicy } from './output-policy.ts'
 
 type GenerationStep = Exclude<Operation, { type: 'auto' }> | { type: 'auto'; count: 1 }
-
-const speakerIdleMs = 60_000
-
-// Count model progress even when hooks buffer the visible reply. Empty stream updates do not count.
-function advancesGeneration(event: AgentEvent) {
-  if (event.type === 'tool_execution_start' || event.type === 'tool_execution_end') return true
-  if (event.type === 'tool_execution_update') return event.partialResult != null
-  if (event.type !== 'message_update') return false
-  const part = event.assistantMessageEvent
-  if ('delta' in part) return part.delta.length > 0
-  if ('content' in part) return part.content.length > 0
-  return part.type === 'toolcall_end'
-}
 
 interface Generation {
   model: string
@@ -83,7 +70,7 @@ export class ChatSession {
   private readonly replyListeners = new Set<(text: string) => void>()
   private readonly textListeners = new Set<(text: string) => void>()
   private stream?: ReplyStream
-  private lastProgressAt = 0
+  private deadline?: GenerationDeadline
   private runningAbort?: AbortController
   private activeRequest?: { report: PromptReport; validate: (message: AssistantMessage) => void }
   private readonly promptListeners = new Set<(report: PromptReport) => void>()
@@ -117,9 +104,18 @@ export class ChatSession {
     this.agent.subscribe((event) => {
       const run = this.generation
       if (!run || run.finishedAt !== undefined) return
-      if (advancesGeneration(event)) this.lastProgressAt = performance.now()
-      if (event.type === 'message_update') this.trace.delta(event.assistantMessageEvent.type)
+      if (event.type === 'message_update') {
+        this.deadline?.observe(event.assistantMessageEvent)
+        this.trace.delta(event.assistantMessageEvent.type)
+      }
+      if (
+        event.type === 'tool_execution_start' ||
+        event.type === 'tool_execution_end' ||
+        (event.type === 'tool_execution_update' && event.partialResult != null)
+      )
+        this.deadline?.local()
       if (event.type === 'message_end' && event.message.role === 'assistant' && run.speaker && this.activeRequest) {
+        this.deadline?.local()
         const { report, validate } = this.activeRequest
         this.activeRequest = undefined
         this.trace.received(event.message)
@@ -636,14 +632,11 @@ export class ChatSession {
     const toolStart = run.toolCalls
     run.speaker = Object.freeze(speakerContext(index))
     const target = { ...run.speaker, runId }
-    // Check the moving deadline only when the timer fires, without allocating a timer per token.
-    this.lastProgressAt = performance.now()
-    const checkIdle = () => {
-      const remaining = this.lastProgressAt + speakerIdleMs - performance.now()
-      if (remaining <= 0) this.stop('timeout')
-      else timer = setTimeout(checkIdle, Math.ceil(remaining))
-    }
-    let timer = setTimeout(checkIdle, speakerIdleMs)
+    const deadline = new GenerationDeadline(auth.model.timeouts, (timeout) => {
+      this.trace.timeout(timeout)
+      this.stop('timeout')
+    })
+    this.deadline = deadline
     let completed = false
     try {
       if (hooks.has('speaker.started')) hooks.emit('speaker.started', { ...run.speaker, runId, count: run.count })
@@ -669,9 +662,7 @@ export class ChatSession {
           this.trace.response(status)
           guardError = error
         },
-        () => {
-          this.lastProgressAt = performance.now()
-        },
+        deadline,
       )
       this.agent.streamFunction = stream
       this.agent.state.thinkingLevel = generation.thinking
@@ -715,6 +706,7 @@ export class ChatSession {
       // This avoids repeating prompts or exposing another speaker's tool results.
       const offset = start + Number(fresh)
       this.agent.transformContext = async (messages) => {
+        this.checkOutcome(run)
         this.trace.request(run.requests + 1)
         try {
           const {
@@ -733,7 +725,6 @@ export class ChatSession {
             check()
           }
           this.checkOutcome(run)
-          this.lastProgressAt = performance.now()
           run.requests++
           loreEffects = effects
           const receipt = { ...report, speakerId: run.speakerId }
@@ -838,7 +829,8 @@ export class ChatSession {
         },
       }
     } finally {
-      clearTimeout(timer)
+      deadline.close()
+      this.deadline = undefined
       this.stream = undefined
       this.activeRequest = undefined
       this.agent.beforeToolCall = beforeTool

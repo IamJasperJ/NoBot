@@ -162,7 +162,9 @@ export const en = {
   输入与生成: 'Input and generation',
   发送快捷键: 'Send shortcut',
   '自动 · 手机回车换行': 'Auto · Enter adds a new line on mobile',
-  逐段显示回复: 'Stream replies',
+  逐段显示回复: 'Show replies as they arrive',
+  '仅影响本设备的显示方式。流式请求请在「生成设置」中调整。':
+    'Only affects display on this device. Configure streaming requests in Generation settings.',
   跟随最新回复: 'Scroll with new replies',
   常显消息操作: 'Keep message actions visible',
   生成默认值: 'Generation defaults',

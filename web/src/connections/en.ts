@@ -62,6 +62,12 @@ export const connectionsEn = {
   保存模型设置: 'Save model settings',
   清除单独设置: 'Clear override',
   连接默认值: 'Connection defaults',
+  '生成超时（秒）': 'Generation timeouts (seconds)',
+  '适用于此连接的所有模型。留空使用框内的默认值。':
+    'Applies to all models on this connection. Leave a field blank to use the default shown.',
+  '流式 · 等待首次输出': 'Streaming · Time to first output',
+  '流式 · 两次输出的最长间隔': 'Streaming · Maximum gap between outputs',
+  '非流式 · 等待完整回复': 'Non-streaming · Time to complete response',
   '上游未声明时优先使用预设。预设留空时才使用这些默认值。':
     'When the provider omits a limit, the preset takes priority. These defaults apply to blank fields.',
 

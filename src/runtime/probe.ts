@@ -13,6 +13,7 @@ import { prepareRequest, promptPolicy } from '../providers/prompt.ts'
 import { outputLimit } from '../providers/wire.ts'
 import { worldRules } from '../worlds/world.ts'
 import { connectModel, generationStream, readReply } from './agent.ts'
+import { GenerationDeadline } from './deadline.ts'
 import { failureMessage, GenerationTrace } from './diagnostics.ts'
 import { checkModelReply } from './model-output.ts'
 
@@ -121,12 +122,27 @@ export async function probeModel(
   const trace = new GenerationTrace()
   trace.request(1)
   const start = performance.now()
-  const timeout = AbortSignal.timeout(input.mode === 'connect' ? 20000 : 60000)
+  const cancel = new AbortController()
+  const timeout = input.mode === 'connect' ? AbortSignal.timeout(20000) : cancel.signal
+  const deadline =
+    input.mode === 'generate'
+      ? new GenerationDeadline(model.timeouts, (details) => {
+          trace.timeout(details)
+          cancel.abort()
+        })
+      : undefined
   let invalid: DomainError | undefined
-  const { stream } = generationStream(plan, policy, auth, trace, (error, status) => {
-    trace.response(status)
-    invalid = error
-  })
+  const { stream } = generationStream(
+    plan,
+    policy,
+    auth,
+    trace,
+    (error, status) => {
+      trace.response(status)
+      invalid = error
+    },
+    deadline,
+  )
   try {
     const events = await stream(model, normalizeContext({ messages }), {
       apiKey: auth.apiKey,
@@ -143,7 +159,10 @@ export async function probeModel(
       },
       onResponse: ({ status }) => trace.response(status),
     })
-    for await (const event of events) trace.delta(event.type)
+    for await (const event of events) {
+      deadline?.observe(event)
+      trace.delta(event.type)
+    }
     const reply = await events.result()
     trace.received(reply)
     if (invalid) throw invalid
@@ -152,12 +171,14 @@ export async function probeModel(
     return { ...result, ok: true, ...trace.snapshot() }
   } catch (err) {
     const error = timeout.aborted
-      ? new DomainError('PROVIDER_CONNECTION_FAILED')
+      ? new DomainError(deadline ? 'GENERATION_TIMEOUT' : 'PROVIDER_CONNECTION_FAILED')
       : err instanceof DomainError
         ? err
         : new DomainError('MODEL_REQUEST_FAILED')
     const details = { ...trace.snapshot(), code: error.code, elapsedMs: Math.round(performance.now() - start) }
     return { ...result, ok: false, ...details, error: failureMessage(error, details, t, store.catalog.redactKeys) }
+  } finally {
+    deadline?.close()
   }
 }
 export type ProbeResult = Result<ReturnType<typeof sample>>['result'] &

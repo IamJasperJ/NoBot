@@ -316,10 +316,7 @@ export const errors = {
   FIELD_OVERRIDE_FORBIDDEN: ['不能覆盖字段：{key}', 'Cannot override {key}.'],
   FIRST_MESSAGE_REQUIRED: ['请先发送第一条消息。', 'Send a message before requesting a reply.'],
   GENERATION_CANCELLED: ['生成已取消。', 'Generation cancelled.'],
-  GENERATION_TIMEOUT: [
-    '连续 60 秒没有生成进展，已停止本次生成。',
-    'Generation stopped after 60 seconds without progress.',
-  ],
+  GENERATION_TIMEOUT: ['生成超时，已停止本次生成。', 'Generation timed out.'],
   TEXT_FILE_NOT_FOUND: ['未找到此文本附件。', 'Text attachment not found.'],
   TEXT_FILE_REQUIRED: [
     '请先为这条消息添加正文，或删除整条消息。',
@@ -600,6 +597,14 @@ export type ErrorCode = keyof typeof errors
 
 // HTTP and streaming responses also include messages that are never thrown as errors.
 export const en: Record<string, string> = {
+  '等待 {seconds} 秒仍未收到首次流式输出，已停止本次生成。':
+    'No initial stream output arrived within {seconds} seconds. Generation stopped.',
+  '流式回复连续 {seconds} 秒没有新进展，已停止本次生成。':
+    'The stream made no progress for {seconds} seconds. Generation stopped.',
+  '非流式请求在 {seconds} 秒内未收到完整回复，已停止本次生成。':
+    'No complete response arrived within {seconds} seconds for the non-streaming request. Generation stopped.',
+  '本地处理连续 {seconds} 秒没有新进展，已停止本次生成。':
+    'Local processing made no progress for {seconds} seconds. Generation stopped.',
   会话规则: 'Chat rules',
   角色卡正则: 'Character card rules',
   预设正则: 'Preset rules',

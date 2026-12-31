@@ -30,6 +30,10 @@ export class GenerationTrace {
     this.values = { stage: 'request', request: number }
   }
 
+  timeout(timeout: NonNullable<GenerationDiagnostic['timeout']>) {
+    this.values.timeout = timeout
+  }
+
   sent(request: WireRequest) {
     this.values.sent = request
   }
@@ -168,6 +172,16 @@ export function failureMessage(
   report?: PromptReport,
 ) {
   if (error instanceof DomainError) {
+    if (error.code === 'GENERATION_TIMEOUT' && details.timeout) {
+      const { phase, seconds } = details.timeout
+      const message = {
+        first: '等待 {seconds} 秒仍未收到首次流式输出，已停止本次生成。',
+        idle: '流式回复连续 {seconds} 秒没有新进展，已停止本次生成。',
+        buffered: '非流式请求在 {seconds} 秒内未收到完整回复，已停止本次生成。',
+        local: '本地处理连续 {seconds} 秒没有新进展，已停止本次生成。',
+      }
+      return t(message[phase]).replace('{seconds}', String(seconds))
+    }
     if (error.code === 'MODEL_REQUEST_FAILED') return providerMessage(details.providerStatus, t)
     if (
       error.code === 'MODEL_TOOL_MARKUP' &&

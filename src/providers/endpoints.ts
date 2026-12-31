@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { z } from 'zod'
-import { connectionDefaults, type Endpoint, endpointBase, protocols } from '../../shared/endpoints.ts'
+import {
+  connectionDefaults,
+  type Endpoint,
+  endpointBase,
+  maxGenerationTimeout,
+  protocols,
+} from '../../shared/endpoints.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { contextWindow, forgetModels, type limitChange, maxTokens, overrideLimits } from './capabilities.ts'
 import { overridesOutput } from './compatibility.ts'
@@ -48,8 +54,10 @@ function publicBody(body: unknown): body is Record<string, unknown> {
   }
   return visit(body, 0)
 }
+const seconds = z.number().int().min(1).max(maxGenerationTimeout).optional()
 const requestSettings = z.strictObject({
   auth: z.enum(['none', 'bearer']).optional(),
+  timeouts: z.strictObject({ first: seconds, idle: seconds, buffered: seconds }).optional(),
   protocol: z.enum(['auto', ...protocols]).optional(),
   reasoning: z.boolean().optional(),
   body: z.custom<Record<string, unknown>>(publicBody).optional(),
@@ -150,8 +158,10 @@ export function createEndpoints(vault: Vault, restricted: boolean) {
       const names = Object.keys(custom).map((k) => k.toLowerCase())
       if (!saved) forgetModels(db, id)
       else if (input.apiKey || input.headers || auth !== prior?.auth) forgetModels(db, id, true)
+      const timeouts = input.timeouts ?? (saved ? prior?.timeouts : undefined)
       const settings = {
         auth,
+        timeouts: timeouts && Object.keys(timeouts).length ? timeouts : undefined,
         body: input.body ?? (saved ? prior?.body : undefined),
         omit: input.omit ?? (saved ? prior?.omit : undefined),
         protocol: input.protocol ?? (saved ? prior?.protocol : undefined),

@@ -140,6 +140,7 @@ export function generationCapabilities(model: ResolvedModel) {
   return {
     supported: ['contextWindow', 'maxTokens', ...samplers],
     compatibility,
+    supportsBuffered: usesCompletionControls(model),
     supportsReasoningSummary:
       (compatibility.protocol === 'compatible' || compatibility.protocol === 'openrouter') &&
       compatibility.efforts?.length !== 0,
@@ -264,6 +265,7 @@ export function* generationSteps(
   }
   return {
     budget,
+    stream,
     options,
     stops,
     unsupported,

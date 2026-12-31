@@ -27,7 +27,11 @@ export const settingsEn = {
   更新当前预设: 'Update current preset',
   '内置预设可另存为副本。': 'Save a copy to edit a built-in preset.',
   '只改变滑块范围，不改变已有上限。': 'Only the slider range changes. Existing limits still apply.',
-  流式传输: 'Streaming',
+  '当前模型固定使用流式请求，预设中的选择会保留。':
+    'This model always streams. Your preset keeps its saved streaming preference.',
+  '保存预设后生效。关闭时需等待模型返回完整回复。':
+    'Save the preset to apply changes. When off, you must wait for the complete reply.',
+  '本设备已在用户设置中关闭「逐段显示回复」。': '“Show replies as they arrive” is off in Preferences on this device.',
   自动切换备选: 'Auto-swipe',
   启用自动切换备选: 'Enable auto-swipe',
   '仅对本设备普通单聊的单候选回复生效。命中规则后保留原回复并再次请求模型，可能产生额外费用。停止或失败时不再生成。':
@@ -39,8 +43,6 @@ export const settingsEn = {
   命中次数阈值: 'Match threshold',
   每轮最多追加次数: 'Maximum additional requests per turn',
   自动切换备选中: 'Auto-swiping',
-  '生成回复时逐段显示内容。': 'Display the reply as it is generated.',
-  '关闭后，回复将在完成后一次显示。': 'When off, the reply appears once it is complete.',
   快速提示词编辑: 'Quick prompt editor',
   '留空时由模型随机选择。': 'Leave blank for a random seed.',
   '下载 JSON': 'Download JSON',

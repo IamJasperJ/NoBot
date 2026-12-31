@@ -85,8 +85,7 @@ export function Completion({ preset, update }: Props) {
         change={(temporaryVariables) => update({ temporaryVariables })}
       />
       <small>{t('开启后，预设变量只在本轮有效。关闭后，仅已授权的会话可保存变量，其余会话仍按临时变量处理。')}</small>
-      <small>{t('以下请求选项用于 OpenAI 兼容连接。界面逐段显示可单独设置。')}</small>
-      <Toggle label={t('向服务端请求流式响应')} value={c.stream ?? true} change={(stream) => set({ stream })} />
+      <small>{t('以下请求选项用于 OpenAI 兼容连接。')}</small>
       <Choice
         label={t('消息后处理')}
         value={c.processing ?? ''}

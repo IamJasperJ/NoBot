@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { draftRequest } from './drafts.ts'
-import { protocols } from './endpoints.ts'
+import { maxGenerationTimeout, protocols } from './endpoints.ts'
 import { hasContent, playerContent } from './images.ts'
 import type { DialogueView, PromptFilter } from './prompt-channel.ts'
 
@@ -203,6 +203,12 @@ export const wireResponse = z.strictObject({
 })
 export type WireResponse = z.infer<typeof wireResponse>
 export const generationDiagnostic = z.strictObject({
+  timeout: z
+    .strictObject({
+      phase: z.enum(['local', 'first', 'idle', 'buffered']),
+      seconds: z.number().int().min(1).max(maxGenerationTimeout),
+    })
+    .optional(),
   sent: wireRequest.optional(),
   received: wireResponse.optional(),
   textDeltas: count.optional(),

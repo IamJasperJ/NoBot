@@ -1,4 +1,8 @@
 export const connectionDefaults = { contextWindow: 65536, maxTokens: 8192 } as const
+// Generation deadlines use seconds in the editor, API and saved endpoint settings.
+export const generationTimeouts = { first: 120, idle: 60, buffered: 300 } as const
+export const maxGenerationTimeout = 3600
+export type GenerationTimeouts = Partial<Record<keyof typeof generationTimeouts, number>>
 export const tokenEncodings = ['cl100k_base', 'o200k_base'] as const
 export type TokenEncoding = (typeof tokenEncodings)[number]
 export type ModelLimits = { contextWindow: number; maxTokens: number; encoding?: TokenEncoding }
@@ -88,6 +92,7 @@ export interface RequestFields {
 
 export interface Endpoint extends RequestFields {
   auth?: 'bearer' | 'none'
+  timeouts?: GenerationTimeouts
   headerNames?: string[]
   reasoning?: boolean
   protocol?: Protocol | 'auto'

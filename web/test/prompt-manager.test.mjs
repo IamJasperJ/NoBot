@@ -53,8 +53,9 @@ test('Completion settings, order choices, block bundles and draft token previews
   const saved = await get(`/prompt-presets/${chat.options.promptPreset}`)
   assert.ok(saved.preset.order.some((p) => p.identifier === 'extra'))
   const count = (await presets()).length
-  await text('补全请求').click()
   assert.equal(await pane.getByLabel('向服务端请求流式响应').isChecked(), false)
+  await text('补全请求').click()
+  assert.equal(await pane.getByLabel('向服务端请求流式响应').count(), 1)
   assert.equal(await pane.getByRole('spinbutton', { name: '单次候选数', exact: true }).inputValue(), '2')
   await pane.getByLabel('保留生成时的提示词正文').check()
   await text('提示词管理').click()

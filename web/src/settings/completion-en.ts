@@ -31,8 +31,7 @@ export const completionEn = {
   严格并保留工具: 'Strict with tools',
   单条用户消息: 'Single user message',
   补全请求: 'Completion request',
-  '以下请求选项用于 OpenAI 兼容连接。界面逐段显示可单独设置。':
-    'These options apply to OpenAI-compatible endpoints. The display preference is separate.',
+  '以下请求选项用于 OpenAI 兼容连接。': 'These options apply to OpenAI-compatible endpoints.',
   向服务端请求流式响应: 'Request streaming from the endpoint',
   单次候选数: 'Candidates per request',
   '多候选可能增加费用。流式显示第一条，其余在生成完成后可切换。仅对普通世界无工具的单聊生效。':

@@ -1,6 +1,14 @@
 import { useQuery } from '@tanstack/react-query'
 import { type FormEvent, Fragment, useEffect, useEffectEvent, useState } from 'react'
-import { connectionDefaults, type Endpoint, endpointBase, protocols } from '../../../shared/endpoints.ts'
+import {
+  connectionDefaults,
+  type Endpoint,
+  endpointBase,
+  type GenerationTimeouts,
+  generationTimeouts,
+  maxGenerationTimeout,
+  protocols,
+} from '../../../shared/endpoints.ts'
 import type { listProviders } from '../../../src/providers/models.ts'
 import type { LoginState } from '../../../src/runtime/login.ts'
 import { type PanelProps, request, useAction } from '../api.ts'
@@ -9,6 +17,12 @@ import { protocolNames } from './WireDetails.tsx'
 
 export type Provider = Awaited<ReturnType<typeof listProviders>>[number]
 export type Editing = { endpoint?: Endpoint; provider?: Provider }
+
+const timeoutFields = [
+  ['first', '流式 · 等待首次输出'],
+  ['idle', '流式 · 两次输出的最长间隔'],
+  ['buffered', '非流式 · 等待完整回复'],
+] as const
 
 export function Credentials({
   props,
@@ -57,8 +71,14 @@ export function Credentials({
         } catch {}
         throw new Error(t('请填写有效的 JSON 对象。'))
       }
+      const timeouts: GenerationTimeouts = {}
+      for (const [field] of timeoutFields) {
+        const seconds = read(field)
+        if (seconds) timeouts[field] = Number(seconds)
+      }
       const data = {
         auth,
+        timeouts,
         headers: object('headers'),
         body: object('body') ?? {},
         omit: read('omit')
@@ -229,6 +249,27 @@ export function Credentials({
                 max={1000000}
               />
             </label>
+          </div>
+        </details>
+      )}
+      {!provider && (
+        <details>
+          <summary>{t('生成超时（秒）')}</summary>
+          <div className="stack">
+            <small>{t('适用于此连接的所有模型。留空使用框内的默认值。')}</small>
+            {timeoutFields.map(([field, label]) => (
+              <label key={field} className="field">
+                {t(label)}
+                <input
+                  name={field}
+                  type="number"
+                  min={1}
+                  max={maxGenerationTimeout}
+                  placeholder={String(generationTimeouts[field])}
+                  defaultValue={endpoint?.timeouts?.[field]}
+                />
+              </label>
+            ))}
           </div>
         </details>
       )}

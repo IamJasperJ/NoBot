@@ -1,5 +1,6 @@
 import { Agent, type StreamFn } from '@earendil-works/pi-agent-core'
 import { type AssistantMessage, contentText } from '@earendil-works/pi-ai'
+import { maxGenerationTimeout } from '../../shared/endpoints.ts'
 import { DomainError } from '../i18n/index.ts'
 import type { GenerationPlan } from '../prompt/generation.ts'
 import { record, usesCompletionControls } from '../providers/compatibility.ts'
@@ -8,6 +9,7 @@ import type { ModelCatalog } from '../providers/models.ts'
 import { usageLink } from '../providers/oauth.ts'
 import { applyMessageNames, type PromptPolicy } from '../providers/prompt.ts'
 import { describeRequest } from '../providers/wire.ts'
+import type { GenerationDeadline } from './deadline.ts'
 import { type GenerationTrace, requestRejection } from './diagnostics.ts'
 
 // Each chat reuses one agent. Pi handles provider protocols and OAuth token refresh.
@@ -32,11 +34,12 @@ export function generationStream(
   { connection, transport, models, model }: Awaited<ReturnType<typeof connectModel>>,
   trace: GenerationTrace,
   onInvalid: (error: DomainError, status: number) => void,
-  onProgress?: () => void,
+  deadline?: GenerationDeadline,
 ) {
   const alternatives: Alternative[] = []
   // NoBot already budgets compatible requests. Pi's simplified API would reserve another 4096 tokens.
   const stream: StreamFn = (selected, context, options) => {
+    deadline?.request(plan.stream)
     const request = { ...options, ...plan.options, maxRetries: 0, ...(transport && { fetch: transport }) }
     if (plan.thinkingCeiling) selected = { ...selected, maxTokens: plan.thinkingCeiling }
     if (policy.structured)
@@ -49,7 +52,7 @@ export function generationStream(
     const adapter = usesCompletionControls(model)
       ? completionOptions(
           model,
-          { connection, alternatives, onInvalid, onProgress, transport, prefix, observer: trace },
+          { connection, alternatives, onInvalid, onProgress: deadline?.progress, transport, prefix, observer: trace },
           plan.completion,
         )
       : undefined
@@ -65,6 +68,8 @@ export function generationStream(
       if (!adapter) trace.sent(describeRequest(model, record(result) ?? {}, context.messages.at(-1)))
       return adapter?.onPayload?.(result) ?? result
     }
+    // Let the request deadline abort long waits before the SDK's independent default timeout.
+    if (adapter && model.timeouts) request.timeoutMs = maxGenerationTimeout * 1000
     return adapter
       ? models.stream(selected, context, { ...request, fetch: adapter.fetch, maxTokens: plan.budget.output })
       : models.streamSimple(selected, context, request)

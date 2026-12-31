@@ -12,6 +12,7 @@ import { completionPayload } from '../src/providers/completions.ts'
 import { createVault } from '../src/providers/credentials.ts'
 import { endpointInput } from '../src/providers/endpoints.ts'
 import { createCatalog } from '../src/providers/models.ts'
+import { sharedModels } from '../src/providers/shared.ts'
 import { ChatSession } from '../src/runtime/session.ts'
 import { createWorkspace } from '../src/server/workspace.ts'
 
@@ -94,6 +95,35 @@ test('Compatible API keys normalize the operation once for discovery and actual 
     await api(key, 'PUT', { baseUrl: host + suffix, apiKey: 'sk-test-value' }, 400)
   await api('/providers/anthropic/key', 'PUT', { baseUrl: `${host}/models`, apiKey: 'sk-test-native' })
   assert.equal((await store.catalog.providerConfig('anthropic')).baseUrl, `${host}/models`)
+})
+
+test('Timeout overrides follow the saved connection for both direct and published model requests', async (t) => {
+  const { api, host, store } = await fixture(t)
+  const base = { name: 'Timeouts', baseUrl: host, auth: 'none' }
+  for (const timeouts of [{ first: 0 }, { idle: 3601 }, { buffered: 2.5 }, { first: '1' }, { unknown: 1 }, null])
+    await api('/endpoints', 'POST', { ...base, timeouts }, 400)
+
+  const ep = await api('/endpoints', 'POST', base, 201)
+  const route = `/endpoints/${ep.id}`
+  const model = `${ep.id}/demo`
+  assert.equal(store.catalog.resolveModel(model).timeouts, undefined)
+  const shared = sharedModels(store.catalog.vault)
+  const { id } = await shared.publish({ endpoint: ep.id, revision: ep.revision, name: 'Published', model: 'demo' })
+  const member = createCatalog((await fixture(t)).store.catalog.vault, { shared, restricted: true })
+  const timeouts = { first: 1, idle: 90, buffered: 3600 }
+  const saved = await api(route, 'PUT', { ...base, revision: ep.revision, timeouts })
+  assert.deepEqual((await api('/providers', 'GET')).endpoints[0].timeouts, timeouts)
+  assert.deepEqual((await store.catalog.modelRequest(model)).model.timeouts, timeouts)
+  assert.deepEqual((await member.modelRequest(`shared/${id}`)).model.timeouts, timeouts)
+  assert.equal(member.resolveModel('compatible/demo').timeouts, undefined)
+
+  const retained = await api(route, 'PUT', { ...base, revision: saved.revision })
+  assert.deepEqual(retained.timeouts, timeouts)
+  const partial = await api(route, 'PUT', { ...base, revision: retained.revision, timeouts: { idle: 45 } })
+  assert.deepEqual(member.resolveModel(`shared/${id}`).timeouts, { idle: 45 })
+  const reset = await api(route, 'PUT', { ...base, revision: partial.revision, timeouts: {} })
+  assert.equal(reset.timeouts, undefined)
+  assert.equal(member.resolveModel(`shared/${id}`).timeouts, undefined)
 })
 
 test('Output length aliases cannot bypass the shared request budget or mask the active field', async (t) => {

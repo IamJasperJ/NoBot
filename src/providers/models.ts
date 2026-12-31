@@ -7,6 +7,7 @@ import { openaiProvider } from '@earendil-works/pi-ai/providers/openai'
 import { openaiCodexProvider } from '@earendil-works/pi-ai/providers/openai-codex'
 import {
   endpointBase,
+  type GenerationTimeouts,
   type ModelCapacity,
   type ModelCompatibility,
   type ModelInfo,
@@ -34,6 +35,7 @@ export function supportsLogin(id: string) {
 export type ResolvedModel = Model<Api> &
   ModelCapacity & {
     connectionProtocol?: ModelCompatibility['protocol']
+    timeouts?: GenerationTimeouts
     requestFields?: RequestFields
     published?: boolean
     capacityInfo?: ModelInfo
@@ -149,7 +151,11 @@ export function createCatalog(
         api: 'openai-completions',
         baseUrl: '',
         reasoning,
-        ...(profile && { requestFields: { body: profile.body, omit: profile.omit }, published: !!publication }),
+        ...(profile && {
+          requestFields: { body: profile.body, omit: profile.omit },
+          published: !!publication,
+          timeouts: profile.timeouts,
+        }),
         ...(!publication && { capacityInfo: info }),
         input: compatibility.input === 'text' ? ['text'] : ['text', 'image'],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },

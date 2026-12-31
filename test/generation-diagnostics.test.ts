@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
 import { progress } from '../shared/generation.ts'
 import { ChatStore } from '../src/chats/store.ts'
+import { endpointInput } from '../src/providers/endpoints.ts'
 import { saveKey } from '../src/providers/models.ts'
 import { createWorkspace } from '../src/server/workspace.ts'
 
@@ -161,6 +162,53 @@ test('Non-streaming responses keep their actual status and separate invalid form
     assert.doesNotMatch(JSON.stringify([run.state.error, ...logs]), secret)
   }
   assert.equal(fetch.mock.callCount(), 2)
+})
+
+test('First output and complete response use independent deadlines with no retry or partial save', async (t) => {
+  for (const [phase, seconds, override] of [
+    ['first', 120, false],
+    ['buffered', 300, false],
+    ['first', 7, true],
+    ['buffered', 9, true],
+  ] as const) {
+    await t.test(`${phase} after ${seconds}s`, async (t) => {
+      const streaming = phase === 'first'
+      const { store, chat, jobs, fetch, logs } = await setup(t, () => {
+        t.mock.timers.tick(seconds * 1000 - 1)
+        assert.equal(run.state.phase, 'writing')
+        t.mock.timers.tick(1)
+        return streaming ? stream({ content: 'too late' }) : Response.json({ choices: [] })
+      })
+      const endpoint = await store.catalog.endpoints.saveEndpoint(
+        endpointInput.parse({
+          name: `Mock ${phase} ${seconds}`,
+          baseUrl: 'https://mock.invalid',
+          auth: 'none',
+          timeouts: override ? { [phase]: seconds } : undefined,
+        }),
+      )
+      const preset = store.prompts.create({ ...store.prompts.get('tavern').preset, completion: { stream: streaming } })
+      const current = store.configure(chat, { promptPreset: preset.id, model: `${endpoint.id}/demo` })
+      t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+      t.mock.method(performance, 'now', () => Date.now())
+      const run = jobs.start(current, { type: 'follow' })
+      await run.finished
+      const state = progress.parse(run.state)
+      const timeout = { phase, seconds }
+      assert.equal(fetch.mock.callCount(), 1)
+      assert.partialDeepStrictEqual(state.diagnostic, {
+        code: 'GENERATION_TIMEOUT',
+        timeout,
+        elapsedMs: seconds * 1000,
+        sent: { stream: streaming },
+      })
+      assert.deepEqual(JSON.parse(logs[0]!).timeout, timeout)
+      assert.match(state.error!, streaming ? /首次流式输出/ : /非流式请求/)
+      assert.ok(state.error!.includes(String(seconds)))
+      assert.equal(state.saved, false)
+      assert.deepEqual(store.cursor(chat.id), current)
+    })
+  }
 })
 
 test('A failed reply filter records only the received length and never saves the draft', async (t) => {

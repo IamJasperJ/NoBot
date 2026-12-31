@@ -1,6 +1,56 @@
 import assert from 'node:assert/strict'
+import { json } from 'node:stream/consumers'
 import { test } from 'node:test'
 import { apiFetch, fixture } from './fixture.mjs'
+
+test('The main streaming control changes the saved request independently of the device display preference', async (t) => {
+  const requests = []
+  const { page, base, post } = await fixture(t, async (req, res) => {
+    const { stream } = await json(req)
+    requests.push(stream)
+    const reply = { role: 'assistant', content: stream ? 'Streaming reply' : 'Buffered reply' }
+    if (stream) {
+      const chunk = { choices: [{ index: 0, delta: reply, finish_reason: 'stop' }] }
+      res
+        .writeHead(200, { 'content-type': 'text/event-stream' })
+        .end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`)
+    } else {
+      const data = { choices: [{ index: 0, message: reply, finish_reason: 'stop' }] }
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(data))
+    }
+  })
+  const preset = await post('/prompt-presets/import', {
+    source: { name: 'Buffered', stream_openai: false, main_prompt: 'Hello' },
+  })
+  await post('/worlds/1/chats', { roster: { actors: [], muted: [] }, options: { promptPreset: preset.id } })
+  const nav = (name) => page.locator('nav').getByRole('button', { name, exact: true }).click()
+  const submit = async (text, answer) => {
+    await page.locator('textarea.draft').fill(text)
+    await page.getByRole('button', { name: '发送', exact: true }).click()
+    await page.locator('article[data-id] .prose').filter({ hasText: answer }).waitFor()
+  }
+  const stream = page.getByLabel('向服务端请求流式响应')
+  await page.goto(base)
+  await nav('生成设置')
+  await page.getByText('当前模型固定使用流式请求，预设中的选择会保留。').waitFor()
+  assert.equal(await stream.isDisabled(), true)
+  assert.equal(await stream.isChecked(), true)
+
+  await post('/app-settings', { model: 'compatible/test' }, 'PATCH')
+  await page.reload()
+  await submit('First', 'Buffered reply')
+  await nav('用户设置')
+  await page.getByLabel('逐段显示回复').uncheck()
+  await nav('生成设置')
+  assert.equal(await stream.isChecked(), false)
+  await stream.check()
+  await page.getByText('本设备已在用户设置中关闭「逐段显示回复」。').waitFor()
+  await page.getByRole('button', { name: '保存预设', exact: true }).click()
+  await page.getByText('预设已更新', { exact: true }).waitFor()
+  await nav('生成设置')
+  await submit('Second', 'Streaming reply')
+  assert.deepEqual(requests, [false, true])
+})
 
 test('Sampler values, prompt blocks and lore scanning survive drawer changes and feed the actual preview', async (t) => {
   const { page, base, post } = await fixture(t)

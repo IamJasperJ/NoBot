@@ -239,6 +239,7 @@ export function Preferences({ look, ...props }: PanelProps & { look: Look }) {
               change={(enter) => change({ enter })}
             />
             {toggle('stream', t('逐段显示回复'))}
+            <small>{t('仅影响本设备的显示方式。流式请求请在「生成设置」中调整。')}</small>
             {toggle('follow', t('跟随最新回复'))}
           </div>
           <h3 className="standout">{t('生成默认值')}</h3>

@@ -1,6 +1,6 @@
 import { contentText, type Message, type SystemMessage } from '@earendil-works/pi-ai'
 import type { DraftRequest } from '../../shared/drafts.ts'
-import type { PromptInjection, WireResponse } from '../../shared/generation.ts'
+import type { PromptInjection, RequestTiming, WireResponse } from '../../shared/generation.ts'
 import type { PromptFilter } from '../../shared/prompt-channel.ts'
 import type { TextFile } from '../../shared/text-files.ts'
 import { imageRefs, type PlayerMessage } from '../chats/images.ts'
@@ -85,6 +85,7 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
   const { budget, unsupported } = generation
   const trigger = generationType(operation, input.retryMode)
   const plan = planPrompts(preset, operation, input.retryMode)
+  const loreStart = performance.now()
   const info = yield* prepareWorldInfo(round, index, {
     projectWorld: input.dialogue.projectWorld,
     injections,
@@ -110,6 +111,7 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
     maxContext: Math.max(1, budget.window - budget.output),
     enabled: plan.enabled,
   })
+  const loreMs = Math.round(performance.now() - loreStart)
   const result =
     task && (typeof task === 'string' || task.mode === 'raw')
       ? draftPrompt(round, task, info, input.player, input.hint)
@@ -277,6 +279,7 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
     }
   }
   return {
+    loreMs,
     render,
     state: input.promptState,
     policy,
@@ -311,6 +314,8 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
 type CompiledPrompt = Result<ReturnType<typeof compilePrompt>>
 export type PromptReport = Result<ReturnType<CompiledPrompt['render']>>['report'] & {
   speakerId?: string
+  timing?: RequestTiming
+  prefixComparison?: { shared: number; before: number; after: number }
   received?: WireResponse
   usage?: { inputTokens: number; outputTokens: number; cacheRead: number; cacheWrite: number; reasoningTokens?: number }
 }

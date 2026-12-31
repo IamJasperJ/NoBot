@@ -309,6 +309,13 @@ label:has(> input[type="checkbox"]) {
 .spread {
   justify-content: space-between;
 }
+.storage-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 label:has(> input[type="checkbox"]) {
   cursor: pointer;
   gap: 4px;

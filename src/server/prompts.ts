@@ -103,7 +103,9 @@ export function promptRoutes(app: Hono, services: Services) {
   })
   app.get(`${base}/messages/:id/prompts`, (c) => {
     const previous = z.enum(['true', 'false']).optional().parse(c.req.query('previous'))
-    return c.json(store.reports(cursor(c, services), id.parse(Number(c.req.param('id'))), previous === 'true'))
+    const request = z.coerce.number().int().positive().default(1).parse(c.req.query('request'))
+    c.header('Cache-Control', 'no-store')
+    return c.json(store.reports(cursor(c, services), id.parse(Number(c.req.param('id'))), previous === 'true', request))
   })
   app.get(`${base}/runs/:id/prompts`, (c) => {
     const job = jobs.find(cursor(c, services), uuid(c))

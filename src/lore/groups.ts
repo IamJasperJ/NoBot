@@ -10,7 +10,7 @@ export function groupNames(candidate: Candidate) {
 
 // An entry can belong to several inclusion groups. Check sticky effects and occupied groups first,
 // then select by match score, priority override, and weight.
-export function chooseGroups(
+export function* chooseGroups(
   candidates: Candidate[],
   occupied: Set<string>,
   sticky: Set<Candidate>,
@@ -40,7 +40,8 @@ export function chooseGroups(
       continue
     }
     if (group.some((item) => item.entry.useGroupScoring ?? useGroupScoring)) {
-      const scores = group.map((item) => matcher.match(item.entry, true))
+      const scores: number[] = []
+      for (const item of group) scores.push(yield* matcher.match(item.entry, true))
       const best = scores.reduce((n, score) => Math.max(n, score), 0)
       for (const [i, item] of group.entries())
         if ((item.entry.useGroupScoring ?? useGroupScoring) && scores[i]! < best) dropped.add(item)

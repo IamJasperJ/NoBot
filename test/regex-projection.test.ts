@@ -133,3 +133,33 @@ test('Cancelling queued and running projections never delivers a stale result to
   await Promise.all(tasks.slice(0, 2).map((p) => assert.rejects(p, { name: 'AbortError' })))
   assert.equal((await tasks[2])?.[0]?.text, 'seen2')
 })
+
+test('Repeated timeouts do not label later display rows, consume their expansion budget or enter the cache', async (t) => {
+  const { store, chat } = setup(t, 'Guide')
+  const slow = { ...rule, name: 'Slow rule', pattern: '^(a+)+$' }
+  const input = { ...line, text: `${'a'.repeat(90)}!` }
+  const project = createProjection([rule, slow], store.macros(chat).regex, true)
+  const result = await runSteps(project([input, input, line]), new AbortController().signal)
+  assert.deepEqual(
+    result.map((r) => r.error?.code),
+    ['REGEX_TIMEOUT', 'REGEX_TIMEOUT', undefined],
+  )
+  assert.equal(result[2]?.text, 'seen')
+  assert.equal(project([input]).next().done, false)
+  assert.equal(project([line]).next().done, true)
+})
+
+test('A rejected expansion only affects its own row and an unmatched role never compiles a broken macro', () => {
+  const budget = { remaining: 1 }
+  const project = createProjection([rule], undefined, true, budget)
+  const result = finish(project([{ ...line, text: 'abcabc' }, line]))
+  assert.equal(result[0]?.error?.code, 'REGEX_OUTPUT_LIMIT')
+  assert.deepEqual(result[1], { text: 'seen', growth: 1 })
+  assert.equal(budget.remaining, 0)
+  const invalid = { ...rule, replacement: '{{unknown}}', name: 'Invalid' }
+  const mixed = finish(createProjection([invalid], undefined, true)([line, { role: 'user', text: 'ok' }]))
+  assert.equal(mixed[0]?.error?.name, 'Invalid')
+  assert.deepEqual(mixed[1], { text: 'ok', growth: 0 })
+  const prompt = createProjection([{ ...invalid, scope: 'context' }])
+  assert.throws(() => finish(prompt([line, { role: 'user', text: 'ok' }])), { code: 'REGEX_MACRO' })
+})

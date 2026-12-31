@@ -29,6 +29,7 @@ import { promptRoutes } from './prompts.ts'
 import { quickReplyRoutes } from './quick-replies.ts'
 import { regexRoutes } from './regex.ts'
 import { settingsRoutes } from './settings.ts'
+import { storageRoutes } from './storage.ts'
 import { tavernImportRoutes } from './tavern-import.ts'
 import { themeRoutes } from './themes.ts'
 import { variableRoutes } from './variables.ts'
@@ -63,8 +64,9 @@ export function createWorkspace(store: ChatStore, downloader = createDownloader(
     const tab = c.req.header('x-nobot-tab')
     return tab === undefined ? next() : views.run(tabKey.parse(tab), next)
   })
+  storageRoutes(app, services, () => imageTasks.busy() || imports.busy())
   // Register bounded binary uploads before applying the standard workspace limit.
-  const closeImports = tavernImportRoutes(app, services)
+  const imports = tavernImportRoutes(app, services)
   cardImportRoutes(app, services)
   app.use('/api/*', limitBody('workspace', t))
   app.get('/api/message-frame', messageFrame)
@@ -95,7 +97,7 @@ export function createWorkspace(store: ChatStore, downloader = createDownloader(
   themeRoutes(app, services)
   pluginRoutes(app, plugins, services)
   mediaRoutes(app, services)
-  const stopImages = imageRoutes(app, plugins, services)
+  const imageTasks = imageRoutes(app, plugins, services)
   quickReplyRoutes(app, services)
   regexRoutes(app, services)
   variableRoutes(app, services)
@@ -117,11 +119,11 @@ export function createWorkspace(store: ChatStore, downloader = createDownloader(
     plugins,
     async close() {
       warmup.close()
-      stopImages()
+      imageTasks.close()
       views.close()
       panels.close()
       await Promise.all([jobs.close(), auth.stop(), store.files.drain()])
-      await closeImports()
+      await imports.close()
       cardImports.close()
       await plugins.close()
       store.close()

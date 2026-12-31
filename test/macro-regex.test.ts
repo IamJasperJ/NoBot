@@ -80,6 +80,7 @@ test('Global shorthand and JSON reads stay separate from regex captures on the m
   assert.equal(rules[0]?.view.problem, undefined)
   assert.ok(rules[0]?.rule)
   const snapshot = structuredClone(regex.snapshot!(new Set([ai])))
+  assert.deepEqual([...snapshot.names.keys()], [null, ai])
   for (const renderer of [regex, restoreRenderer(snapshot)]) {
     const replace = (text: string) => applyRules([rule], (transform) => transform('assistant', text, 0, ai), renderer)
     assert.equal(replace('a+b:abc'), '$1{{char}}|$<label>|$&|abc|abc|$')

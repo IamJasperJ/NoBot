@@ -143,6 +143,7 @@ export function tavernImports(file: string | null) {
       current.lifetime.abort()
       if (!busy) await discard()
     },
+    busy: () => busy,
     close: discard,
   }
 }

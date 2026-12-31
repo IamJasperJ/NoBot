@@ -199,16 +199,12 @@ export function chatMacros(db: DatabaseSync, chat?: ChatCursor, settings: Settin
     },
   })
   regex.cache = cacheFor(db)
-  regex.speakers = () => {
-    context ??= read()
-    return context.actors.map((actor) => actor.id)
-  }
   regex.snapshot = (ids) => {
     context ??= read()
-    const speakers = context.actors.map((actor) => actor.id)
-    const names = new Map([null, ...speakers, ...ids].map((id) => [id, environment(id)]))
+    // Each environment includes the whole cast for group macros. Only copy
+    // per-author environments for rows and card bindings in this request.
+    const names = new Map([null, ...ids].map((id) => [id, environment(id)]))
     return {
-      speakers,
       names,
       variables: shared().publicState(),
       now,

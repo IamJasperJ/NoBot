@@ -16,6 +16,7 @@ const queue = new WorkerQueue<AvatarInput, AvatarResult>({
 // A card and its chat can share the same in-flight conversion, even if one view closes.
 export function avatarThumbnails(store: ChatStore) {
   const cache = new Map<string, Promise<Uint8Array<ArrayBuffer>>>()
+  let revision = store.storage.imageRevision
   async function convert(id: string) {
     const file = store.databaseFile
     const input = file ? { file, id } : { bytes: store.images.get(id).body }
@@ -25,6 +26,10 @@ export function avatarThumbnails(store: ChatStore) {
   }
 
   return (id: string) => {
+    if (revision !== store.storage.imageRevision) {
+      cache.clear()
+      revision = store.storage.imageRevision
+    }
     const existing = cache.get(id)
     if (existing) cache.delete(id)
     const image =

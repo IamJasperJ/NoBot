@@ -162,3 +162,21 @@ test('A scene is refined once before rendering and a failed rewrite never sends 
   assert.equal(render.mock.callCount(), 1)
   assert.equal((await feed()).images[0]?.rounds[0]?.value, 'Moonlit lake')
 })
+
+test('Media cleanup cannot overlap a running image task', async (t) => {
+  const { backend, start, entered, gate } = await fixture(t)
+  const preview = await backend.store.storage.preview()
+  await start({ input: 'painting' })
+  await entered.promise
+  try {
+    const result = await backend.app.request('http://localhost/api/storage', {
+      method: 'DELETE',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ticket: preview.ticket }),
+    })
+    assert.equal(result.status, 409)
+  } finally {
+    gate.resolve()
+    await setImmediate()
+  }
+})

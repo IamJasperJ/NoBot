@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createSecretKey, type KeyObject, randomBytes, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import type { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -20,6 +20,7 @@ export function createVault(root?: string) {
     if (database) return database
     const db = openLocalDatabase('auth', root)
     db.exec(`
+    CREATE TABLE IF NOT EXISTS prompt_key (id INTEGER PRIMARY KEY CHECK(id=1), secret BLOB NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS installation (id INTEGER PRIMARY KEY, device TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS provider_keys(provider TEXT PRIMARY KEY, api_key TEXT NOT NULL, base_url TEXT) STRICT;
     CREATE TABLE IF NOT EXISTS endpoints (
@@ -46,6 +47,22 @@ export function createVault(root?: string) {
     db.exec('PRAGMA busy_timeout=0')
     database = db
     return db
+  }
+
+  // Comparison keys stay out of chat backups. Load once per account, only for persisted generations.
+  let comparison: KeyObject | undefined
+  async function promptKey() {
+    if (comparison) return comparison
+    const read = (db: DatabaseSync) => db.prepare('SELECT secret FROM prompt_key WHERE id=1').get()?.secret
+    const key =
+      read(openDatabase()) ??
+      (await write(undefined, (db) => {
+        db.prepare('INSERT OR IGNORE INTO prompt_key VALUES (1,?)').run(randomBytes(32))
+        return read(db)
+      }))
+    if (!(key instanceof Uint8Array) || key.length !== 32) throw new Error('Invalid prompt comparison key.')
+    comparison = createSecretKey(key)
+    return comparison
   }
 
   function getDeviceId(): string {
@@ -187,6 +204,7 @@ export function createVault(root?: string) {
     readProviderKey,
     setProviderKey,
     getDeviceId,
+    promptKey,
     close,
   }
 }

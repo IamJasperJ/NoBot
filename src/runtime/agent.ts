@@ -39,6 +39,7 @@ export function generationStream(
   const alternatives: Alternative[] = []
   // NoBot already budgets compatible requests. Pi's simplified API would reserve another 4096 tokens.
   const stream: StreamFn = (selected, context, options) => {
+    trace.dispatch()
     deadline?.request(plan.stream)
     const request = { ...options, ...plan.options, maxRetries: 0, ...(transport && { fetch: transport }) }
     if (plan.thinkingCeiling) selected = { ...selected, maxTokens: plan.thinkingCeiling }

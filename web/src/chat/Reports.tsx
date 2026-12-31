@@ -124,7 +124,7 @@ const counting = { local: '本地分词', mixed: '分词与估算', estimate: '�
 
 export function Diagnostics({ report }: { report: PromptReport }) {
   const t = useT()
-  const { usage, calibration } = report
+  const { usage, calibration, timing } = report
   const counts = usage && usageRows(summarizeUsage(usage, report.tokens))
   return (
     <>
@@ -146,6 +146,22 @@ export function Diagnostics({ report }: { report: PromptReport }) {
             ),
         )}
       {counts && !counts.input.length && !counts.output.length && <small>{t('未收到用量数据')}</small>}
+      {timing && (
+        <small>
+          {t('准备请求')} {timing.prepareMs} ms
+          {timing.loreMs !== undefined && ` (${t('其中世界书')} ${timing.loreMs} ms)`}
+          {' · '}
+          {t(
+            timing.receiveMs !== undefined
+              ? '等待首段'
+              : report.received?.format === 'json'
+                ? '等待完整回复'
+                : '等待模型',
+          )}{' '}
+          {timing.waitMs} ms
+          {timing.receiveMs !== undefined && ` · ${t('接收余下内容')} ${timing.receiveMs} ms`}
+        </small>
+      )}
       {report.stopUsage && (
         <small>
           {t('停止字符串')} · {t('本地匹配')} {report.stopUsage.local} · {t('发送给模型')} {report.stopUsage.sent}
@@ -261,6 +277,36 @@ function tokens(report: PromptReport) {
   return totals
 }
 
+function Prefix({ before, after }: { before: PromptReport; after: PromptReport }) {
+  const t = useT()
+  const diff = before.prefixComparison
+  if (!diff) return <small>{t('这两次请求没有可对照的消息摘要。')}</small>
+  const { shared } = diff
+  const source = (report: PromptReport, count: number) => {
+    if (shared === count) return t('消息结束')
+    const blocks = report.placements.filter((p) => p.message === shared)
+    return (
+      [...new Set(blocks.map((p) => (p.id === 'lore' ? t('世界书') : p.label || p.id)))].join(' / ') ||
+      t('对话或工具消息')
+    )
+  }
+  return (
+    <div className="history-coverage">
+      <strong>
+        {t('相同前缀消息数')} · {shared}
+      </strong>
+      {shared === diff.before && shared === diff.after ? (
+        <small>{t('消息序列相同。')}</small>
+      ) : (
+        <small>
+          {t('首处差异')} #{shared + 1} · {source(before, diff.before)} → {source(after, diff.after)}
+        </small>
+      )}
+      <small>{t('按组装后的消息逐条比较，不含模型参数和工具定义。缓存命中以服务商回报为准。')}</small>
+    </div>
+  )
+}
+
 function Compare({ before, after }: { before: PromptReport; after: PromptReport }) {
   const t = useT()
   const a = tokens(before),
@@ -269,6 +315,11 @@ function Compare({ before, after }: { before: PromptReport; after: PromptReport 
   return (
     <section className="stack">
       <strong>{t('上一回复 → 当前回复')}</strong>
+      <small>
+        {t('预设')} · {before.presetName || before.preset} v{before.revision} → {after.presetName || after.preset} v
+        {after.revision}
+      </small>
+      <Prefix before={before} after={after} />
       <div>
         {t('预计输入')} · {before.tokens} → {after.tokens} tokens
       </div>
@@ -347,13 +398,13 @@ export function Reports({ chat, source }: { chat: Chat; source: ReportSource }) 
       ? `${chatPath(chat)}/runs/${source.runId}/prompts`
       : `${chatPath(chat)}/messages/${source.messageId}/prompts`
   const query = (previous: boolean) => ({
-    queryKey: ['report', instance, path, chat.cursor.revision, previous],
+    queryKey: ['report', instance, path, chat.cursor.revision, previous ? index + 1 : 0],
     enabled: !previous || (messageId !== undefined && compare),
     gcTime: 0,
     staleTime: Infinity,
     retry: false,
     queryFn: ({ signal }: { signal: AbortSignal }) =>
-      request<PromptReport[]>(previous ? `${path}?previous=true` : path, 'GET', undefined, signal),
+      request<PromptReport[]>(previous ? `${path}?previous=true&request=${index + 1}` : path, 'GET', undefined, signal),
   })
   const current = useQuery(query(false))
   const prior = useQuery(query(true))

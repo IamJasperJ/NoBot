@@ -148,7 +148,9 @@ test('Image drafts support paste, drop, retry and chat-local removal without los
       { type, data: file.buffer.toString('base64') },
     )
   await draft.fill('Keep me')
-  await page.route('**/api/images', (r) => r.fulfill({ status: 503, json: { error: 'offline' } }), { times: 1 })
+  await page.route('**/api/images?purpose=draft', (r) => r.fulfill({ status: 503, json: { error: 'offline' } }), {
+    times: 1,
+  })
   await add('paste', first)
   await button('重试上传').waitFor()
   assert.ok(await button('发送').isDisabled())

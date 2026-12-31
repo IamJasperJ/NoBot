@@ -1,5 +1,8 @@
-import { type Context, createContext, Script } from 'node:vm'
+import { DomainError } from '../i18n/index.ts'
+import { compute, type Steps } from '../prompt/work.ts'
+import { WorkerQueue } from '../runtime/worker-queue.ts'
 import { LiteralIndex } from './keyword-index.ts'
+import { evaluatePattern, type PatternQuery } from './pattern.ts'
 import type { LoreSettings } from './settings.ts'
 import type { LoreEntry } from './store.ts'
 
@@ -13,10 +16,14 @@ export interface ScanFields {
   injected?: string
 }
 
-type BufferText = { raw: string; exact?: LiteralIndex; lower?: LiteralIndex }
+type BufferText = { raw: string; exact?: LiteralIndex; lower?: LiteralIndex; matches?: Map<RegExp, boolean> }
+const queue = new WorkerQueue<PatternQuery, boolean | null>({
+  url: new URL('./pattern-worker.ts', import.meta.url),
+  timeout: 5000,
+  busy: 'REGEX_BUSY',
+  failed: 'REGEX_WORKER_FAILED',
+})
 
-// Pass patterns as data to a fixed script. Bound complex regexes per match and per scan.
-const testPattern = new Script('pattern.lastIndex = 0; pattern.test(input)')
 export function patternFor(key: string) {
   const parts = /^\/(.+)\/([gimsuy]*)$/s.exec(key)
   if (!parts || /(^|[^\\])\//.test(parts[1]!)) return null
@@ -27,47 +34,22 @@ export function patternFor(key: string) {
   }
 }
 
-class PatternMatcher {
-  private compiled = new Map<string, RegExp | null>()
-  private context?: Context
-  private remaining = 40
-  private failed = new Set<string>()
-  test(key: string, input: string, explicit: boolean, sensitive: boolean) {
-    const cacheKey = explicit ? `${sensitive ? 'case' : 'fold'}/${key}` : key
-    let pattern = this.compiled.get(cacheKey)
-    if (pattern === undefined) {
-      pattern = patternFor(key)
-      if (!pattern && explicit && !key.startsWith('/')) {
-        try {
-          pattern = new RegExp(key, sensitive ? '' : 'i')
-        } catch {
-          pattern = null
-        }
-      }
-      this.compiled.set(cacheKey, pattern)
-    }
-    if (!pattern) return undefined
-    // Short patterns without repetition, alternatives, or backreferences can skip the VM timer.
-    if (pattern.source.length <= 256 && !/[+*?{}()|\\]/.test(pattern.source)) {
-      pattern.lastIndex = 0
-      return pattern.test(input)
-    }
-    if (this.remaining <= 0 || this.failed.has(key)) return null
-    this.context ??= createContext({}, { codeGeneration: { strings: false, wasm: false } })
-    this.context.pattern = pattern
-    this.context.input = input
-    const start = performance.now()
-    try {
-      return testPattern.runInContext(this.context, {
-        timeout: Math.max(1, Math.min(12, Math.ceil(this.remaining))),
-      }) as boolean
-    } catch {
-      this.failed.add(key)
-      return null
-    } finally {
-      this.remaining -= performance.now() - start
-    }
+function* testPattern(pattern: RegExp, buffer: BufferText): Steps<boolean | null> {
+  // Simple bounded patterns have no unbounded repetitions or backreferences.
+  if (pattern.source.length <= 256 && !/[+*?{}()|\\]/.test(pattern.source)) {
+    pattern.lastIndex = 0
+    return pattern.test(buffer.raw)
   }
+  buffer.matches ??= new Map()
+  const cached = buffer.matches.get(pattern)
+  if (cached !== undefined) return cached
+  const query = { pattern, input: buffer.raw }
+  const match = yield* compute(
+    () => evaluatePattern(query),
+    (signal) => queue.submit(query, signal),
+  )
+  if (match !== null) buffer.matches.set(pattern, match)
+  return match
 }
 
 const separator = '\n\x01'
@@ -85,7 +67,7 @@ function fieldMask(entry: LoreEntry) {
 // Scan only visible messages and fields, newest message first.
 // Separate messages so a literal key cannot span adjacent lines of dialogue.
 export class LoreMatcher {
-  private patterns = new PatternMatcher()
+  private patterns = new Map<string, RegExp | null>()
   private buffers = new Map<number, BufferText>()
   private fields: (string | undefined)[]
   private recent: string[]
@@ -118,7 +100,7 @@ export class LoreMatcher {
     this.extra = extra
   }
 
-  private buffer(entry: LoreEntry) {
+  private buffer(entry: LoreEntry): BufferText {
     const depth = entry.scanDepth ?? this.depth
     const mask = fieldMask(entry)
     const id = depth * 64 + mask
@@ -137,44 +119,79 @@ export class LoreMatcher {
     return value
   }
 
-  // Group scoring needs every match. Ordinary activation can stop at the first primary match.
-  match(entry: LoreEntry, scoring = false) {
-    const buffer: BufferText = this.buffer(entry)
+  private pattern(key: string, explicit: boolean, sensitive: boolean) {
+    const cacheKey = explicit ? `${sensitive ? 'case' : 'fold'}/${key}` : key
+    const known = this.patterns.get(cacheKey)
+    if (known !== undefined) return known
+    let value = patternFor(key)
+    if (!value && explicit && !key.startsWith('/')) {
+      try {
+        value = new RegExp(key, sensitive ? '' : 'i')
+      } catch {
+        value = null
+      }
+    }
+    this.patterns.set(cacheKey, value)
+    return value
+  }
+
+  private expandKey(key: string) {
+    return key.includes('{{') || key.includes('<') ? this.expand(key).trim() : key
+  }
+
+  // An OR needs one hit; an AND needs one miss to disprove it. Only group scoring needs
+  // every hit. Fail the scan when an interrupted evaluation could still change the decision.
+  private *count(entry: LoreEntry, keys: readonly string[], mode: 'any' | 'all' | 'score'): Steps<number> {
+    const buffer = this.buffer(entry)
     const sensitive = entry.caseSensitive ?? this.settings.caseSensitive
     const whole = entry.matchWholeWords ?? this.settings.matchWholeWords
-    let timedOut = false
-    let invalid = false
-    const has = (key: string) => {
-      const raw = key.includes('{{') || key.includes('<') ? this.expand(key).trim() : key
-      if (!raw) return false
-      if (entry.useRegex === true || (entry.useRegex === undefined && raw.startsWith('/'))) {
-        const result = this.patterns.test(raw, buffer.raw, entry.useRegex === true, sensitive)
-        if (result === undefined && entry.useRegex) {
-          invalid = true
-          return false
+    // Validate the entire explicit V3 list before applying short-circuit evaluation.
+    const explicit = entry.useRegex
+      ? keys.map((key) => {
+          const raw = this.expandKey(key)
+          return raw ? this.pattern(raw, true, sensitive) : false
+        })
+      : undefined
+    if (explicit?.includes(null)) return 0
+    let hits = 0
+    let unknown = false
+    for (const [i, key] of keys.entries()) {
+      let result: boolean | null = false
+      if (explicit) {
+        const pattern = explicit[i]
+        if (pattern) result = yield* testPattern(pattern, buffer)
+      } else {
+        const raw = this.expandKey(key)
+        const pattern = entry.useRegex === undefined && raw.startsWith('/') ? this.pattern(raw, false, sensitive) : null
+        if (pattern) result = yield* testPattern(pattern, buffer)
+        else if (raw && sensitive) {
+          buffer.exact ??= new LiteralIndex(buffer.raw)
+          result = buffer.exact.matches(raw, whole)
+        } else if (raw) {
+          buffer.lower ??= new LiteralIndex(buffer.raw.toLowerCase())
+          result = buffer.lower.matches(raw.toLowerCase(), whole)
         }
-        if (result === null) timedOut = true
-        if (result !== undefined) return !!result
       }
-      if (sensitive) {
-        buffer.exact ??= new LiteralIndex(buffer.raw)
-        return buffer.exact.matches(raw, whole)
-      }
-      buffer.lower ??= new LiteralIndex(buffer.raw.toLowerCase())
-      return buffer.lower.matches(raw.toLowerCase(), whole)
+      if (result === null) unknown = true
+      else if (result) {
+        hits++
+        if (mode === 'any') return hits
+      } else if (mode === 'all') return 0
     }
-    let primary = 0
-    for (const key of entry.keys)
-      if (has(key)) {
-        primary++
-        if (!scoring && !entry.useRegex) break
-      }
-    if (timedOut) return -1
-    if (invalid) return 0
+    if (unknown)
+      throw new DomainError(
+        'LORE_REGEX_TIMEOUT',
+        {},
+        entry.title ? { label: '世界书条目', name: entry.title } : undefined,
+      )
+    return hits
+  }
+
+  *match(entry: LoreEntry, scoring = false): Steps<number> {
+    const primary = yield* this.count(entry, entry.keys, scoring ? 'score' : 'any')
     if (!primary || !entry.secondary.length || entry.useRegex) return primary
-    let secondary = 0
-    for (const key of entry.secondary) if (has(key)) secondary++
-    if (timedOut) return -1
+    const requireAll = entry.logic === 'all' || entry.logic === 'notAll'
+    const secondary = yield* this.count(entry, entry.secondary, scoring ? 'score' : requireAll ? 'all' : 'any')
     const all = secondary === entry.secondary.length
     switch (entry.logic) {
       case 'all':

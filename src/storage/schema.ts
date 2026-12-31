@@ -20,6 +20,7 @@ import { regexSchema } from '../regex/schema.ts'
 import { variableSchema } from '../variables/schema.ts'
 import { DEFAULT_WORLD_ID } from '../worlds/world.ts'
 import { transaction } from './database.ts'
+import { mediaSchema } from './media.ts'
 import { modelLibrarySchema } from './model-library.ts'
 
 // Initialize the core tables and default world only in an empty database. Existing chats can add feature tables.
@@ -94,6 +95,7 @@ const auxiliarySchema =
   ) STRICT;
   CREATE INDEX IF NOT EXISTS plugin_profile_usage ON plugin_profiles(plugin,length(CAST(payload AS BLOB)),id);` +
   clipSchema +
+  mediaSchema +
   importReceiptSchema +
   readIndexes +
   personaCandidateSchema +

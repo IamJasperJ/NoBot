@@ -7,6 +7,7 @@ import { config, type Look, readingSpacing } from './appearance.ts'
 import { IconButton } from './IconButton.tsx'
 import { useT } from './i18n.ts'
 import { Choice, Drawer, readJSON, saveJSON, Toggle } from './settings/controls.tsx'
+import { Storage } from './settings/Storage.tsx'
 import { TavernImport } from './settings/TavernImport.tsx'
 import { ThemePicker } from './themes/ThemePicker.tsx'
 
@@ -91,6 +92,7 @@ export function Preferences({ look, ...props }: PanelProps & { look: Look }) {
   const [query, search] = useState('')
   const matches = (...keys: string[]) => keys.some((key) => t(key).toLowerCase().includes(query.trim().toLowerCase()))
   const migration = matches('数据管理', '从 SillyTavern 迁移', '备份 ZIP', '导入会话')
+  const storage = matches('数据管理', '存储管理', '清理未引用的媒体', '图片', '音视频', '文本附件', '恢复版本数据')
   const theme = matches(
     'UI 主题',
     '自定义 CSS',
@@ -156,7 +158,12 @@ export function Preferences({ look, ...props }: PanelProps & { look: Look }) {
         <summary>{t('从 SillyTavern 迁移')}</summary>
         <TavernImport {...props} />
       </details>
-      {!theme && !people && !messages && !migration && <small>{t('没有匹配的设置')}</small>}
+      {storage && (
+        <Drawer title={t('存储管理')}>
+          <Storage {...props} />
+        </Drawer>
+      )}
+      {!theme && !people && !messages && !migration && !storage && <small>{t('没有匹配的设置')}</small>}
       <div className="prefs-grid">
         <section className="stack" hidden={!theme}>
           <h3 className="standout spread">
@@ -312,7 +319,7 @@ export function Backgrounds({ look, onError }: { look: Look; onError: PanelProps
   async function upload(file: File) {
     setPending(true)
     try {
-      const image = await request<{ url: string }>('/images', 'POST', file)
+      const image = await request<{ url: string }>('/images?purpose=wallpaper', 'POST', file)
       look.change({ wallpaper: 'custom', custom: config.shape.custom.unwrap().parse(image.url) })
     } catch (e) {
       onError(e)

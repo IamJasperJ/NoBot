@@ -1,4 +1,17 @@
 export const chatEn = {
+  其中世界书: 'including world info',
+  等待首段: 'First output',
+  等待完整回复: 'Complete response',
+  等待模型: 'Model wait',
+  接收余下内容: 'Remaining stream',
+  '这两次请求没有可对照的消息摘要。': 'No comparable message fingerprints for these requests.',
+  消息结束: 'End of messages',
+  对话或工具消息: 'Dialogue or tool message',
+  相同前缀消息数: 'Shared leading messages',
+  '消息序列相同。': 'The message sequences match.',
+  首处差异: 'First difference',
+  '按组装后的消息逐条比较，不含模型参数和工具定义。缓存命中以服务商回报为准。':
+    'Compares assembled messages in order, excluding model parameters and tool definitions. Only the provider reports actual cache hits.',
   扫描轮数: 'Scan passes',
   激活预算: 'Activation budget',
   已触及激活预算: 'Activation budget reached',

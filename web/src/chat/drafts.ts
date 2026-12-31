@@ -2,7 +2,8 @@ import { useState, useSyncExternalStore } from 'react'
 
 import { z } from 'zod'
 import type { Session } from '../../../shared/accounts.ts'
-import { playerContent } from '../../../shared/images.ts'
+import { imageUrl, playerContent } from '../../../shared/images.ts'
+import { request } from '../api.ts'
 
 const draft = z.strictObject({ ...playerContent, mode: z.enum(['ask', 'player', 'narrator', 'comment']) })
 export type Draft = z.infer<typeof draft>
@@ -10,8 +11,37 @@ export type Mode = Draft['mode']
 export const drafts = new Map<number, Draft>()
 const empty: Draft = { mode: 'ask', text: '' }
 
+// Each upload owns one server-side hold. Only an explicit removal or successful
+// send releases it. A disconnected tab must not expose another device's draft.
+const holds = new Map<string, string[]>()
+export function holdDraftImage(url: string, ticket: string) {
+  const list = holds.get(url) ?? []
+  list.push(ticket)
+  holds.set(url, list)
+}
+
+function releaseRemoved(previous?: string[], next?: string[]) {
+  if (!previous || previous === next) return
+  const retained = next?.slice() ?? []
+  for (const url of previous) {
+    const index = retained.indexOf(url)
+    if (index !== -1) {
+      retained.splice(index, 1)
+      continue
+    }
+    const tickets = holds.get(url)
+    const ticket = tickets?.pop()
+    if (!tickets?.length) holds.delete(url)
+    if (ticket)
+      void request(`/images/drafts/${ticket}`, 'DELETE').catch(() =>
+        console.warn('Could not release draft image protection.'),
+      )
+  }
+}
+
 const sending = new WeakSet<Draft>()
 const tabDrafts = z.strictObject({
+  holds: z.array(z.tuple([imageUrl, z.array(z.string().uuid())])).optional(),
   session: z.string(),
   account: z.string(),
   entries: z.array(z.tuple([z.number().int().positive(), draft])),
@@ -28,6 +58,7 @@ export function bindDrafts(session?: Session) {
     if (raw) {
       const saved = tabDrafts.parse(JSON.parse(raw))
       if (saved.account === session.account.id && saved.session === session.id) {
+        for (const [url, tickets] of saved.holds ?? []) holds.set(url, tickets)
         for (const [id, entry] of saved.entries) drafts.set(id, entry)
       }
     }
@@ -41,7 +72,10 @@ export function bindDrafts(session?: Session) {
       const entries = Array.from(drafts).filter(([, entry]) => !sending.has(entry))
       try {
         if (entries.length)
-          sessionStorage.setItem(key, JSON.stringify({ account: session.account.id, session: session.id, entries }))
+          sessionStorage.setItem(
+            key,
+            JSON.stringify({ account: session.account.id, session: session.id, entries, holds: [...holds] }),
+          )
         else sessionStorage.removeItem(key)
       } catch {
         console.warn('Could not save tab drafts.')
@@ -64,6 +98,7 @@ function createDraft(id: number) {
     return value === outgoing ? empty : value
   }
   function write(text: string, mode: Mode = 'ask', images = visible().images, files = visible().files) {
+    if (value !== outgoing) releaseRemoved(value.images, images)
     value = { text, mode, images: images?.length ? images : undefined, files: files?.length ? files : undefined }
     if (text || mode !== 'ask' || value.images || value.files) drafts.set(id, value)
     else drafts.delete(id)
@@ -93,6 +128,7 @@ function createDraft(id: number) {
       const original = outgoing
       outgoing = undefined
       if (original) sending.delete(original)
+      if (original && value !== original) releaseRemoved(original.images)
       if (original && saved) clear(original)
       emit()
     },

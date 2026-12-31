@@ -152,7 +152,7 @@ export async function prepareInstance(
         secret: (name) => secrets.get(name),
         saveImage: (data) => {
           signal.throwIfAborted()
-          return store.images.add(Buffer.from(data.buffer, data.byteOffset, data.byteLength))
+          return store.images.add(Buffer.from(data.buffer, data.byteOffset, data.byteLength), true)
         },
         action: (id, handler) => {
           check()

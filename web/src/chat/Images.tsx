@@ -22,6 +22,7 @@ import { type PanelProps, request } from '../api.ts'
 import { IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
 import { safeMode } from '../themes/sheet.ts'
+import { holdDraftImage } from './drafts.ts'
 import './images.css'
 
 type GalleryItem = string | { frame: string }
@@ -222,8 +223,16 @@ export function useImageUpload({ images = [], disabled, change, notify, onError 
       try {
         const body = await prepare(file, t)
         if (signal.aborted) return
-        const { url } = await request<{ url: string }>('/images', 'POST', body, signal)
-        if (!signal.aborted) uploaded(url)
+        const { url, ticket } = await request<{ url: string; ticket: string }>(
+          '/images?purpose=draft',
+          'POST',
+          body,
+          signal,
+        )
+        if (!signal.aborted) {
+          holdDraftImage(url, ticket)
+          uploaded(url)
+        }
       } catch (error) {
         if (!signal.aborted) reject(error)
       }

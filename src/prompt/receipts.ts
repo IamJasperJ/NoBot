@@ -3,6 +3,7 @@ import { ancestors, segments } from '../chats/branch-path.ts'
 import type { ChatCursor } from '../chats/store.ts'
 import { floorOf } from '../play/floors.ts'
 import type { PromptReport } from './compile.ts'
+import { decodeReport, encodeReport } from './prefix.ts'
 
 // Both views use the same public-message lifecycle. Only preset projections are portable to another chat.
 function dialogueSchema(table: 'prompt_dialogue' | 'script_dialogue') {
@@ -77,13 +78,12 @@ export function saveReports(db: DatabaseSync, chat: number, id: number, reports:
   if (!reports?.length) return
   const insert = db.prepare(`INSERT INTO prompt_receipts(message_id,chat_id,request,included,trigger,report)
     SELECT ?,?,coalesce(max(request),0)+1,?,?,? FROM prompt_receipts WHERE message_id=?`)
-  for (const report of reports)
-    insert.run(id, chat, report.includedMessages, report.trigger, JSON.stringify(report), id)
+  for (const report of reports) insert.run(id, chat, report.includedMessages, report.trigger, encodeReport(report), id)
 }
 
 // Require a visible anchor even when looking up an earlier request. Branch siblings are never candidates.
-export function readReports(db: DatabaseSync, chat: ChatCursor, id: number, previous = false) {
-  return db
+export function readReports(db: DatabaseSync, chat: ChatCursor, id: number, previous = false, request = 1) {
+  const rows = db
     .prepare(`${segments},
     anchor AS (
       SELECT id FROM messages WHERE chat_id=$chat AND id=$id AND excluded=0
@@ -98,5 +98,14 @@ export function readReports(db: DatabaseSync, chat: ChatCursor, id: number, prev
     SELECT r.report FROM target t CROSS JOIN prompt_receipts r ON r.message_id=t.message_id
     WHERE r.chat_id=$chat ORDER BY r.request`)
     .all({ chat: chat.id, world: chat.worldId, leaf: chat.leaf, id })
-    .map((row) => JSON.parse(String(row.report)) as PromptReport)
+  // Compare only after the visible anchor and its predecessor have both been validated.
+  const current =
+    previous && rows.length
+      ? db
+          .prepare(
+            "SELECT json_extract(report,'$._prefix') tags FROM prompt_receipts WHERE message_id=? AND request=? AND chat_id=?",
+          )
+          .get(id, request, chat.id)?.tags
+      : undefined
+  return rows.map((row) => decodeReport(String(row.report), current))
 }

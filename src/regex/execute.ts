@@ -11,38 +11,22 @@ export type Projected = {
   error?: { code: ErrorCode; name?: string; origin: 'chat' | 'card' | 'preset' | 'global' }
 }
 
-// Retain completed rows on interruption. A failing history rule aborts the request.
-// A display failure affects only its row; repeated timeouts stop the bounded batch.
+// Each display row succeeds or fails atomically. A failed context projection
+// stops at the exact rule so no incomplete prompt can reach the model.
 export function execute({ rules, lines, bindings, display }: ProjectionRequest) {
+  const program = ruleProjector(rules, bindings && restoreRenderer(bindings))
   const output: Projected[] = []
-  let projector: ReturnType<typeof ruleProjector> | undefined
-  let timeouts = 0
-  while (output.length < lines.length) {
-    const start = output.length
+  for (const row of lines) {
+    const before = program.remaining
     try {
-      projector ??= ruleProjector(rules, bindings && restoreRenderer(bindings))
-      const program = projector
-      const pages = program.rows(lines.length - start, (apply, i) => {
-        const row = lines[start + i]!
-        const before = program.remaining
-        const text = apply(row.role, row.text, row.depth, row.speakerId, row.edited)
-        output.push({ text, growth: before - program.remaining })
-      })
-      for (const _ of pages) {
-        /* Each slice has a fresh VM deadline. */
-      }
+      const text = program.transform(row.role, row.text, row.depth, row.speakerId, row.edited)
+      output.push({ text, growth: before - program.remaining })
     } catch (cause) {
       if (!(cause instanceof DomainError)) throw cause
-      const rule = projector?.current
+      const rule = program.current
       const origin = rule && 'origin' in rule && rule.origin ? rule.origin : 'chat'
-      const error = { code: cause.code, origin, name: rule?.name } as const
-      const stop =
-        !display || !projector || projector.remaining < 0 || (cause.code === 'REGEX_TIMEOUT' && ++timeouts >= 2)
-      do {
-        const row = lines[output.length]
-        if (!row) throw cause
-        output.push({ text: row.text, growth: 0, error })
-      } while (stop && output.length < lines.length)
+      output.push({ text: row.text, growth: 0, error: { code: cause.code, origin, name: rule?.name } })
+      if (!display) break
     }
   }
   return output

@@ -202,7 +202,15 @@ export const wireResponse = z.strictObject({
     .optional(),
 })
 export type WireResponse = z.infer<typeof wireResponse>
+const requestTiming = z.strictObject({
+  prepareMs: count,
+  loreMs: count.optional(),
+  waitMs: count,
+  receiveMs: count.optional(),
+})
+export type RequestTiming = z.infer<typeof requestTiming>
 export const generationDiagnostic = z.strictObject({
+  timing: requestTiming.optional(),
   timeout: z
     .strictObject({
       phase: z.enum(['local', 'first', 'idle', 'buffered']),

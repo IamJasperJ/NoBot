@@ -90,6 +90,10 @@ export class ChatFiles {
     this.db = db
   }
 
+  get busy() {
+    return this.pending !== undefined
+  }
+
   async drain() {
     if (this.pending) await Promise.allSettled([this.pending])
   }

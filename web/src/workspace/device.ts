@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import type { ZodType } from 'zod'
 import { isImageUrl } from '../../../shared/images.ts'
 import { readDeviceSetting, storageKey } from '../accounts/session.ts'
-import type { Chat, PanelProps } from '../api.ts'
+import { type Chat, type PanelProps, request } from '../api.ts'
 import { useT } from '../i18n.ts'
 
 // Account-scoped UI preferences never contain chat text or variable values.
@@ -46,11 +46,13 @@ export function useBackground(chat: Chat | null, notify: PanelProps['notify']) {
       return { error: true }
     }
   }, [key, change])
-  function background(url?: string) {
+  async function background(url?: string) {
     if (!key || (url && !isImageUrl(url))) return
     try {
-      if (url) localStorage.setItem(storageKey(key), url)
-      else localStorage.removeItem(storageKey(key))
+      if (url) {
+        await request(`${url.slice('/api'.length)}/wallpaper`, 'POST')
+        localStorage.setItem(storageKey(key), url)
+      } else localStorage.removeItem(storageKey(key))
       setChange({ key, url })
       notify(t(url ? '已设置当前会话背景' : '已恢复默认背景'))
     } catch {

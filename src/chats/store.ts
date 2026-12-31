@@ -27,6 +27,8 @@ import { PromptStore } from '../prompt/store.ts'
 import { localCatalog, type ModelCatalog } from '../providers/models.ts'
 import { RegexStore } from '../regex/store.ts'
 import { openLocalDatabase, transaction } from '../storage/database.ts'
+import { StorageInventory } from '../storage/inventory.ts'
+import { MediaHolds } from '../storage/media.ts'
 import { ModelLibrary } from '../storage/model-library.ts'
 import { PluginSettingsStore } from '../storage/plugin-settings.ts'
 import { PreferenceStore } from '../storage/preferences.ts'
@@ -91,6 +93,8 @@ export class ChatStore {
   readonly regex: RegexStore
   readonly timeline: Timeline
   readonly generatedImages: GeneratedImages
+  readonly storage: StorageInventory
+  readonly mediaHolds: MediaHolds
   readonly images: ImageStore
   readonly clips: ClipStore
   readonly atlas: AtlasStore
@@ -129,6 +133,8 @@ export class ChatStore {
     this.regex = new RegexStore(db)
     this.timeline = new Timeline(db, this.hooks)
     this.generatedImages = new GeneratedImages(db)
+    this.storage = new StorageInventory(db)
+    this.mediaHolds = new MediaHolds(db)
     this.images = new ImageStore(db)
     this.clips = new ClipStore(db)
     this.atlas = new AtlasStore(db, this.hooks)
@@ -684,8 +690,8 @@ export class ChatStore {
     return restoreDialogue(this.db, rows, state)
   }
 
-  reports(chat: ChatCursor, id: number, previous = false) {
-    return readReports(this.db, chat, id, previous)
+  reports(chat: ChatCursor, id: number, previous = false, request = 1) {
+    return readReports(this.db, chat, id, previous, request)
   }
 
   recordReports(chat: ChatCursor, id: number, reply: Reply) {

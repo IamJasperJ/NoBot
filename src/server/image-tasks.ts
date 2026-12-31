@@ -259,8 +259,11 @@ export function imageRoutes(app: Hono, host: PluginHost, services: Services) {
     })
     return task
   }
-  return () => {
-    for (const job of jobs.values()) job.controller.abort()
-    jobs.clear()
+  return {
+    busy: () => [...jobs.values()].some(({ task }) => task.phase !== 'failed'),
+    close() {
+      for (const job of jobs.values()) job.controller.abort()
+      jobs.clear()
+    },
   }
 }

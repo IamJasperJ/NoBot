@@ -10,13 +10,15 @@ type Phase = Timeout['phase']
 export class GenerationDeadline {
   private readonly limits: Record<Phase, number>
   private readonly expire: (timeout: Timeout) => void
+  private readonly firstOutput?: () => void
   private phase: Phase | undefined = 'local'
   private until = 0
   private timer?: NodeJS.Timeout
 
-  constructor(overrides: GenerationTimeouts | undefined, expire: (timeout: Timeout) => void) {
+  constructor(overrides: GenerationTimeouts | undefined, expire: (timeout: Timeout) => void, firstOutput?: () => void) {
     this.limits = { local: 60, ...generationTimeouts, ...overrides }
     this.expire = expire
+    this.firstOutput = firstOutput
     this.local()
   }
 
@@ -39,6 +41,7 @@ export class GenerationDeadline {
   }
 
   progress = () => {
+    if (this.phase === 'first') this.firstOutput?.()
     if (this.phase === 'first' || this.phase === 'idle') this.arm('idle')
   }
 

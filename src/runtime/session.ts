@@ -19,6 +19,7 @@ import { prepareRound } from '../prompt/context.ts'
 import { selectHistory } from '../prompt/customize.ts'
 import { generationSteps } from '../prompt/generation.ts'
 import { isDialogue, prepareDialogue, retainHistory } from '../prompt/history.ts'
+import { capturePrefix } from '../prompt/prefix.ts'
 import { generationType } from '../prompt/preset.ts'
 import type { PresetDraft } from '../prompt/store.ts'
 import { finish, type Result, runSteps } from '../prompt/work.ts'
@@ -123,6 +124,7 @@ export class ChatSession {
         const metrics = this.trace.snapshot()
         report.sent = metrics.sent ?? report.sent
         report.received = metrics.received
+        report.timing = metrics.timing
         const { input: inputTokens, output: outputTokens, cacheRead, cacheWrite } = event.message.usage
         const usage = { inputTokens, outputTokens, cacheRead, cacheWrite }
         report.usage =
@@ -662,14 +664,18 @@ export class ChatSession {
     run.count = plan.speakers.length
     run.toolRounds = 0
     run.requests = 0
-    this.trace.reset()
+    this.trace.reset(index === 0 ? run.startedAt : performance.now())
     const toolStart = run.toolCalls
     run.speaker = Object.freeze(speakerContext(index))
     const target = { ...run.speaker, runId }
-    const deadline = new GenerationDeadline(auth.model.timeouts, (timeout) => {
-      this.trace.timeout(timeout)
-      this.stop('timeout')
-    })
+    const deadline = new GenerationDeadline(
+      auth.model.timeouts,
+      (timeout) => {
+        this.trace.timeout(timeout)
+        this.stop('timeout')
+      },
+      () => this.trace.firstOutput(),
+    )
     this.deadline = deadline
     let completed = false
     try {
@@ -751,7 +757,7 @@ export class ChatSession {
       const offset = start + Number(fresh)
       this.agent.transformContext = async (messages) => {
         this.checkOutcome(run)
-        this.trace.request(run.requests + 1)
+        this.trace.request(run.requests + 1, run.requests ? undefined : prompt.loreMs)
         try {
           const {
             messages: wire,
@@ -772,6 +778,11 @@ export class ChatSession {
           run.requests++
           loreEffects = effects
           const receipt = { ...report, speakerId: run.speakerId }
+          if (!draft) {
+            const key = await this.store.catalog.vault.promptKey()
+            this.checkOutcome(run)
+            capturePrefix(receipt, wire, key)
+          }
           this.activeRequest = { report: receipt, validate }
           reports.push(receipt)
           for (const listener of this.promptListeners) listener(receipt)

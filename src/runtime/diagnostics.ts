@@ -22,12 +22,29 @@ export function diagnosticModel(model: string, redactKeys: (text: string) => str
 export class GenerationTrace {
   private values: Metrics = { stage: 'setup' }
 
-  reset() {
+  private started = performance.now()
+  private dispatched?: number
+  private first?: number
+  private loreMs?: number
+
+  reset(started = performance.now()) {
+    this.started = started
     this.values = { stage: 'setup' }
   }
 
-  request(number: number) {
+  request(number: number, loreMs?: number) {
+    if (number > 1) this.started = performance.now()
+    this.dispatched = this.first = undefined
+    this.loreMs = loreMs
     this.values = { stage: 'request', request: number }
+  }
+
+  dispatch() {
+    this.dispatched = performance.now()
+  }
+
+  firstOutput() {
+    this.first ??= performance.now()
   }
 
   timeout(timeout: NonNullable<GenerationDiagnostic['timeout']>) {
@@ -59,6 +76,16 @@ export class GenerationTrace {
   }
 
   received(message: AssistantMessage) {
+    if (this.dispatched !== undefined) {
+      const end = performance.now()
+      const first = this.values.received?.format === 'json' ? undefined : this.first
+      this.values.timing = {
+        prepareMs: Math.round(this.dispatched - this.started),
+        loreMs: this.loreMs,
+        waitMs: Math.round((first ?? end) - this.dispatched),
+        receiveMs: first === undefined ? undefined : Math.round(end - first),
+      }
+    }
     const { content, usage, stopReason, rawStopReason } = message
     const native = rawStopReason === 'content_filter' || rawStopReason === 'network_error' ? rawStopReason : undefined
     if (native || (stopReason !== 'error' && stopReason !== 'aborted')) this.values.stage = 'response'

@@ -23,6 +23,12 @@ export const errors = {
     '外部导入的域名或虚拟 DNS 地址池配置无效。',
     'Invalid import domain list or virtual DNS address pool.',
   ],
+  STORAGE_CHANGED: [
+    '清理预览已过期或资料已变更，请重新检查。',
+    'The cleanup preview expired or the media changed. Check storage again.',
+  ],
+  STORAGE_BUSY: ['当前有任务或其他写入正在进行，请稍后再试。', 'Another task or write is active. Try again later.'],
+  STORAGE_FAILED: ['无法安全核对存储引用，清理已停止。', 'Could not verify storage references. Cleanup stopped.'],
   BACKUP_DISK: ['存储空间不足，无法保存备份。', 'Not enough disk space to store the backup.'],
   BACKUP_OFFSET: ['分块大小或顺序有误，请重新上传。', 'Invalid upload chunk size or offset. Upload the backup again.'],
   BACKUP_MEMBER_LIMIT: ['单个备份文件不能超过 32 MiB。', 'Individual backup files cannot exceed 32 MiB.'],
@@ -77,6 +83,10 @@ export const errors = {
     'Unlink characters and personas before deleting this book.',
   ],
   REGEX_BUSY: ['正则处理队列已满，请稍后重试。', 'The regex queue is full. Try again later.'],
+  LORE_REGEX_TIMEOUT: [
+    '世界书正则未能完成匹配，已停止本次请求。请检查条目的关键词。',
+    'A world book pattern did not finish. The request was stopped. Check the entry keywords.',
+  ],
   REGEX_WORKER_FAILED: ['正则执行器异常，请重试。', 'The regex worker failed. Try again.'],
   REGEX_MACRO: ['正则中包含无效或不支持的宏。', 'A regex rule contains an invalid or unsupported macro.'],
   REGEX_INVALID: ['正则表达式或标志无效。', 'Invalid regular expression or flags.'],
@@ -629,6 +639,7 @@ export type ErrorCode = keyof typeof errors
 
 // HTTP and streaming responses also include messages that are never thrown as errors.
 export const en: Record<string, string> = {
+  世界书条目: 'World book entry',
   '等待 {seconds} 秒仍未收到首次流式输出，已停止本次生成。':
     'No initial stream output arrived within {seconds} seconds. Generation stopped.',
   '流式回复连续 {seconds} 秒没有新进展，已停止本次生成。':

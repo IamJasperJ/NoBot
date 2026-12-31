@@ -93,5 +93,5 @@ export function tavernImportRoutes(app: Hono, { store, t, jobs }: Services) {
     await service.cancel(uuid(c))
     return c.body(null, 204)
   })
-  return service.close
+  return service
 }

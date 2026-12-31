@@ -5,7 +5,7 @@ import { clipRef } from '../../shared/clips.ts'
 import { externalImage, imagePrefix, isImageUrl } from '../../shared/images.ts'
 import { avatarThumbnails } from '../characters/avatars.ts'
 import { DomainError } from '../i18n/index.ts'
-import type { Services } from './input.ts'
+import { type Services, uuid } from './input.ts'
 
 // Browsers seek with a single byte range. Invalid or unsatisfiable ranges must not
 // fall through to streaming the entire clip.
@@ -84,7 +84,23 @@ export function mediaRoutes(app: Hono, { store, t }: Services) {
         }
       </script>`)
   })
-  app.post('/api/images', async (c) => c.json({ url: images.add(Buffer.from(await c.req.arrayBuffer())) }, 201))
+  app.post('/api/images', async (c) => {
+    const bytes = Buffer.from(await c.req.arrayBuffer())
+    const purpose = c.req.query('purpose')
+    return store.transaction(() => {
+      const url = images.add(bytes, purpose === 'wallpaper')
+      const ticket = purpose === 'draft' ? store.mediaHolds.draft(url.slice(imagePrefix.length)) : undefined
+      return c.json({ url, ticket }, 201)
+    })
+  })
+  app.delete('/api/images/drafts/:id', (c) => {
+    store.mediaHolds.release(uuid(c))
+    return c.json({ ok: true })
+  })
+  app.post('/api/images/:id/wallpaper', (c) => {
+    store.mediaHolds.wallpaper(c.req.param('id'))
+    return c.json({ ok: true })
+  })
   app.get('/api/images/:id', (c) => {
     const { type, body } = images.get(c.req.param('id'))
     return c.body(new Uint8Array(body), 200, { 'Content-Type': type, 'Cache-Control': 'private, no-store' })

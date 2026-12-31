@@ -41,7 +41,8 @@ test('Small avatar previews preserve transparency without replacing the portrait
 })
 
 test('Repeated avatar requests share conversion and failed decodes do not block other portraits', async (t) => {
-  const store = new ChatStore(new DatabaseSync(':memory:'))
+  const db = new DatabaseSync(':memory:')
+  const store = new ChatStore(db)
   t.after(() => store.close())
   const render = avatarThumbnails(store)
   const bad = store.images.add(Buffer.from('GIF89a')).split('/').at(-1)!
@@ -55,4 +56,8 @@ test('Repeated avatar requests share conversion and failed decodes do not block 
   const data = await once
   assert.equal(await render(id), data)
   assert.equal((await sharp(data).metadata()).format, 'webp')
+  db.exec('UPDATE media_lifetime SET touched=1')
+  const preview = await store.storage.preview()
+  await store.storage.cleanup(preview.ticket)
+  await assert.rejects(render(id), { code: 'AVATAR_NOT_FOUND' })
 })

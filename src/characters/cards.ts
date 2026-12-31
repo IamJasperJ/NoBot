@@ -6,6 +6,7 @@ import { imagePrefix, maxUploadBytes as maxBytes } from '../../shared/images.ts'
 import { type CardVariant, maxCardBytes } from '../../shared/imports.ts'
 import { DomainError } from '../i18n/index.ts'
 import { patternFor } from '../lore/match.ts'
+import { saveMedia } from '../storage/media.ts'
 import { isArchive } from './archive.ts'
 import { type Character, type CharacterData, parseCharacter } from './character.ts'
 import { archiveDefinitions, readDocument } from './formats.ts'
@@ -191,7 +192,7 @@ export class ImageStore {
     this.db = db
   }
 
-  add(input: Buffer) {
+  add(input: Buffer, reserved = false) {
     if (input.length > maxBytes) throw new DomainError('IMAGE_TOO_LARGE')
     const type = imageType(input)
     let bytes = input
@@ -199,12 +200,12 @@ export class ImageStore {
       const { parts, end } = pngParts(input)
       bytes = Buffer.concat([...parts, end])
     }
-    return this.save(type, bytes)
+    return this.save(type, bytes, reserved)
   }
 
-  private save(type: string, bytes: Buffer) {
+  private save(type: string, bytes: Buffer, reserved: boolean) {
     const id = createHash('sha256').update(bytes).digest('hex')
-    this.db.prepare('INSERT OR IGNORE INTO images VALUES (?,?,?)').run(id, type, bytes)
+    saveMedia(this.db, 'images', id, type, bytes, reserved)
     return imagePrefix + id
   }
 

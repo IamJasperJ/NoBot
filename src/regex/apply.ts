@@ -26,7 +26,6 @@ const limit = 128 * 1024
 export interface MacroRenderer {
   cache?: ProjectionCache
   snapshot?: (ids: Set<string>) => Bindings
-  speakers?: () => readonly string[]
   (
     text: string,
     speakerId?: string | null,
@@ -233,27 +232,33 @@ function staticRule(rule: Rule) {
 }
 
 export const growthLimit = 2 * 1024 * 1024
-const batch = new Script('project()')
-// The wall-clock guard covers a single short slice. Leave room for scheduler
-// preemption and first-use compilation even on a busy mobile CPU.
-const deadlineMs = 120
+const project = new Script('project()')
+// Reserve the worker watchdog for startup and termination. Normal work is bounded
+// by individual message deadlines, including all the rules that apply to a row.
+const deadlineMs = 500
+function needsGuard(rule: Rule, macros = dynamic(rule)) {
+  // Only short, static literal substitutions have neither backtracking nor capture expansion.
+  return macros || rule.pattern.length > 64 || /[.*+?^$(){}[\]\\|]/.test(rule.pattern) || rule.replacement.includes('$')
+}
+export function projectionRows(rules: Rule[]) {
+  return rules.some((rule) => needsGuard(rule)) ? 12 : 64
+}
+
 export function ruleProjector(rules: Rule[], render?: MacroRenderer) {
   let current: Rule | undefined
-  // Load shared variables and speakers before matching so database reads do not consume the regex time budget.
-  let actors: readonly string[] | undefined
   const compiled = rules.map((rule) => {
-    current = rule
-    if (
-      ('trimStrings' in rule && rule.origin === 'card') ||
-      (!('sources' in rule) && rule.role === 'user') ||
-      !dynamic(rule)
-    ) {
-      const apply = dynamic(rule) ? compileRule(rule, render) : staticRule(rule)
-      return { rule, select: () => apply }
-    }
-    actors ??= render?.speakers?.() ?? []
-    const cache = new Map<string | null, ReturnType<typeof compileRule>>()
+    const macros = dynamic(rule)
+    const guarded = needsGuard(rule, macros)
+    const bound = ('trimStrings' in rule && rule.origin === 'card') || (!('sources' in rule) && rule.role === 'user')
+    let shared: ReturnType<typeof compileRule> | undefined
+    const cache = macros && !bound ? new Map<string | null, ReturnType<typeof compileRule>>() : undefined
     function select(id: string | null) {
+      // A substitution can produce an invalid expression for just one author.
+      // Compile only when a matching row actually uses this rule.
+      if (!cache) {
+        shared ??= macros ? compileRule(rule, render) : staticRule(rule)
+        return shared
+      }
       let apply = cache.get(id)
       if (!apply) {
         apply = compileRule(rule, render, id)
@@ -261,9 +266,7 @@ export function ruleProjector(rules: Rule[], render?: MacroRenderer) {
       }
       return apply
     }
-    if (targets(rule, 'user') || targets(rule, 'command') || !actors.length) select(null)
-    for (const id of actors) select(id)
-    return { rule, select }
+    return { rule, select, guarded }
   })
   const forSource = (source: RegexSource) => compiled.filter(({ rule }) => targets(rule, source))
   const programs = {
@@ -276,6 +279,7 @@ export function ruleProjector(rules: Rule[], render?: MacroRenderer) {
   // A rule targeting both channels must not transform the same inline section twice.
   const inline = programs.reasoning.filter(({ rule }) => !targets(rule, 'assistant'))
   let remaining = growthLimit
+  let growth = 0
   function apply(program: typeof compiled, text: string, depth?: number, speakerId?: string | null, edited?: boolean) {
     for (const { rule, select } of program) {
       if (edited && 'runOnEdit' in rule && rule.runOnEdit === false) continue
@@ -288,13 +292,13 @@ export function ruleProjector(rules: Rule[], render?: MacroRenderer) {
       // Cache chat rules by original speaker. Card rules stay bound to the character that enabled them.
       current = rule
       const next = select(speakerId ?? null)(text)
-      remaining -= Math.max(0, next.length - text.length)
-      if (remaining < 0) throw new DomainError('REGEX_OUTPUT_LIMIT')
+      growth += Math.max(0, next.length - text.length)
+      if (growth > remaining) throw new DomainError('REGEX_OUTPUT_LIMIT')
       text = next
     }
     return text
   }
-  const transform: Transform = (source, text, depth, speakerId, edited) => {
+  const applyRow: Transform = (source, text, depth, speakerId, edited) => {
     if (source === 'world' && !text) return text
     if (source === 'commandInput') {
       const command = apply(programs.command, text, depth, undefined, edited)
@@ -305,12 +309,17 @@ export function ruleProjector(rules: Rule[], render?: MacroRenderer) {
       text = publicReasoning(text, (body) => apply(inline, body, depth, owner, edited))
     return apply(programs[source], text, depth, owner, edited)
   }
-  const context = compiled.length ? createContext({}, { codeGeneration: { strings: false, wasm: false } }) : undefined
-  function run<T>(work: (apply: Transform) => T): T {
-    if (!context) return work(transform)
-    context.project = () => work(transform)
+  const guarded = new Set<string>()
+  for (const [source, entries] of Object.entries(programs))
+    if (entries.some((entry) => entry.guarded)) guarded.add(source)
+  if (guarded.has('command') || guarded.has('user')) guarded.add('commandInput')
+  if (guarded.has('reasoning')) guarded.add('assistant')
+  const context = guarded.size ? createContext({}, { codeGeneration: { strings: false, wasm: false } }) : undefined
+  function protectedRow(work: () => string) {
+    if (!context) return work()
+    context.project = work
     try {
-      return batch.runInContext(context, { timeout: deadlineMs })
+      return project.runInContext(context, { timeout: deadlineMs }) as string
     } catch (error) {
       if (error && typeof error === 'object' && 'code' in error && error.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT')
         throw new DomainError('REGEX_TIMEOUT')
@@ -319,22 +328,33 @@ export function ruleProjector(rules: Rule[], render?: MacroRenderer) {
       delete context.project
     }
   }
+  const transform: Transform = (source, text, depth, speakerId, edited) => {
+    current = undefined
+    growth = 0
+    const value = guarded.has(source)
+      ? protectedRow(() => applyRow(source, text, depth, speakerId, edited))
+      : applyRow(source, text, depth, speakerId, edited)
+    // Interrupted rows return no output and consume none of the shared expansion budget.
+    remaining -= growth
+    return value
+  }
+  function run<T>(work: (apply: Transform) => T): T {
+    return work(transform)
+  }
   function* rows(length: number, project: (apply: Transform, index: number) => void) {
     let index = 0
     while (index < length) {
-      // Cooperate with the prompt scheduler after a short time slice. The VM
-      // deadline is independent and still interrupts a single runaway match.
+      // Yielding to the scheduler never changes a match or resets the output budget.
       const end = Math.min(length, index + 64)
       const deadline = performance.now() + 4
-      run((apply) => {
-        do {
-          project(apply, index++)
-        } while (index < end && performance.now() < deadline)
-      })
+      do {
+        project(transform, index++)
+      } while (index < end && performance.now() < deadline)
       if (index < length) yield
     }
   }
   return {
+    transform,
     run,
     rows,
     get current() {

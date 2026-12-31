@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { type ClipKind, clipPrefix, maxClipBytes } from '../../shared/clips.ts'
 
+import { saveMedia } from '../storage/media.ts'
+
 // Playback assets are never eligible as model inputs, avatars or plugin image references.
 export const clipSchema = `
   CREATE TABLE IF NOT EXISTS playback_clips (
@@ -34,12 +36,12 @@ function clipType(bytes: Buffer, kind: ClipKind) {
 }
 
 export class ClipStore {
-  private readonly put
+  private readonly db: DatabaseSync
   private readonly stat
   private readonly slice
 
   constructor(db: DatabaseSync) {
-    this.put = db.prepare('INSERT OR IGNORE INTO playback_clips VALUES(?,?,?)')
+    this.db = db
     this.stat = db.prepare('SELECT type,length(data) size FROM playback_clips WHERE id=?')
     this.slice = db.prepare('SELECT substr(data,?,?) part FROM playback_clips WHERE id=?')
   }
@@ -48,7 +50,7 @@ export class ClipStore {
     const type = clipType(bytes, kind)
     if (!type) return
     const id = createHash('sha256').update(type).update(bytes).digest('hex')
-    this.put.run(id, type, bytes)
+    saveMedia(this.db, 'playback_clips', id, type, bytes)
     return `${clipPrefix}${kind}/${id}`
   }
 

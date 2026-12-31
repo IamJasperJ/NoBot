@@ -171,17 +171,12 @@ export function* activationSteps(input: Candidate[], scan: Scan) {
             continue
         } else if (entry.delayUntilRecursion) continue
         if (!entry.constant && !directives.get(candidate)?.force && !vectorHits?.has(key)) {
-          const score = matcher.match(entry)
-          if (score < 0) {
-            excluded.push({ key, reason: 'regexTimeout' })
-            done.add(candidate)
-          }
-          if (score <= 0) continue
+          if (!(yield* matcher.match(entry))) continue
         }
       }
       matches.push(candidate)
     }
-    const dropped = chooseGroups(matches, occupied, sticky, matcher, settings.useGroupScoring, random)
+    const dropped = yield* chooseGroups(matches, occupied, sticky, matcher, settings.useGroupScoring, random)
     // Resolve equal-priority initializers first, after group selection. Never scan the entire book for macros.
     if (scan.evaluate) {
       const writers = new Set(matches.filter((c) => !dropped.has(c) && /\{\{\s*setvar(?:\s|:)/i.test(c.entry.content)))

@@ -2,7 +2,7 @@ import { ruleSources } from '../../shared/regex.ts'
 import { DomainError } from '../i18n/index.ts'
 import { compute, type Steps } from '../prompt/work.ts'
 import { WorkerQueue } from '../runtime/worker-queue.ts'
-import { growthLimit, type MacroRenderer, type Rule, targets, usesRegexMacros } from './apply.ts'
+import { growthLimit, type MacroRenderer, projectionRows, type Rule, targets, usesRegexMacros } from './apply.ts'
 import { projectionKey } from './cache.ts'
 import { execute, type Line, type Projected, type ProjectionRequest } from './execute.ts'
 
@@ -21,6 +21,7 @@ export function createProjection(
   display = false,
   budget = { remaining: growthLimit },
 ) {
+  const maxRows = projectionRows(rules)
   const dynamic = usesRegexMacros(rules)
   const cache = !dynamic && rules.length ? render?.cache : undefined
   const key = cache && projectionKey(rules)
@@ -45,7 +46,7 @@ export function createProjection(
           indices.push(index)
           size += line.text.length
         }
-      } while (cursor < lines.length && cursor - start < 64 && size < 65536)
+      } while (cursor < lines.length && cursor - start < maxRows && size < 65536)
       if (pending.length) {
         const speakers = new Set<string>()
         if (dynamic) {
@@ -65,11 +66,13 @@ export function createProjection(
           const { code, name, origin } = row.error
           throw new DomainError(code, {}, name ? { label: ruleSources[origin], name } : undefined)
         }
-        budget.remaining -= row.growth
-        if (budget.remaining < 0) {
+        if (row.growth > budget.remaining) {
           if (!display) throw new DomainError('REGEX_OUTPUT_LIMIT')
           result[i] = { text: lines[i]!.text, growth: 0, error: { code: 'REGEX_OUTPUT_LIMIT', origin: 'chat' } }
-        } else if (keys) cache!.set(keys[i]!, row)
+        } else {
+          budget.remaining -= row.growth
+          if (keys) cache!.set(keys[i]!, row)
+        }
       }
       if (cursor < lines.length) yield
     }

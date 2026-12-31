@@ -7,7 +7,6 @@ import type { MacroRenderer } from './apply.ts'
 // private variables, tool grants or callbacks cross the thread boundary.
 export type Bindings = {
   names: Map<string | null, Variables>
-  speakers: string[]
   variables: ReturnType<SpeakerVariables['publicState']>
   now: number
   locale: 'zh' | 'en'
@@ -35,11 +34,11 @@ export function macroRenderer(environment: (id?: string | null) => Variables, op
   }
 }
 
-export function restoreRenderer({ names, speakers, state, variables, ...options }: Bindings) {
+export function restoreRenderer({ names, state, variables, ...options }: Bindings) {
   const { entries, documents } = variables
   const scoped = documents && readScope(documents.inheritWorld, (scope) => documents.scopes.get(scope)!)
   const publicVariables = new VariableTurn({ entries, macros: false, tools: false }, scoped).speaker(null)
-  const render = macroRenderer((id) => names.get(id ?? null)!, {
+  return macroRenderer((id) => names.get(id ?? null)!, {
     ...options,
     state: {
       ...state,
@@ -51,6 +50,4 @@ export function restoreRenderer({ names, speakers, state, variables, ...options 
       resolve: (name, args) => (isSharedRead(name) ? publicVariables.resolve(name, args, undefined, false) : undefined),
     },
   })
-  render.speakers = () => speakers
-  return render
 }

@@ -6,11 +6,13 @@ import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
 import { fauxProvider } from '@earendil-works/pi-ai'
 import { ChatStore } from '../src/chats/store.ts'
-import { activateLore, type Candidate, insertionOrder } from '../src/lore/activation.ts'
+import { activateLore, activationSteps, type Candidate, insertionOrder } from '../src/lore/activation.ts'
 import { type LoreSettings, loreBudget, loreSettings } from '../src/lore/settings.ts'
 import { entrySchema, readBook } from '../src/lore/store.ts'
 import { LoreVectorIndex } from '../src/lore/vectors.ts'
 import { importPreset } from '../src/prompt/import.ts'
+import { runSteps } from '../src/prompt/work.ts'
+import { endpointInput } from '../src/providers/endpoints.ts'
 import { models } from '../src/providers/models.ts'
 import { ChatSession } from '../src/runtime/session.ts'
 
@@ -384,17 +386,112 @@ test('Lore triggers distinguish normal replies, swipes, regeneration, continuati
   }
 })
 
-test('A regex timeout excludes the affected entry and allows other matches', () => {
-  const output = scan(
-    [
-      { key: ['/(a+)+$/'], content: 'slow' },
-      { key: ['ok'], content: 'fast' },
-    ],
-    [`ok ${'a'.repeat(3000)}!`],
+test('A stalled book pattern cannot silently remove a fact from the prompt', () => {
+  const input = [`ok ${'a'.repeat(3000)}!`]
+  const slow = '/(a+)+$/'
+  assert.throws(
+    () =>
+      scan(
+        [
+          { key: [slow], content: 'indeterminate' },
+          { key: ['ok'], content: 'fast' },
+        ],
+        input,
+      ),
+    { code: 'LORE_REGEX_TIMEOUT' },
   )
-  assert.deepEqual(ids(output), ['2'])
-  assert.equal(output.excluded[0]?.reason, 'regexTimeout')
+  // A successful OR is decisive. Only group scoring needs to evaluate every valid key.
+  assert.deepEqual(ids(scan([{ keys: ['ok', slow], use_regex: true, content: 'hit' }], input)), ['1'])
+  assert.deepEqual(ids(scan([{ key: [slow, 'ok'], content: 'hit' }], input)), ['1'])
+  assert.deepEqual(
+    ids(
+      scan(
+        [{ key: ['ok'], keysecondary: ['absent', slow], selective: true, selectiveLogic: 1, content: 'not all' }],
+        input,
+      ),
+    ),
+    ['1'],
+  )
 })
+
+test('Slow patterns run away from the event loop and prevent incomplete group scoring', async () => {
+  const candidates = readBook({
+    entries: [
+      { key: ['ok', '/(a+)+$/'], group: 'shared', content: 'first' },
+      { key: ['ok'], group: 'shared', content: 'second' },
+    ],
+  }).map((entry, i) => ({ entry, key: String(i), source: 'world' as const }))
+  const options = {
+    settings: loreSettings.parse({ useGroupScoring: true }),
+    recent: [`ok ${'a'.repeat(3000)}!`],
+    maxContext: 4096,
+    trigger: 'normal',
+    turn: 1,
+    previous: new Map<string, number>(),
+    expand: (s: string) => s,
+  }
+  let yielded = false
+  const turn = setImmediate(() => {
+    yielded = true
+  })
+  await assert.rejects(runSteps(activationSteps(candidates, options), new AbortController().signal), {
+    code: 'LORE_REGEX_TIMEOUT',
+  })
+  clearImmediate(turn)
+  assert.equal(yielded, true)
+})
+
+test('A large set of correct regexes is independent of earlier matches and shared wall-clock budgets', async () => {
+  const candidates = Array.from({ length: 300 }, (_, i) => ({
+    key: String(i),
+    source: 'world' as const,
+    entry: entrySchema.parse({ keys: [`/([a-z]+) term-${i}\\b/gi`], content: 'Hit' }),
+  }))
+  const settings = loreSettings.parse({ recursive: false })
+  const recent = [candidates.map((c) => `a term-${c.key}`).join(' ')]
+  const result = await runSteps(
+    activationSteps(candidates, {
+      settings,
+      recent,
+      turn: 1,
+      trigger: 'normal',
+      previous: new Map(),
+      maxContext: 500000,
+      expand: (s) => s,
+    }),
+    new AbortController().signal,
+  )
+  assert.equal(result.accepted.length, 300)
+  assert.deepEqual(result.excluded, [])
+})
+
+test('An unfinished book scan stops a real turn before transport and does not alter the branch', async (t) => {
+  const { store, roster } = setup(t)
+  const chat = store.start(1, roster, {})
+  const profile = await store.catalog.endpoints.saveEndpoint(
+    endpointInput.parse({
+      name: 'Lore',
+      baseUrl: 'https://mock.invalid',
+      auth: 'none',
+    }),
+  )
+  const route = `${profile.id}/lore`
+  store.lore.add(1, [{ title: 'Storm', keys: ['/(a+)+$/'], content: 'story fact' }], chat)
+  const transport = t.mock.method(globalThis, 'fetch', async () => {
+    throw new Error('Unexpected model request')
+  })
+  const session = new ChatSession(store, chat)
+  const before = store.cursor(chat.id)
+  await assert.rejects(session.ask(route, `${'a'.repeat(3000)}!`), {
+    code: 'LORE_REGEX_TIMEOUT',
+    detail: { label: '世界书条目', name: 'Storm' },
+  })
+  assert.equal(transport.mock.callCount(), 0)
+  assert.deepEqual(store.cursor(chat.id), before)
+  const next = await session.previewAsync(route, { type: 'ask', text: 'aaa' })
+  assert.match(JSON.stringify(next.messages), /story fact/)
+})
+
 test('V3 lorebooks respect explicit literal keys and reject mixed invalid regex keys', () => {
   const literal = { keys: ['/rain/'], content: 'Weather', use_regex: false }
   const regex = { keys: ['ra.n'], content: 'Weather', use_regex: true, secondary_keys: ['sun'], selective: true }

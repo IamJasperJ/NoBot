@@ -2,6 +2,39 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { apiFetch, fixture } from './fixture.mjs'
 
+test('A model that declares OpenRouter token budgets can switch between a cap and effort', async (t) => {
+  const { page, base, modelURL, post } = await fixture(t)
+  const endpoint = await post('/endpoints', { name: 'Budget', protocol: 'openrouter', auth: 'none', baseUrl: modelURL })
+  await post(
+    `/endpoints/${endpoint.id}/limits`,
+    {
+      model: 'demo',
+      revision: endpoint.revision,
+      limits: { reasoningBudget: true },
+    },
+    'PUT',
+  )
+  const preset = await post('/prompt-presets/import', {
+    source: { name: 'Budget', main_prompt: 'Start', reasoning_effort: 'medium' },
+  })
+  await post('/app-settings', { model: `${endpoint.id}/demo` }, 'PATCH')
+  await post('/worlds/1/chats', { options: { promptPreset: preset.id }, roster: { actors: [], muted: [] } })
+  await page.goto(base)
+  const open = () => page.locator('nav').getByRole('button', { name: '生成设置', exact: true }).click()
+  const limit = page.getByRole('spinbutton', { name: '推理 Token 上限' })
+  const effort = page.getByRole('combobox', { name: '推理强度' })
+  await open()
+  await limit.fill('1024')
+  assert.equal(await effort.inputValue(), 'auto')
+  await page.getByRole('button', { name: '更新当前预设', exact: true }).click()
+  await page.getByText('预设已更新', { exact: true }).waitFor()
+  await page.reload()
+  await open()
+  assert.equal(await limit.inputValue(), '1024')
+  await effort.selectOption('low')
+  assert.equal(await limit.inputValue(), '')
+})
+
 test('Generation defaults and author notes persist at their own scopes; local controls do not send on Enter', async (t) => {
   const { page, base, post } = await fixture(t)
   const get = async (path) => (await apiFetch(`${base}/api${path}`)).json()

@@ -1,9 +1,11 @@
 import { Fragment } from 'react'
+import { summarizeUsage } from '../../../shared/usage.ts'
 import { type Catalog, describe } from '../connections/catalog.ts'
 import { WireDetails } from '../connections/WireDetails.tsx'
 import { useT } from '../i18n.ts'
 import type { RunFailure } from '../run.ts'
 import { Toast } from '../Toast.tsx'
+import { usageRows } from './usage.ts'
 
 const stages = {
   setup: '准备请求',
@@ -17,6 +19,7 @@ const stages = {
 function Diagnostics({ failure, catalog }: { failure: RunFailure; catalog?: Catalog }) {
   const t = useT()
   const d = failure.diagnostic
+  const { input, output } = usageRows(summarizeUsage(d ?? {}))
   const rows: [string, string | number | undefined][] = [
     ['错误码', d?.code],
     ['失败阶段', d && t(stages[d.stage])],
@@ -25,11 +28,8 @@ function Diagnostics({ failure, catalog }: { failure: RunFailure; catalog?: Cata
     ['结束原因', d?.stopReason],
     ['请求轮次', d?.request],
     ['耗时', d && `${d.elapsedMs} ms`],
-    ['输入 Token', d?.inputTokens],
-    ['输出 Token', d?.outputTokens],
-    ['推理 Token', d?.reasoningTokens],
-    ['缓存读取', d?.cacheRead],
-    ['缓存写入', d?.cacheWrite],
+    ...input,
+    ...output,
     ['已解析正文片段', d?.textDeltas],
     ['已解析推理片段', d?.thinkingDeltas],
     ['原始正文字符数', d?.textChars],

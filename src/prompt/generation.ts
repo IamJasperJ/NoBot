@@ -9,7 +9,12 @@ import { effortLevels, type RequestAdjustment } from '../../shared/endpoints.ts'
 import { generationKeys } from '../../shared/prompt-exchange.ts'
 import { maxStopSequences, stopSequences } from '../../shared/stops.ts'
 import { DomainError } from '../i18n/index.ts'
-import { applyControls, modelCompatibility, usesCompletionControls } from '../providers/compatibility.ts'
+import {
+  acceptsReasoningBudget,
+  applyControls,
+  modelCompatibility,
+  usesCompletionControls,
+} from '../providers/compatibility.ts'
 import type { ResolvedModel } from '../providers/models.ts'
 import { stopPlan, supportsStops } from '../providers/stops.ts'
 import type { Preferences } from '../storage/preferences.ts'
@@ -56,6 +61,7 @@ export const completionSchema = z
     stream: z.boolean(),
     n: z.number().int().min(1).max(8),
     reasoningEffort: z.enum(['auto', ...effortLevels]),
+    reasoningMaxTokens: z.number().int().min(1).max(999_999),
     showThoughts: z.boolean(),
     allowUserName: z.boolean(),
     allowActorName: z.boolean(),
@@ -71,6 +77,7 @@ export const completionSchema = z
     continuePostfix: z.string().max(1024),
   })
   .partial()
+  .refine((c) => !c.reasoningMaxTokens || !c.reasoningEffort || c.reasoningEffort === 'auto')
 export type CompletionSettings = z.infer<typeof completionSchema>
 export type GenerationSettings = z.infer<typeof generationSchema>
 
@@ -141,6 +148,7 @@ export function generationCapabilities(model: ResolvedModel) {
     supported: ['contextWindow', 'maxTokens', ...samplers],
     compatibility,
     supportsBuffered: usesCompletionControls(model),
+    supportsReasoningBudget: acceptsReasoningBudget(model),
     supportsReasoningSummary:
       (compatibility.protocol === 'compatible' || compatibility.protocol === 'openrouter') &&
       compatibility.efforts?.length !== 0,
@@ -199,6 +207,12 @@ export function* generationSteps(
     stream,
   )
   if (budget.available <= 0) throw new DomainError('INVALID_GENERATION_BUDGET')
+  if (completion.reasoningMaxTokens !== undefined) {
+    if (!acceptsReasoningBudget(model)) {
+      unsupported.push('reasoningMaxTokens')
+      completion = { ...completion, reasoningMaxTokens: undefined }
+    } else if (completion.reasoningMaxTokens >= budget.output) throw new DomainError('REASONING_BUDGET_EXCEEDED')
+  }
   const options: Pick<SimpleStreamOptions, 'temperature' | 'maxTokens' | 'samplingParams'> = {}
   const stops = stopPlan(model, options)
   stops.replace(settings.stop ?? [])

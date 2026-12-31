@@ -1,11 +1,12 @@
 import { faAngleRight, faChartSimple } from '@fortawesome/free-solid-svg-icons'
 import { useQuery } from '@tanstack/react-query'
-import { type ReactNode, useState } from 'react'
+import { Fragment, type ReactNode, useState } from 'react'
 import { z } from 'zod'
 import { variableName } from '../../../shared/variables.ts'
 import type { VariableView } from '../../../src/variables/schema.ts'
 import { type Chat, chatPath, contentRevision, type PanelProps, request } from '../api.ts'
 import { useStorySummary } from '../chat/summary.ts'
+import { replyUsage, usageRows } from '../chat/usage.ts'
 import { type Glyph, Icon, IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
 import { line } from '../icons.ts'
@@ -166,6 +167,7 @@ export function Tracker({ chat, world, app, open, refresh }: PanelProps) {
   const where = chat?.location
   const scene = chat?.options.scene
   const info = chat?.messages.findLast((m) => !m.excluded && m.info)?.info
+  const usage = info && usageRows(replyUsage(info))
   return (
     <section className="tracker" aria-label={t('信息追踪')}>
       {!chat && (
@@ -224,13 +226,15 @@ export function Tracker({ chat, world, app, open, refresh }: PanelProps) {
         </TrackerGroup>
       )}
       {chat?.cursor.leaf != null && <StoryNote key={chat.cursor.id} chat={chat} />}
-      {info && (
+      {usage && (usage.input.length > 0 || usage.output.length > 0) && (
         <TrackerGroup title={t('最近回复')} icon={faChartSimple}>
           <dl>
-            <dt>{t('输入 Token')}</dt>
-            <dd>{info.input.toLocaleString()}</dd>
-            <dt>{t('输出 Token')}</dt>
-            <dd>{info.output.toLocaleString()}</dd>
+            {[...usage.input, ...usage.output].map(([label, value]) => (
+              <Fragment key={label}>
+                <dt>{t(label)}</dt>
+                <dd>{value.toLocaleString()}</dd>
+              </Fragment>
+            ))}
           </dl>
         </TrackerGroup>
       )}

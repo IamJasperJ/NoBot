@@ -24,7 +24,15 @@ export function Reasoning({
   levels,
   summary,
   reasoning,
-}: Props & { levels?: readonly string[]; summary?: boolean; reasoning?: boolean | null }) {
+  budget,
+  output,
+}: Props & {
+  levels?: readonly string[]
+  summary?: boolean
+  reasoning?: boolean | null
+  budget?: boolean
+  output?: number
+}) {
   const t = useT()
   const completion = preset.completion ?? {}
   const effort = completion.reasoningEffort ?? 'auto'
@@ -35,7 +43,10 @@ export function Reasoning({
     <>
       <label className="field">
         {t('推理强度')}
-        <select value={effort} onChange={(e) => set({ reasoningEffort: e.target.value as Effort })}>
+        <select
+          value={effort}
+          onChange={(e) => set({ reasoningEffort: e.target.value as Effort, reasoningMaxTokens: undefined })}
+        >
           {(Object.keys(effortLabels) as Effort[]).map((level) => {
             if (level !== effort && (!supported(level) || (level === 'min' && !levels?.includes('min')))) return null
             return (
@@ -47,6 +58,25 @@ export function Reasoning({
           })}
         </select>
       </label>
+      {budget && (
+        <Amount
+          label={t('推理 Token 上限')}
+          min={1}
+          max={output === undefined ? 999999 : output - 1}
+          value={completion.reasoningMaxTokens}
+          placeholder={t('按推理强度')}
+          note={t('填写上限后将替代推理强度。推理和正文共用最大回复额度。')}
+          change={(reasoningMaxTokens) => set({ reasoningMaxTokens, reasoningEffort: undefined })}
+        />
+      )}
+      {budget === false && completion.reasoningMaxTokens !== undefined && (
+        <small role="status">
+          {t('当前模型或连接未开放推理预算，本次不发送预设上限。')} {completion.reasoningMaxTokens}
+          <button type="button" onClick={() => set({ reasoningMaxTokens: undefined })}>
+            {t('清除推理上限')}
+          </button>
+        </small>
+      )}
       {reasoning === null && effort !== 'auto' && (
         <small>{t('模型未声明支持的推理档位，按预设发送。可在连接的当前模型设置中指定或省略。')}</small>
       )}

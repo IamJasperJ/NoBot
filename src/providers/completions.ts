@@ -6,11 +6,15 @@ import { type Alternative, alternative, primaryStream } from './choices.ts'
 import { applyControls, overridesOutput, record } from './compatibility.ts'
 import type { EndpointKey } from './endpoints.ts'
 import type { ResolvedModel } from './models.ts'
+import { connectionFailure } from './network.ts'
 import { describeRequest, newResponse, observeCompletion, type WireObserver } from './wire.ts'
 
 export type { Alternative } from './choices.ts'
 
-type CompletionWire = Pick<CompletionSettings, 'stream' | 'n' | 'reasoningEffort' | 'showThoughts' | 'logitBias'>
+type CompletionWire = Pick<
+  CompletionSettings,
+  'stream' | 'n' | 'reasoningEffort' | 'reasoningMaxTokens' | 'showThoughts' | 'logitBias'
+>
 
 // One projection for the preview, connection test and every real model/tool request.
 export function completionPayload(
@@ -35,6 +39,15 @@ export function completionPayload(
   // Validate a nested effort against the same model policy as a preset effort.
   if (compatibility?.protocol === 'openrouter') {
     const custom = record(result.reasoning)
+    if (
+      custom?.max_tokens !== undefined &&
+      (custom.effort !== undefined || fields?.body?.reasoning_effort !== undefined || custom.enabled === false)
+    )
+      throw new DomainError('INVALID_CUSTOM_REQUEST')
+    if (compatibility.reasoningBudget && options.reasoningMaxTokens !== undefined) {
+      result.reasoning = { max_tokens: options.reasoningMaxTokens, ...custom }
+      delete result.reasoning_effort
+    }
     if (custom && Object.hasOwn(custom, 'effort')) {
       const { effort, ...rest } = custom
       result.reasoning = rest
@@ -53,6 +66,12 @@ export function completionPayload(
   }
   if (protocol === 'openrouter') {
     const custom = record(result.reasoning)
+    const limit = result[tokenField]
+    if (custom?.max_tokens !== undefined) {
+      if (typeof custom.max_tokens !== 'number' || !Number.isSafeInteger(custom.max_tokens) || custom.max_tokens < 1)
+        throw new DomainError('INVALID_CUSTOM_REQUEST')
+      if (typeof limit === 'number' && custom.max_tokens >= limit) throw new DomainError('REASONING_BUDGET_EXCEEDED')
+    }
     const effort = result.reasoning_effort
     const reasoning = {
       ...(effort !== undefined && custom?.max_tokens === undefined && custom?.enabled !== false && { effort }),
@@ -168,7 +187,7 @@ interface CompletionTransport {
   observer?: WireObserver
   prefix?: boolean
   onProgress?: () => void
-  onInvalid?: (error: DomainError, status: number) => void
+  onInvalid?: (error: DomainError, status?: number) => void
 }
 
 export function completionOptions(
@@ -205,10 +224,11 @@ export function completionOptions(
       if (typeof body !== 'string') throw new DomainError('INVALID_PROMPT_PAYLOAD')
       body = JSON.stringify(project(JSON.parse(body)))
     }
-    const response = await send(input, { ...init, body, headers, redirect: 'error' })
-    if (!response.ok) return response
-    const json = /application\/(?:[\w.-]+\+)?json\b/i.test(response.headers.get('content-type') ?? '')
+    let response: Response | undefined
     try {
+      response = await send(input, { ...init, body, headers, redirect: 'error' })
+      if (!response.ok) return response
+      const json = /application\/(?:[\w.-]+\+)?json\b/i.test(response.headers.get('content-type') ?? '')
       if (!buffered && !json) {
         observer?.receiving(newResponse('sse'))
         if (!wire.n || wire.n === 1) return response
@@ -218,7 +238,8 @@ export function completionOptions(
       return await asEvents(response, wire.n ?? 1, alternatives, observer)
     } catch (error) {
       // Pi wraps fetch failures before its response callback can observe the original status.
-      if (error instanceof DomainError) onInvalid?.(error, response.status)
+      const failure = connectionFailure(error)
+      if (failure && !init?.signal?.aborted) onInvalid?.(failure, response?.status)
       throw error
     }
   }

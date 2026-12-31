@@ -19,6 +19,7 @@ import { ChatFiles } from '../play/files.ts'
 import { QuickReplyStore } from '../play/quick-replies.ts'
 import { quickReplies } from '../play/schema.ts'
 import { PlayStore } from '../play/store.ts'
+import { TokenCalibration } from '../prompt/calibration.ts'
 import { restoreDialogue, saveDialogue } from '../prompt/dialogue-view.ts'
 import { noteSchema } from '../prompt/preset.ts'
 import { readReports, saveReports } from '../prompt/receipts.ts'
@@ -103,6 +104,7 @@ export class ChatStore {
   readonly variables: VariableStore
   readonly metadata: ChatMetadata
 
+  readonly calibration = new TokenCalibration()
   readonly catalog: ModelCatalog
   readonly modelLibrary: ModelLibrary
   constructor(db = openLocalDatabase('nobot'), catalog: ModelCatalog = localCatalog) {

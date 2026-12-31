@@ -18,6 +18,7 @@ import type { PromptReport } from '../prompt/compile.ts'
 import { defaultModel } from '../providers/models.ts'
 import { diagnosticModel, failureMessage } from './diagnostics.ts'
 import { logFailure } from './log.ts'
+import { GenerationQuality } from './quality.ts'
 import { ChatSession } from './session.ts'
 
 export type { Draft, Operation, Progress, Update }
@@ -35,6 +36,7 @@ export class Generation {
   private cancel = new AbortController()
   private session?: ChatSession
   private readonly startedAt = performance.now()
+  private clipped = false
   private subscribers = new Set<Subscriber>()
 
   constructor(
@@ -42,6 +44,7 @@ export class Generation {
     chat: ChatCursor,
     operation: Operation,
     t: Translator,
+    quality: GenerationQuality,
     browser?: GenerationContext,
     expectedModel?: string,
   ) {
@@ -60,7 +63,7 @@ export class Generation {
     }
     // Register the job before any hook can start or cancel another run for the same chat.
     const flow = store.hooks.snapshot()
-    this.finished = Promise.resolve().then(() => this.run(store, chat, operation, t, flow, browser))
+    this.finished = Promise.resolve().then(() => this.run(store, chat, operation, t, flow, quality, browser))
   }
 
   // Only a completed job can authorize a short read. A different branch, an intervening
@@ -119,6 +122,8 @@ export class Generation {
       this.broadcast()
     })
     const offTool = session.agent.subscribe((event) => {
+      if (event.type === 'message_end' && event.message.role === 'assistant' && event.message.stopReason === 'length')
+        this.clipped = true
       if (!draft) return
       if (event.type === 'tool_execution_start') {
         draft.tool = event.toolName
@@ -145,6 +150,7 @@ export class Generation {
     op: Operation,
     t: Translator,
     flow: HookFlow,
+    quality: GenerationQuality,
     browser?: GenerationContext,
   ) {
     const state = this.state
@@ -189,6 +195,7 @@ export class Generation {
     } finally {
       unwatch?.()
       this.session = undefined
+      quality.record(state, this.reports, performance.now() - this.startedAt, this.clipped)
       this.broadcast()
       this.subscribers.clear()
     }
@@ -196,6 +203,7 @@ export class Generation {
 }
 
 export class Generations {
+  readonly quality = new GenerationQuality()
   private store: ChatStore
   private jobs = new Map<string, Generation>()
   private active = new Map<number, Generation>()
@@ -219,7 +227,7 @@ export class Generations {
 
   private acquire(chat: ChatCursor, operation: Operation, browser?: GenerationContext, expectedModel?: string) {
     this.assertIdle(chat)
-    const run = new Generation(this.store, chat, operation, this.t, browser, expectedModel)
+    const run = new Generation(this.store, chat, operation, this.t, this.quality, browser, expectedModel)
     this.active.set(chat.id, run)
     void run.finished.then(() => this.active.delete(chat.id))
     return run

@@ -387,6 +387,8 @@ function PresetEditor({
               levels={caps?.reasoningLevels}
               summary={caps?.supportsReasoningSummary}
               reasoning={caps?.reasoning}
+              budget={caps?.supportsReasoningBudget}
+              output={effective?.output}
             />
             <hr />
             <div>

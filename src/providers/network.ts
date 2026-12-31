@@ -5,6 +5,39 @@ import { DomainError } from '../i18n/index.ts'
 import { addressSelector, isAllowedHost } from '../imports/policy.ts'
 import { checkedLookup } from '../imports/transport.ts'
 
+// Map transport failures before the SDK flattens their causes. Never expose hostnames or raw messages.
+export function connectionFailure(error: unknown, depth = 0): DomainError | undefined {
+  if (!(error instanceof Error) || depth > 4) return
+  if (error instanceof DomainError) return error
+  const code = 'code' in error ? error.code : undefined
+  switch (code) {
+    case 'ENOTFOUND':
+    case 'EAI_AGAIN':
+      return new DomainError('MODEL_DNS_FAILED')
+    case 'ECONNREFUSED':
+      return new DomainError('MODEL_CONNECTION_REFUSED')
+    case 'ENETUNREACH':
+    case 'EHOSTUNREACH':
+      return new DomainError('MODEL_NETWORK_UNREACHABLE')
+    case 'UND_ERR_CONNECT_TIMEOUT':
+      return new DomainError('MODEL_CONNECT_TIMEOUT')
+    case 'ETIMEDOUT':
+    case 'UND_ERR_HEADERS_TIMEOUT':
+    case 'UND_ERR_BODY_TIMEOUT':
+      return new DomainError('MODEL_TRANSPORT_TIMEOUT')
+    case 'UND_ERR_SOCKET':
+    case 'EPIPE':
+    case 'ECONNRESET':
+      return new DomainError('MODEL_CONNECTION_CLOSED')
+  }
+  if (
+    typeof code === 'string' &&
+    /^(?:CERT_|ERR_TLS_|ERR_SSL_|UNABLE_TO_VERIFY_|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN)/.test(code)
+  )
+    return new DomainError('MODEL_TLS_FAILED')
+  return connectionFailure(error.cause, depth + 1)
+}
+
 // Only the administrator may choose a destination on the server's own network.
 // Published connections are fixed by the administrator, never constructed from a member's URL.
 export function validateEndpoint(value: string, restricted: boolean, allowHttp = false) {

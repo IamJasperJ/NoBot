@@ -13,6 +13,12 @@ test('Prompt inspection reads saved requests on demand with optional original te
       object: 'chat.completion.chunk',
       created: 1,
       model: 'demo',
+      usage: {
+        prompt_tokens: 1000,
+        prompt_tokens_details: { cached_tokens: 900, cache_write_tokens: 20 },
+        completion_tokens: 20,
+        completion_tokens_details: { reasoning_tokens: 5 },
+      },
       choices: [{ index: 0, delta: { role: 'assistant', content: `Delivered ${calls}` }, finish_reason: 'stop' }],
     }
     res
@@ -60,11 +66,15 @@ test('Prompt inspection reads saved requests on demand with optional original te
   }
   assert.deepEqual(callsToReports, [])
   const last = page.locator('article[data-id]').filter({ hasText: 'Delivered 2' })
+  assert.equal(await last.locator('.message-usage').getAttribute('title'), '总输入 1000 · 总输出 20')
   await button('消息操作', last).click()
   await button('查看生成详情').click()
   const sheet = page.getByRole('dialog', { name: '查看生成详情' })
   await sheet.getByRole('combobox', { name: /请求轮次/ }).waitFor()
   assert.equal(callsToReports.length, 1)
+  const details = await sheet.innerText()
+  assert.match(details, /总输入 1000 · 新增输入 80 · 缓存读取 900 · 缓存写入 20 · 缓存命中率 90% · 预估偏差/)
+  assert.match(details, /总输出 20 · 推理 Token 5 · 推理占比 25% · 非推理输出 15/)
   const raw = sheet.locator('summary').filter({ hasText: '已留存的提示词' })
   await raw.click()
   const json = await sheet.locator('pre').textContent()

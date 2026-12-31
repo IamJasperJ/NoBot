@@ -117,6 +117,7 @@ export function modelCompatibility(
   const base = defaults(modelName(id), protocol)
   // A general support declaration cannot erase a known model's more precise level restrictions.
   const levels = manual?.efforts ?? (Array.isArray(reported?.efforts) ? reported.efforts : base.efforts)
+  const budget = manual?.reasoningBudget ?? reported?.reasoningBudget
   const input = manual?.input ?? reported?.input ?? (modelName(id) === 'deepseek-v4-pro' ? 'text' : undefined)
   return {
     protocol,
@@ -125,6 +126,7 @@ export function modelCompatibility(
     sampling: manual?.sampling ?? base.sampling ?? 'preserve',
     ...(input && { input }),
     ...(Array.isArray(levels) && { efforts: levels }),
+    ...(protocol === 'openrouter' && budget && levels?.length !== 0 && { reasoningBudget: true }),
     ...(base.userWhileThinking &&
       !manual?.lastAssistant &&
       reported?.lastAssistant !== 'user' && { userWhileThinking: true }),
@@ -156,6 +158,21 @@ const samplingKeys = [
 
 export function record(value: unknown): Record<string, unknown> | undefined {
   if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>
+}
+
+// An explicit endpoint policy wins over a preset, including on shared routes.
+export function acceptsReasoningBudget(model: ResolvedModel) {
+  if (!model.compatibility?.reasoningBudget || !usesCompletionControls(model)) return false
+  const { body, omit } = model.requestFields ?? {}
+  const custom = record(body?.reasoning)
+  return (
+    !omit?.includes('reasoning') &&
+    body?.reasoning_effort === undefined &&
+    (body?.reasoning === undefined || !!custom) &&
+    custom?.enabled !== false &&
+    custom?.max_tokens === undefined &&
+    custom?.effort === undefined
+  )
 }
 
 export function thinkingActive(params: Record<string, unknown>) {

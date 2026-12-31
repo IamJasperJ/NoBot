@@ -24,11 +24,13 @@ const limits = z.strictObject({
   contextWindow: contextWindow.optional(),
   maxTokens: maxTokens.optional(),
   encoding: z.enum(tokenEncodings).optional(),
+  calibrate: z.boolean().optional(),
   protocol: z.enum(protocols).optional(),
   tokenField: z.enum(tokenFields).optional(),
   input: z.enum(inputModes).optional(),
   lastAssistant: z.enum(assistantEndings).optional(),
   sampling: z.enum(samplingPolicies).optional(),
+  reasoningBudget: z.boolean().optional(),
   efforts: z
     .union([
       z.literal('preserve'),

@@ -3,7 +3,7 @@ import { type AssistantMessage, contentText, type Message, type UserMessage } fr
 import type { GenerationContext, Operation } from '../../shared/generation.ts'
 import { hasContent } from '../../shared/images.ts'
 import { maxStopLength } from '../../shared/stops.ts'
-import type { PlayerMessage } from '../chats/images.ts'
+import { imageRefs, type PlayerMessage } from '../chats/images.ts'
 import { localReply, type Reply } from '../chats/message.ts'
 import { type ParticipantChange, withSpeaker } from '../chats/participant.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
@@ -13,6 +13,7 @@ import type { HookFlow } from '../hooks/flow.ts'
 import { speakerTools } from '../hooks/tools.ts'
 import { DomainError } from '../i18n/index.ts'
 import { isDraft, planTurn } from '../play/plan.ts'
+import { localAllowance } from '../prompt/calibration.ts'
 import { compilePrompt, type PromptReport } from '../prompt/compile.ts'
 import { prepareRound } from '../prompt/context.ts'
 import { selectHistory } from '../prompt/customize.ts'
@@ -457,6 +458,25 @@ export class ChatSession {
         replies: chat && flow.has('blocks') ? store.timeline.replies(chat) : undefined,
       }
       let visible = previous
+      const calibratable =
+        chat &&
+        !draftPreset &&
+        !isDraft(input) &&
+        !extensions &&
+        !system.toolsAdded?.length &&
+        !(input.type === 'ask' && input.images?.length)
+      const calibration =
+        calibratable && meter?.encoding
+          ? store.calibration.select(
+              model,
+              selected,
+              chat,
+              round.selected,
+              generation,
+              meter.encoding,
+              context.participantId,
+            )
+          : undefined
       const pendingInput = index === 0 && input.type === 'ask'
       const stagedCount = staged.filter(isDialogue).length
       let text: string | undefined
@@ -480,7 +500,7 @@ export class ChatSession {
         // Only a whole-history hook needs all rows up front. Such a hook can
         // inspect ordering and must be invoked exactly once per speaker.
         loaded = yield* store.promptHistory(chat, historyLimit, historyMode, {
-          available,
+          available: localAllowance(available, calibration?.adjustment),
           scanDepth: round.historyDepth,
           meter,
           whole: filtered,
@@ -512,7 +532,10 @@ export class ChatSession {
             .filter(Boolean),
         )
       }
+      const sample =
+        calibration && !visible.some((m) => imageRefs(m)?.length || m.role === 'toolResult') ? calibration : undefined
       const prompt = yield* compilePrompt(round, index, {
+        calibration: sample?.adjustment,
         state: renderer.state,
         injections: browser?.injections,
         promptFilter: browser?.promptFilter,
@@ -553,7 +576,18 @@ export class ChatSession {
           round.actors.map((actor) => actor.data.name),
           input.type === 'impersonate',
         )
-      return { generation, prompt, extensions, variables, renderer, text, originalQuestion, previous, prepareOutput }
+      return {
+        generation,
+        prompt,
+        sample,
+        extensions,
+        variables,
+        renderer,
+        text,
+        originalQuestion,
+        previous,
+        prepareOutput,
+      }
     }
     return {
       input,
@@ -646,8 +680,18 @@ export class ChatSession {
       const fresh = index === 0 && input.type === 'ask'
       const filter = draft ? undefined : flow.reply(run.speaker)
       const gated = !draft && flow.matching('commit', target).length > 0
-      const { prompt, generation, extensions, variables, renderer, text, originalQuestion, previous, prepareOutput } =
-        await runSteps(compile(index, this.agent.state.messages, run.speaker), signal, check)
+      const {
+        prompt,
+        generation,
+        sample,
+        extensions,
+        variables,
+        renderer,
+        text,
+        originalQuestion,
+        previous,
+        prepareOutput,
+      } = await runSteps(compile(index, this.agent.state.messages, run.speaker), signal, check)
       this.agent.state.messages = previous
       const start = previous.length
       const continuing = plan.parent !== undefined && previous.at(-1)?.role === 'user'
@@ -748,6 +792,7 @@ export class ChatSession {
       if (guardError) throw guardError
       const last = this.agent.state.messages.at(-1)
       if (last?.role !== 'assistant') throw new DomainError('MISSING_ASSISTANT_MESSAGE')
+      if (last.stopReason === 'error') sample?.reset()
       const result = readReply(last, auth.oauth, this.trace)
       let reply = result.reply
       const original = result.text
@@ -811,6 +856,7 @@ export class ChatSession {
         ...added.map((step) => withSpeaker(step, run.speakerName, run.speakerId)),
       )
 
+      if (sample && reports.length === 1) sample.observe(reports[0]!)
       completed = true
       return {
         question,

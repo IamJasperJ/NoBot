@@ -1,11 +1,13 @@
 import { useQuery } from '@tanstack/react-query'
 import { useId, useState } from 'react'
+import { summarizeUsage } from '../../../shared/usage.ts'
 import type { PromptReport } from '../../../src/prompt/compile.ts'
 import { type Chat, chatPath, request } from '../api.ts'
 import { Adjustments, WireDetails } from '../connections/WireDetails.tsx'
 import { useT } from '../i18n.ts'
 import { useDisplay } from '../plugins/filters.ts'
 import { describeSections } from '../plugins/markup.ts'
+import { usageRows } from './usage.ts'
 import './reports.css'
 
 const sources = {
@@ -122,25 +124,28 @@ const counting = { local: '本地分词', mixed: '分词与估算', estimate: '�
 
 export function Diagnostics({ report }: { report: PromptReport }) {
   const t = useT()
-  const { usage } = report
+  const { usage, calibration } = report
+  const counts = usage && usageRows(summarizeUsage(usage, report.tokens))
   return (
     <>
       <div>
         {t('预计输入')} · {report.tokens} / {report.budget.available} tokens · {t(counting[report.tokenSource])}
         {report.encoding && ` · ${report.encoding}`}
+        {calibration && ` · ${t('校准系数')} ×${calibration.factor.toFixed(3)} · ${t('样本数')} ${calibration.samples}`}
       </div>
       <progress value={report.tokens} max={report.budget.available} />
       <small>
         {t('上下文窗口')} {report.budget.window} · {t('预留回复')} {report.budget.output} · {t('包含消息')}{' '}
         {report.includedMessages}
       </small>
-      {usage && (
-        <small>
-          {t('实际输入')} {usage.inputTokens} · {t('实际输出')} {usage.outputTokens} · {t('缓存读取')} {usage.cacheRead}{' '}
-          · {t('缓存写入')} {usage.cacheWrite}
-          {usage.reasoningTokens !== undefined && ` · ${t('推理 Token')} ${usage.reasoningTokens}`}
-        </small>
-      )}
+      {counts &&
+        [counts.input, counts.output].map(
+          (rows) =>
+            rows.length > 0 && (
+              <small key={rows[0]![0]}>{rows.map(([label, value]) => `${t(label)} ${value}`).join(' · ')}</small>
+            ),
+        )}
+      {counts && !counts.input.length && !counts.output.length && <small>{t('未收到用量数据')}</small>}
       {report.stopUsage && (
         <small>
           {t('停止字符串')} · {t('本地匹配')} {report.stopUsage.local} · {t('发送给模型')} {report.stopUsage.sent}

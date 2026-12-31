@@ -33,7 +33,7 @@ export function generationStream(
   policy: PromptPolicy,
   { connection, transport, models, model }: Awaited<ReturnType<typeof connectModel>>,
   trace: GenerationTrace,
-  onInvalid: (error: DomainError, status: number) => void,
+  onInvalid: (error: DomainError, status?: number) => void,
   deadline?: GenerationDeadline,
 ) {
   const alternatives: Alternative[] = []

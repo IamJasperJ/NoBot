@@ -35,6 +35,7 @@ export function supportsLogin(id: string) {
 export type ResolvedModel = Model<Api> &
   ModelCapacity & {
     connectionProtocol?: ModelCompatibility['protocol']
+    calibrationRevision?: number
     timeouts?: GenerationTimeouts
     requestFields?: RequestFields
     published?: boolean
@@ -155,6 +156,7 @@ export function createCatalog(
           requestFields: { body: profile.body, omit: profile.omit },
           published: !!publication,
           timeouts: profile.timeouts,
+          calibrationRevision: info.manual?.calibrate ? profile.revision : undefined,
         }),
         ...(!publication && { capacityInfo: info }),
         input: compatibility.input === 'text' ? ['text'] : ['text', 'image'],

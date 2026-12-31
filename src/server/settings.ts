@@ -13,7 +13,7 @@ import { id, input, type Services, uuid } from './input.ts'
 
 const loginProvider = z.enum(['openai', 'openai-codex'])
 
-export function settingsRoutes(app: Hono, { store, auth, t }: Services) {
+export function settingsRoutes(app: Hono, { store, auth, jobs, t }: Services) {
   const { endpoints, resolveModel, listProviders, saveKey, shared } = store.catalog
   const { listEndpoints, saveEndpoint, removeEndpoint } = endpoints
   app.get('/api/app-settings', (c) => c.json(store.preferences.read()))
@@ -54,6 +54,11 @@ export function settingsRoutes(app: Hono, { store, auth, t }: Services) {
     const model = modelSchema.parse(c.req.query('model') || store.preferences.read().model || defaultModel)
     const selected = resolveModel(model)
     return c.json({ model, label: selected.name, ...generationCapabilities(selected) })
+  })
+  app.get('/api/providers/quality', (c) => {
+    const model = modelSchema.parse(c.req.query('model'))
+    resolveModel(model)
+    return c.json(jobs.quality.summary(model))
   })
   app.post('/api/providers/:id/models', async (c) =>
     c.json(await discoverModels(store.catalog, c.req.param('id'), c.req.raw.signal)),

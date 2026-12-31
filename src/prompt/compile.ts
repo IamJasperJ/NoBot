@@ -12,6 +12,7 @@ import type { ResolvedModel } from '../providers/models.ts'
 import { type PromptPolicy, prepareRequest, toolHeader } from '../providers/prompt.ts'
 import type { SpeakerVariables } from '../variables/runtime.ts'
 import { buildBlocks, planPrompts } from './blocks.ts'
+import { type Calibration, localAllowance } from './calibration.ts'
 import type { Round } from './context.ts'
 import { type Customization, customize, requirePrepared } from './customize.ts'
 import type { PromptState } from './dialogue-view.ts'
@@ -44,6 +45,7 @@ export interface PromptInput extends HistoryInput {
   model: ResolvedModel
   generation: GenerationPlan
   policy: PromptPolicy
+  calibration?: Calibration
   meter?: TokenMeter
   hooks?: Customization
   variables?: SpeakerVariables
@@ -62,7 +64,7 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
   const { messages, text: projected, scan, removed } = yield* input.dialogue.resolve(input)
   const text = projected === undefined ? undefined : withFiles(projected, input.files)
   const preset = round.selected.preset
-  const { generation, meter } = input
+  const { generation, meter, calibration } = input
   const { names, format } = input.dialogue
   const { history, indices } = visibleHistory(messages, format)
   const omitted = new Set<number>()
@@ -192,7 +194,7 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
       system,
       history,
       result.blocks,
-      budget,
+      calibration ? { ...budget, available: localAllowance(budget.available, calibration) } : budget,
       meter,
       policy,
       omitted,
@@ -254,7 +256,8 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
         tokenSource: meter?.source ?? 'estimate',
         encoding: meter?.encoding,
         budget,
-        tokens: packed.tokens,
+        tokens: calibration ? Math.ceil(packed.tokens * calibration.factor) : packed.tokens,
+        ...(calibration && { calibration: { ...calibration, rawTokens: packed.tokens } }),
         omittedMessages: packed.omittedMessages,
         coverage,
         ...(coverage?.unloaded && { historyTruncated: true }),

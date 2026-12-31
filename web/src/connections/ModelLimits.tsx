@@ -70,8 +70,10 @@ function Editor({ endpoint, model, disabled, discovering, props }: Props) {
       lastAssistant: assistantEndings.find((v) => v === form.get('lastAssistant')),
       sampling: samplingPolicies.find((v) => v === form.get('sampling')),
       efforts: mode === 'custom' ? levels : mode === 'omit' ? [] : mode === 'preserve' ? 'preserve' : undefined,
+      reasoningBudget: form.get('reasoningBudget') ? form.get('reasoningBudget') === 'yes' : undefined,
       contextWindow: Number(form.get('window')) || undefined,
       maxTokens: Number(form.get('output')) || undefined,
+      calibrate: form.has('calibrate') || undefined,
       encoding: tokenEncodings.find((name) => name === form.get('encoding')),
     })
   }
@@ -124,6 +126,10 @@ function Editor({ endpoint, model, disabled, discovering, props }: Props) {
         </select>
       </label>
       <small>{t('兼容模型使用本地近似计数。若已注册专用计数器，将优先使用。')}</small>
+      <label>
+        <input type="checkbox" name="calibrate" defaultChecked={saved?.calibrate} /> {t('按实际用量校准文本估算')}
+      </label>
+      <small>{t('同一会话和预设至少需要 6 次稳定回执，最多下调 15%。路由变化可能导致超限。重启后重新采样。')}</small>
       <small>
         {t('当前上限')} · {limits.windowSource === 'connection' ? automatic : limits.contextWindow} /{' '}
         {limits.outputSource === 'connection' ? automatic : limits.maxTokens}
@@ -153,6 +159,7 @@ function Compatibility({ automatic, saved }: { automatic: ModelCompatibility; sa
     levels === 'preserve' ? 'preserve' : levels ? (levels.length ? 'custom' : 'omit') : 'auto',
   )
   const autoLevels = automatic.efforts?.join(', ') ?? t('按预设发送')
+  const [protocol, selectProtocol] = useState<string>(saved?.protocol ?? '')
   const modes = { text: '仅文字', image: '文字和图片' }
   return (
     <details>
@@ -160,7 +167,7 @@ function Compatibility({ automatic, saved }: { automatic: ModelCompatibility; sa
       <div className="stack">
         <label className="field">
           {t('模型请求协议')}
-          <select name="protocol" defaultValue={saved?.protocol ?? ''}>
+          <select name="protocol" value={protocol} onChange={(event) => selectProtocol(event.target.value)}>
             <option value="">
               {t('跟随连接')} · {t(protocolNames[automatic.protocol])}
             </option>
@@ -253,6 +260,22 @@ function Compatibility({ automatic, saved }: { automatic: ModelCompatibility; sa
         <small>
           {t('推理强度仍由预设选择。不支持时优先使用较低的可用档位，没有合适档位则省略。可在预览提示词中查看调整。')}
         </small>
+        {(protocol || automatic.protocol) === 'openrouter' && mode !== 'omit' && (
+          <label className="field">
+            {t('支持独立推理预算')}
+            <select
+              name="reasoningBudget"
+              defaultValue={saved?.reasoningBudget === undefined ? '' : saved.reasoningBudget ? 'yes' : 'no'}
+            >
+              <option value="">
+                {t('自动')} · {t(automatic.reasoningBudget ? '支持' : '未声明')}
+              </option>
+              <option value="yes">{t('支持')}</option>
+              <option value="no">{t('不支持')}</option>
+            </select>
+            <small>{t('仅为支持 reasoning.max_tokens 的模型开启。具体上限在生成设置中配置。')}</small>
+          </label>
+        )}
       </div>
     </details>
   )

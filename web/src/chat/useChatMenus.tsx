@@ -30,6 +30,7 @@ import { line as glyph } from '../icons.ts'
 import { ActionList } from './ActionList.tsx'
 import type { ChatDialogState } from './ChatDialog.tsx'
 import { canRetry, isReply } from './replies.ts'
+import { replyUsage, usageHint } from './usage.ts'
 import type { useChatPlugins } from './useChatPlugins.tsx'
 import type { useTimeline } from './useTimeline.ts'
 
@@ -73,7 +74,7 @@ export function useChatMenus({
         label={t('消息操作')}
         icon={glyph.more}
         size={18}
-        hint={info ? `${model} · ${t('输入')} ${info.input} · ${t('输出')} ${info.output}` : undefined}
+        hint={info ? [model, usageHint(t, replyUsage(info))].filter(Boolean).join(' · ') : undefined}
         actions={() => [
           item.kind !== 'comment' &&
             (!item.excluded ||

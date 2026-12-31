@@ -17,9 +17,11 @@ import { hasDisplayProjection, type PanelProps, request, useAction, useData } fr
 import { useConfirm } from '../Confirm.tsx'
 import { Icon, IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
+import { Drawer } from '../settings/controls.tsx'
 import { Credentials, type Editing, Login } from './Credentials.tsx'
 import { type Catalog, describe, split, useCatalog, useDiscovery, useModelBinding } from './catalog.ts'
 import { ModelLimits } from './ModelLimits.tsx'
+import { RecentGenerations } from './RecentGenerations.tsx'
 import { Sharing } from './Sharing.tsx'
 import { Adjustments, WireDetails } from './WireDetails.tsx'
 import './connections.css'
@@ -335,6 +337,11 @@ function ConnectionsPanel({ props, catalog }: { props: PanelProps; catalog: Cata
           props={props}
           disabled={disabled || discover.isFetching}
         />
+      )}
+      {valid && (
+        <Drawer key={model} title={t('近期生成')}>
+          <RecentGenerations model={model} />
+        </Drawer>
       )}
       {limits.error && <small role="alert">{limits.error.message || t('无法检查模型支持。')}</small>}
       {limits.data && (

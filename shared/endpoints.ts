@@ -24,15 +24,18 @@ export interface ModelCompatibility {
   lastAssistant: (typeof assistantEndings)[number]
   sampling: (typeof samplingPolicies)[number]
   efforts?: Effort[]
+  reasoningBudget?: boolean
   singleChoice?: boolean
 }
 export type ModelSettings = Partial<ModelLimits> & {
+  calibrate?: boolean
   protocol?: Protocol
   tokenField?: ModelCompatibility['tokenField']
   input?: ModelCompatibility['input']
   lastAssistant?: ModelCompatibility['lastAssistant']
   sampling?: ModelCompatibility['sampling']
   efforts?: Effort[] | 'preserve'
+  reasoningBudget?: boolean
 }
 export type ModelInfo = { manual?: ModelSettings; reported?: ModelSettings }
 export type RequestAdjustment = { field: string; from: string | number | boolean; to: string | number | boolean | null }

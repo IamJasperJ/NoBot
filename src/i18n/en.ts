@@ -316,6 +316,34 @@ export const errors = {
   FIELD_OVERRIDE_FORBIDDEN: ['不能覆盖字段：{key}', 'Cannot override {key}.'],
   FIRST_MESSAGE_REQUIRED: ['请先发送第一条消息。', 'Send a message before requesting a reply.'],
   GENERATION_CANCELLED: ['生成已取消。', 'Generation cancelled.'],
+  MODEL_DNS_FAILED: [
+    '无法解析模型服务域名，请检查连接地址和服务器 DNS。',
+    'Could not resolve the model endpoint. Check its address and server DNS.',
+  ],
+  MODEL_CONNECTION_REFUSED: [
+    '模型服务拒绝连接，请检查端口和服务状态。',
+    'The model endpoint refused the connection. Check its port and service status.',
+  ],
+  MODEL_NETWORK_UNREACHABLE: [
+    '服务器无法到达模型地址，请检查网络路由。',
+    'The model endpoint is unreachable. Check server routing.',
+  ],
+  MODEL_CONNECT_TIMEOUT: [
+    '连接模型服务超时，未能建立连接。',
+    'Timed out establishing the connection to the model endpoint.',
+  ],
+  MODEL_TRANSPORT_TIMEOUT: [
+    '与模型服务通信超时，请检查网络或代理。',
+    'The model transport timed out. Check the network or proxy.',
+  ],
+  MODEL_CONNECTION_CLOSED: [
+    '模型连接意外中断，请检查服务或代理。',
+    'The model connection closed unexpectedly. Check the endpoint or proxy.',
+  ],
+  MODEL_TLS_FAILED: [
+    '模型服务的 TLS 连接失败，请检查域名和证书。',
+    'TLS negotiation with the model endpoint failed. Check its hostname and certificate.',
+  ],
   GENERATION_TIMEOUT: ['生成超时，已停止本次生成。', 'Generation timed out.'],
   TEXT_FILE_NOT_FOUND: ['未找到此文本附件。', 'Text attachment not found.'],
   TEXT_FILE_REQUIRED: [
@@ -499,6 +527,10 @@ export const errors = {
   INVALID_PRESET_REPLACEMENT: ['请选择另一个预设。', 'Select a different replacement preset.'],
   PROMPT_PRESET_IN_USE: ['该提示词预设仍在使用。', 'The prompt preset is still in use.'],
   PROMPT_PRESET_NOT_FOUND: ['找不到提示词预设。', 'Prompt preset not found.'],
+  REASONING_BUDGET_EXCEEDED: [
+    '推理 Token 上限必须小于有效回复上限，请减少推理预算或提高最大回复。',
+    'The reasoning budget must be below the effective output limit. Lower the reasoning budget or raise the output limit.',
+  ],
   MODEL_THINKING_BUDGET: [
     '此模型使用固定推理预算。请将最大回复设为至少 2048 Token，或关闭预设中的推理。',
     'This model needs at least 2048 output tokens for its reasoning and answer budgets. Raise the limit or disable reasoning in the preset.',

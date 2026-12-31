@@ -81,6 +81,8 @@ function* sample(store: ChatStore, model: ResolvedModel, input: Probe) {
       plan.budget.output = 512
     }
     plan.options.maxTokens = plan.budget.output
+    if (plan.completion.reasoningMaxTokens !== undefined && plan.completion.reasoningMaxTokens >= plan.budget.output)
+      throw new DomainError('PROBE_OUTPUT_LIMIT', { limit: plan.budget.output })
     if ((plan.completion.n ?? 1) > 1) {
       plan.adjustments.push({ field: 'n', from: plan.completion.n!, to: 1 })
       plan.completion.n = 1

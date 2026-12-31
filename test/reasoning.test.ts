@@ -2,13 +2,77 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { type FauxResponseFactory, fauxAssistantMessage } from '@earendil-works/pi-ai'
+import { exportCompletion } from '../shared/prompt-exchange.ts'
 import { ChatStore } from '../src/chats/store.ts'
+import { translator } from '../src/i18n/index.ts'
+import { completionSchema, generationCapabilities } from '../src/prompt/generation.ts'
 import { importPreset } from '../src/prompt/import.ts'
+import { discoverModels } from '../src/providers/discover.ts'
+import { probeModel } from '../src/runtime/probe.ts'
 import { ChatSession } from '../src/runtime/session.ts'
 import { modelFixture } from './model-fixture.ts'
 
 const install = modelFixture([{ id: 'thinking', reasoning: true }, { id: 'plain' }])
 const ask = { type: 'ask', text: 'Hello' } as const
+
+test('A declared reasoning budget survives exchange, preview and dispatch without leaking across models', async (t) => {
+  const store = new ChatStore(new DatabaseSync(':memory:'))
+  t.after(() => store.close())
+  const catalog = store.catalog
+  const sent: Record<string, unknown>[] = []
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    if (!init.body)
+      return Response.json({
+        data: [
+          { id: 'budget', reasoning: { supports_max_tokens: true, supported_efforts: ['low', 'high'] } },
+          { id: 'effort', supports_reasoning: true },
+        ],
+      })
+    sent.push(JSON.parse(String(init.body)))
+    return Response.json({
+      choices: [{ index: 0, message: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }],
+    })
+  })
+  const endpoint = await catalog.endpoints.saveEndpoint({
+    name: 'Reasoning',
+    baseUrl: 'https://mock.invalid/v1',
+    protocol: 'openrouter',
+    auth: 'none',
+    contextWindow: 65536,
+    maxTokens: 8192,
+  })
+  const signal = new AbortController().signal
+  await discoverModels(catalog, endpoint.id, signal)
+  const model = `${endpoint.id}/budget`
+  const caps = generationCapabilities(catalog.resolveModel(model))
+  assert.equal(caps.supportsReasoningBudget, true)
+  assert.deepEqual(caps.reasoningLevels, ['low', 'high'])
+  assert.equal(completionSchema.safeParse({ reasoningMaxTokens: 12, reasoningEffort: 'low' }).success, false)
+  const { preset } = importPreset({ main_prompt: 'Start', reasoning_max_tokens: 1024, show_thoughts: false })
+  assert.equal(importPreset(exportCompletion(preset)).preset.completion?.reasoningMaxTokens, 1024)
+  const selected = store.prompts.create(preset)
+  const chat = store.start(1, { actors: [], muted: [] }, { promptPreset: selected.id })
+  const session = new ChatSession(store, chat)
+  const target = { model, worldId: 1, chatId: chat.id }
+  const tEn = translator(() => 'en')
+  await assert.rejects(probeModel(store, { ...target, mode: 'generate' }, signal, tEn), { code: 'PROBE_OUTPUT_LIMIT' })
+  assert.equal(sent.length, 0)
+  const expected = { max_tokens: 1024, exclude: true }
+  const preview = session.preview(model, ask)
+  assert.deepEqual(preview.requestParams?.reasoning, expected)
+  await session.ask(model, ask.text)
+  assert.deepEqual(sent[0]?.reasoning, expected)
+  assert.equal(sent[0]?.reasoning_effort, undefined)
+  const unsupported = session.preview(`${endpoint.id}/effort`, ask)
+  assert.ok(unsupported.unsupportedGeneration.includes('reasoningMaxTokens'))
+  assert.deepEqual(unsupported.requestParams?.reasoning, { exclude: true })
+  const next = { ...preset, generation: { maxTokens: 1024 } }
+  await assert.rejects(session.previewAsync(model, ask, undefined, next), { code: 'REASONING_BUDGET_EXCEEDED' })
+  await catalog.endpoints.saveEndpoint({ ...endpoint, body: { reasoning: { effort: 'low' } } }, endpoint)
+  const overridden = session.preview(model, ask)
+  assert.ok(overridden.unsupportedGeneration.includes('reasoningMaxTokens'))
+  assert.deepEqual(overridden.requestParams?.reasoning, { effort: 'low', exclude: true })
+})
 
 test('A reused Pi agent takes its native thinking level from each saved preset revision', async (t) => {
   const store = new ChatStore(new DatabaseSync(':memory:'))

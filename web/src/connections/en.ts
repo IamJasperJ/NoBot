@@ -1,11 +1,34 @@
 export const connectionsEn = {
+  按实际用量校准文本估算: 'Calibrate text estimates using reported usage',
+  '同一会话和预设至少需要 6 次稳定回执，最多下调 15%。路由变化可能导致超限。重启后重新采样。':
+    'Requires six consistent responses for this chat and preset. Reduces estimates by up to 15%. A route change can exceed the limit. Restarts reset sampling.',
   请求协议: 'Request protocol',
+  近期生成: 'Recent generations',
+  刷新生成统计: 'Refresh generation statistics',
+  '当前连接与模型暂无生成记录。': 'No generations yet for this connection and model.',
+  '当前账号工作区运行期间，最近 {limit} 次任务。取消和连接测试不计入。':
+    'Last {limit} tasks in this account’s current workspace session. Excludes cancellations and probes.',
+  任务数: 'Tasks',
+  平均耗时: 'Average duration',
+  失败率: 'Failure rate',
+  达到输出上限: 'Reached output limit',
+  模型未返回正文: 'No reply text',
+  '按模型已报告推理用量的输出计算。': 'Based on outputs with reported reasoning usage.',
+  '多次未返回正文。请核对生成详情中的结束原因和推理用量。':
+    'Several responses contained no text. Check finish reasons and reasoning usage in generation details.',
+  '多次达到输出上限。请检查回复长度和推理预算。':
+    'Several tasks hit the output limit. Check the output limit and reasoning budget.',
   通用兼容协议: 'OpenAI compatible',
   原生接口: 'Native API',
   '仅自动识别官方地址，其余按通用兼容协议发送。可为单个模型另选协议。':
     'Auto-detection uses official service URLs. Other endpoints use the compatible format. Each model can override this.',
   跟随连接: 'Use connection setting',
   模型请求协议: 'Model request protocol',
+  支持独立推理预算: 'Reasoning token budget support',
+  支持: 'Supported',
+  不支持: 'Unsupported',
+  '仅为支持 reasoning.max_tokens 的模型开启。具体上限在生成设置中配置。':
+    'Enable only for models that accept reasoning.max_tokens. Set the limit in Generation settings.',
   回复长度字段: 'Output limit field',
   输入能力: 'Input support',
   仅文字: 'Text only',

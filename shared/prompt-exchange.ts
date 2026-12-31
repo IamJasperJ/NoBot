@@ -47,6 +47,7 @@ export const completionKeys = {
   stream: 'stream_openai',
   n: 'n',
   reasoningEffort: 'reasoning_effort',
+  reasoningMaxTokens: 'reasoning_max_tokens',
   showThoughts: 'show_thoughts',
   allowUserName: 'allow_name1_display',
   allowActorName: 'allow_name2_display',

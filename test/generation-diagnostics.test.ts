@@ -413,3 +413,27 @@ test('Malformed and interrupted event streams never commit text or retry a reque
     })
   }
 })
+
+test('Provider transport failures preserve a safe cause before the SDK wraps fetch errors', async (t) => {
+  const cases = [
+    ['UND_ERR_CONNECT_TIMEOUT', 'MODEL_CONNECT_TIMEOUT'],
+    ['EAI_AGAIN', 'MODEL_DNS_FAILED'],
+    ['ECONNREFUSED', 'MODEL_CONNECTION_REFUSED'],
+    ['ECONNRESET', 'MODEL_CONNECTION_CLOSED'],
+    ['ERR_TLS_CERT_ALTNAME_INVALID', 'MODEL_TLS_FAILED'],
+    ['private-unknown', 'MODEL_REQUEST_FAILED'],
+  ] as const
+  let code: string
+  const { follow, fetch, logs } = await setup(t, () => {
+    throw new TypeError('private-url', { cause: Object.assign(new Error('private-message'), { code }) })
+  })
+  for (const [network, expected] of cases) {
+    code = network
+    const run = follow()
+    await run.finished
+    assert.equal(run.state.diagnostic?.code, expected)
+    assert.equal(run.state.diagnostic?.providerStatus, undefined)
+    assert.doesNotMatch(JSON.stringify([run.state, logs]), secret)
+  }
+  assert.equal(fetch.mock.callCount(), cases.length)
+})

@@ -23,6 +23,8 @@ export interface ReplyInfo {
   input: number
   output: number
   cacheRead: number
+  cacheWrite?: number
+  reasoning?: number
   tools: string[]
   truncated: boolean
 }
@@ -48,7 +50,12 @@ export function localReply(text: string, timestamp = Date.now()): AssistantMessa
   }
 }
 
-// Expose usage and tool names in the message API. Keep reasoning, tool arguments, and raw responses local.
+// A partial breakdown cannot describe a whole reply with several tool rounds or continuations.
+function sumKnown(first?: number, second?: number) {
+  return first === undefined || second === undefined ? undefined : first + second
+}
+
+// Expose usage and tool names in the message API. Keep reasoning text, tool arguments and raw responses local.
 export function packReply(steps: Message[], localGallery = false) {
   const reply = steps.at(-1)
   if (reply?.role !== 'assistant') throw new DomainError('CHARACTER_REPLY_REQUIRED')
@@ -60,6 +67,8 @@ export function packReply(steps: Message[], localGallery = false) {
     input: 0,
     output: 0,
     cacheRead: 0,
+    cacheWrite: 0,
+    reasoning: 0,
     tools: [],
     truncated: reply.stopReason === 'length',
   }
@@ -73,6 +82,8 @@ export function packReply(steps: Message[], localGallery = false) {
       info.input += step.usage.input
       info.output += step.usage.output
       info.cacheRead += step.usage.cacheRead
+      info.cacheWrite = sumKnown(info.cacheWrite, step.usage.cacheWrite)
+      info.reasoning = sumKnown(info.reasoning, step.usage.reasoning)
       return { ...step, diagnostics: undefined }
     }),
   )
@@ -88,6 +99,7 @@ export function extendReply(previous: Message[], additional: Message[], separato
   const text = prefix + (prefix.endsWith(' ') ? '' : separator) + contentText(last.content)
   if (text.length > 80000) throw new DomainError('CONTINUATION_TOO_LONG')
   const usage = structuredClone(last.usage)
+  if (old.provider !== 'nobot') usage.reasoning = sumKnown(old.usage.reasoning, usage.reasoning)
   for (const key of ['input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens'] as const) usage[key] += old.usage[key]
   for (const key of ['input', 'output', 'cacheRead', 'cacheWrite', 'total'] as const)
     usage.cost[key] += old.usage.cost[key]

@@ -14,6 +14,7 @@ import { Playback } from './Playback.tsx'
 import { Prose, StreamingText, TaggedText } from './Prose.tsx'
 import { type SwipeTarget, useSwipes } from './replies.ts'
 import type { LiveText } from './stream.ts'
+import { replyUsage, usageHint } from './usage.ts'
 
 const time = {
   zh: new Intl.DateTimeFormat('zh-CN', { dateStyle: 'long', timeStyle: 'short' }),
@@ -57,6 +58,7 @@ export function MessageRow({
   const date = createdAt !== undefined ? new Date(createdAt) : null
   const stamp = date && time[language].format(date)
   const reasoning = line?.reasoning?.display ?? line?.reasoning?.text
+  const usage = !streaming && line?.info ? replyUsage(line.info) : undefined
   const t = useT()
   return (
     <article
@@ -69,9 +71,9 @@ export function MessageRow({
       <div className="message-meta">
         <Face className="avatar" name={name} image={image} />
         {line && <small className="message-id">#{line.id}</small>}
-        {!streaming && line?.info && (
-          <small className="message-usage" title={`${t('输入')} ${line.info.input} · ${t('输出')} ${line.info.output}`}>
-            {line.info.output}t
+        {usage?.outputTokens !== undefined && (
+          <small className="message-usage" title={usageHint(t, usage)}>
+            {usage.outputTokens}t
           </small>
         )}
       </div>

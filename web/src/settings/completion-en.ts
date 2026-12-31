@@ -37,6 +37,13 @@ export const completionEn = {
   '多候选可能增加费用。流式显示第一条，其余在生成完成后可切换。仅对普通世界无工具的单聊生效。':
     'Multiple candidates may cost more. Streaming shows the first choice. Others become available upon completion. Only available in tool-free direct chats in the default world.',
   推理强度: 'Reasoning effort',
+  '推理 Token 上限': 'Reasoning token limit',
+  按推理强度: 'Use effort',
+  '填写上限后将替代推理强度。推理和正文共用最大回复额度。':
+    'A token limit replaces the effort level. Reasoning and text share the output budget.',
+  '当前模型或连接未开放推理预算，本次不发送预设上限。':
+    'This model or connection does not accept a preset reasoning budget. Omitted for this request.',
+  清除推理上限: 'Clear reasoning limit',
   极低: 'Minimal',
   低: 'Low',
   中: 'Medium',

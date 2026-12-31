@@ -62,10 +62,12 @@ function describe(item: object): ModelSettings {
   const hasCompletion = params.includes('max_completion_tokens')
   const choices =
     Reflect.get(item, 'supported_reasoning_efforts') ??
+    field('reasoning', 'supported_efforts') ??
     field('metadata', 'supported_reasoning_efforts') ??
     field('thinking', 'levels')
   const efforts = Array.isArray(choices) && choices.length <= 32 ? effortLevels.filter((v) => choices.includes(v)) : []
   const reasoning = Reflect.get(item, 'supports_reasoning')
+  const reasoningBudget = field('reasoning', 'supports_max_tokens') === true && reasoning !== false
   return {
     contextWindow,
     maxTokens,
@@ -73,12 +75,13 @@ function describe(item: object): ModelSettings {
     ...(typeof prefill === 'boolean' && { lastAssistant: prefill ? 'preserve' : 'user' }),
     ...(inputs.includes('text') && { input: inputs.includes('image') ? 'image' : 'text' }),
     ...(hasTokens !== hasCompletion && { tokenField: hasCompletion ? 'max_completion_tokens' : 'max_tokens' }),
+    ...(reasoningBudget && { reasoningBudget }),
     efforts:
       reasoning === false
         ? []
         : efforts.length
           ? efforts
-          : reasoning === true || params.includes('reasoning_effort') || params.includes('reasoning')
+          : reasoning === true || reasoningBudget || params.includes('reasoning_effort') || params.includes('reasoning')
             ? 'preserve'
             : undefined,
   }

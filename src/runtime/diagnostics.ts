@@ -52,8 +52,8 @@ export class GenerationTrace {
     if (type === 'thinking_delta') this.values.thinkingDeltas = (this.values.thinkingDeltas ?? 0) + 1
   }
 
-  response(status: number) {
-    if (!Number.isInteger(status) || status < 100 || status >= 600) return
+  response(status?: number) {
+    if (status === undefined || !Number.isInteger(status) || status < 100 || status >= 600) return
     this.values.providerStatus = status
     this.values.stage = status >= 200 && status < 300 ? 'response' : 'request'
   }

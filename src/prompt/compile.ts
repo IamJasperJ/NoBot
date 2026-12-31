@@ -12,7 +12,7 @@ import type { ResolvedModel } from '../providers/models.ts'
 import { type PromptPolicy, prepareRequest, toolHeader } from '../providers/prompt.ts'
 import type { SpeakerVariables } from '../variables/runtime.ts'
 import { buildBlocks, planPrompts } from './blocks.ts'
-import { type Calibration, localAllowance } from './calibration.ts'
+import type { Calibration } from './calibration.ts'
 import type { Round } from './context.ts'
 import { type Customization, customize, requirePrepared } from './customize.ts'
 import type { PromptState } from './dialogue-view.ts'
@@ -196,12 +196,13 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
       system,
       history,
       result.blocks,
-      calibration ? { ...budget, available: localAllowance(budget.available, calibration) } : budget,
+      budget,
       meter,
       policy,
       omitted,
       projection,
       completion.continuePrefill ? undefined : target,
+      calibration,
     )
     const packed = yield* pack(pending)
     const { sent, adjustments } = request.describe(packed)
@@ -258,8 +259,9 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
         tokenSource: meter?.source ?? 'estimate',
         encoding: meter?.encoding,
         budget,
-        tokens: calibration ? Math.ceil(packed.tokens * calibration.factor) : packed.tokens,
-        ...(calibration && { calibration: { ...calibration, rawTokens: packed.tokens } }),
+        tokens: packed.calibration ? Math.ceil(packed.tokens * packed.calibration.factor) : packed.tokens,
+        ...(packed.calibration && { calibration: { ...packed.calibration, rawTokens: packed.tokens } }),
+        ...(calibration && meter?.source === 'mixed' && { calibrationSkipped: 'mixed' as const }),
         omittedMessages: packed.omittedMessages,
         coverage,
         ...(coverage?.unloaded && { historyTruncated: true }),

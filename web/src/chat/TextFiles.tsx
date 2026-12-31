@@ -20,8 +20,8 @@ export function useTextFiles(buffer: DraftBuffer, files: TextFile[] | undefined,
   const picker = useRef<HTMLInputElement>(null)
   const [reading, setReading] = useState(false)
   function change(next: TextFile[]) {
-    const { text, mode, images } = buffer.visible()
-    buffer.write(text, mode, images, next)
+    const { text, mode } = buffer.visible()
+    buffer.write(text, mode, next)
   }
   async function add(input: HTMLInputElement) {
     const selected = Array.from(input.files ?? [])

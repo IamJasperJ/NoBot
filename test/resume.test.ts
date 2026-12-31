@@ -158,3 +158,63 @@ test('Only the new tab follows the account default. Revision checks do not rende
   assert.equal(restored.chat?.cursor.id, second.id)
   assert.equal(store.selectedChatId(1), null)
 })
+
+test('A view revision covers stars, profiles, regex and presets without advancing the write revision', async (t) => {
+  const { service, store, actor, first, current } = setup(t)
+  const headers = { 'X-NoBot-Tab': 'a'.repeat(32) }
+  const read = (etag?: string) =>
+    service.app.request('http://localhost/api/resume', {
+      headers: etag ? { ...headers, 'if-none-match': etag } : headers,
+    })
+  const initial = await read()
+  let tag = initial.headers.get('etag')!
+  await initial.text()
+  async function changed() {
+    const result = await read(tag)
+    assert.equal(result.status, 200)
+    assert.notEqual(result.headers.get('etag'), tag)
+    tag = result.headers.get('etag')!
+    assert.equal((await read(tag)).status, 304)
+    assert.equal(current().revision, first.revision)
+    return ((await result.json()) as Awaited<ReturnType<typeof resumeView>>).chat!
+  }
+  store.timeline.setStar(first, first.leaf!, true)
+  assert.equal((await changed()).messages[0]?.starred, true)
+  store.regex.change(first, 0, undefined, {
+    name: 'Caption',
+    pattern: 'Intro',
+    flags: 'g',
+    replacement: 'Fresh',
+    scope: 'display',
+    role: 'both',
+    priority: 0,
+    enabled: true,
+  })
+  assert.equal((await changed()).messages[0]?.displayContent, 'Fresh')
+  store.characters.update(actor.id, { name: 'Renamed' })
+  assert.match(JSON.stringify((await changed()).members), /Renamed/)
+  const preset = store.prompts.create({ ...store.prompts.get('tavern').preset, name: 'New' })
+  await changed()
+  store.prompts.update(preset.id, preset.revision, { ...preset.preset, name: 'Edited' })
+  await changed()
+})
+
+test('A star changed during generation invalidates only the snapshot, not the model write', async (t) => {
+  const { service, turn, store, first } = setup(t)
+  const get = (headers: Record<string, string> = {}) => service.app.request('http://localhost/api/resume', { headers })
+  const old = await get()
+  const earlier = old.headers.get('etag')!
+  await old.text()
+  store.timeline.setStar(first, first.leaf!, true)
+  const one = await turn({ type: 'ask', text: 'Go' }, 'One')
+  const changed = (await (await get({ 'if-none-match': earlier, 'x-nobot-run': one })).json()) as Awaited<
+    ReturnType<typeof resumeView>
+  > & { stamp: string }
+  assert.equal(changed.chat?.messages[0]?.starred, true)
+  assert.equal(changed.delta, undefined)
+  const two = await turn({ type: 'follow' }, 'Two')
+  const recent = (await (await get({ 'if-none-match': `"${changed.stamp}"`, 'x-nobot-run': two })).json()) as Awaited<
+    ReturnType<typeof resumeView>
+  >
+  assert.equal(recent.delta?.count, 1)
+})

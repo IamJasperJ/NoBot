@@ -28,7 +28,7 @@ import type { ChatParticipant } from '../../../src/chats/participant.ts'
 import type { WorldCharacter } from '../../../src/worlds/overrides.ts'
 import { chatPath, type PanelProps, request, useAction, useData } from '../api.ts'
 import { ConfirmDialog } from '../Confirm.tsx'
-import { drafts } from '../chat/drafts.ts'
+import { discardDraft } from '../chat/drafts.ts'
 import { Icon, IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
 import { people } from '../queries/resources.ts'
@@ -339,7 +339,7 @@ function People(props: PeopleProps) {
             token,
             deleteDirect,
           })
-          for (const id of deletedChats) drafts.delete(id)
+          for (const id of deletedChats) discardDraft(id)
           back()
           pick(null)
           cache.removeQueries({ queryKey: [path] })

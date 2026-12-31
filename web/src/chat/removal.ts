@@ -3,7 +3,7 @@ import type { Removal, RemovalPreview } from '../../../shared/removal.ts'
 import { request } from '../api.ts'
 import { useConfirm } from '../Confirm.tsx'
 import { useT } from '../i18n.ts'
-import { drafts } from './drafts.ts'
+import { discardDraft } from './drafts.ts'
 
 type ChatRef = { worldId: number; id: number; revision: number }
 
@@ -69,7 +69,7 @@ export function useRemoval() {
       return false
     if (target.mode === 'turn') await request(`${path}/messages/${target.id}`, 'DELETE', { revision })
     else await request(url, 'DELETE', { ...target, revision })
-    if (target.mode === 'chat') drafts.delete(chat.id)
+    if (target.mode === 'chat') discardDraft(chat.id)
     // Clear unopened history pages and fallbacks to prevent deleted messages from briefly reappearing when reopened.
     cache.removeQueries({
       type: 'inactive',

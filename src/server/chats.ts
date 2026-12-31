@@ -7,7 +7,7 @@ import { messageImages } from '../../shared/images.ts'
 import { removalRequest } from '../../shared/removal.ts'
 import { fileChange, maxTextFiles } from '../../shared/text-files.ts'
 import type { ChatCursor } from '../chats/store.ts'
-import { resumeTarget } from '../chats/views.ts'
+import type { resumeTarget } from '../chats/views.ts'
 import { Conflict } from '../i18n/index.ts'
 import { exportHistory } from '../play/exchange.ts'
 import { runSteps } from '../prompt/work.ts'
@@ -59,9 +59,12 @@ export async function chatView(
 export async function resumeView(
   services: Services,
   signal: AbortSignal,
-  runId?: string,
-  displayVersion?: string,
-  target = resumeTarget(services.store),
+  target: ReturnType<typeof resumeTarget>,
+  {
+    runId,
+    displayVersion,
+    canReuse,
+  }: { runId?: string; displayVersion?: string; canReuse: (revision: number) => boolean },
 ) {
   const { store, jobs } = services
   const { worldId, cursor } = target
@@ -74,7 +77,7 @@ export async function resumeView(
     display.active.length || display.presentation.revision
       ? String(display.revision) === displayVersion
       : !displayVersion
-  if (delta && sameRules && !display.dynamic) {
+  if (delta && canReuse(delta.revision) && sameRules && !display.dynamic) {
     const refresh = delta.replace && delta.count === 1 ? 0 : display.depthLimit
     const window = store.timeline.displayWindow(cursor, delta.count, refresh)
     if (window < chatPageSize) {

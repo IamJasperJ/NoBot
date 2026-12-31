@@ -184,10 +184,29 @@ export class Timeline {
   private db: DatabaseSync
   private readonly hooks?: HookBus
   private presentation = metadataDisplay()
+  private readonly viewState
+  private decorations = 0
 
   constructor(db: DatabaseSync, hooks?: HookBus) {
     this.db = db
     this.hooks = hooks
+    // Separate read-only presentation changes from the optimistic lock on conversation writes.
+    // No messages, rule bodies or character definitions are needed for revalidation.
+    this.viewState = db.prepare(`SELECT data_version,
+      coalesce((SELECT revision FROM regex_rules WHERE chat_id=?),0) AS local_rules,
+      coalesce((SELECT revision FROM global_regex WHERE id=1),0) AS global_rules
+      FROM pragma_data_version`)
+  }
+
+  presentationVersion(chat: ChatCursor) {
+    const state = this.viewState.get(chat.id)!
+    return [
+      state.data_version,
+      state.local_rules,
+      state.global_rules,
+      this.presentation.revision,
+      this.decorations,
+    ].join('.')
   }
 
   list(worldId: number, query: ChatListQuery = {}): ChatSummary[] {
@@ -418,12 +437,16 @@ export class Timeline {
 
   illustration(chat: ChatCursor, id: number, urls: string[], append: boolean) {
     this.actionMessage(chat, id)
-    return setIllustrations(this.db, id, urls, append)
+    const result = setIllustrations(this.db, id, urls, append)
+    this.decorations++
+    return result
   }
 
   removeIllustration(chat: ChatCursor, id: number, url: string) {
     this.actionMessage(chat, id)
-    return removeIllustration(this.db, id, url)
+    const result = removeIllustration(this.db, id, url)
+    this.decorations++
+    return result
   }
 
   // Reject message IDs from other branches, excluded messages and private comments before invoking menu actions.
@@ -679,6 +702,7 @@ export class Timeline {
       if (!exists) throw new DomainError('MESSAGE_NOT_FOUND')
       return
     }
+    this.decorations++
     this.hooks?.emit('message.starred', { worldId: chat.worldId, chatId: chat.id, messageId: id, starred })
   }
 }

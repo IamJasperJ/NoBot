@@ -395,12 +395,19 @@ function ConnectionsPanel({ props, catalog }: { props: PanelProps; catalog: Cata
             {t('验证生成')}
           </button>
         </div>
+        <small>{t('测试连接使用最多 128 Token 的短请求，保留认证和路由，忽略 OpenRouter 的自定义推理设置。')}</small>
         <small>{t('检查预设仅在本地计算。验证生成用当前预设的参数发一条测试请求，最多 512 Token，可能计费。')}</small>
         <small>{t('测试使用合成消息，不发送聊天、角色或预设正文，不执行工具和脚本。')}</small>
         {checked && (
           <div className="stack" role={checked.ok ? 'status' : 'alert'}>
             <strong>
-              {checked.error ?? t(checked.mode === 'check' ? '静态检查完成，未请求模型' : '模型已返回正文')}
+              {checked.mode === 'connect' &&
+              checked.providerStatus &&
+              checked.providerStatus >= 200 &&
+              checked.providerStatus < 300 &&
+              checked.error
+                ? `${t('连接已建立，但测试回复异常。')} ${checked.error}`
+                : (checked.error ?? t(checked.mode === 'check' ? '静态检查完成，未请求模型' : '模型已返回正文'))}
             </strong>
             <small>
               {checked.preset && `${checked.preset} · `}

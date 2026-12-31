@@ -171,6 +171,9 @@ export const connectionsEn = {
   '通过 OAuth 登录': 'Sign in with OAuth',
   模型: 'Model',
   选择模型: 'Choose a model',
+  '测试连接使用最多 128 Token 的短请求，保留认证和路由，忽略 OpenRouter 的自定义推理设置。':
+    'Connection tests use up to 128 tokens. Authentication and routing are preserved. Custom OpenRouter reasoning settings are omitted.',
+  '连接已建立，但测试回复异常。': 'Connected, but the test reply was invalid.',
   连接正常: 'Connection successful',
   测试连接: 'Test connection',
   默认模型已更新: 'Default model updated',

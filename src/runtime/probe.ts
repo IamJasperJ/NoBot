@@ -26,6 +26,22 @@ type Probe =
       chatId?: number
     }
 
+// A connection probe must exercise the saved route and credentials, but never inherit
+// a generation-only reasoning policy. The same projection feeds both preview and transport.
+function connectionProbe(model: ResolvedModel, omitted: string[]): ResolvedModel {
+  const fields = model.requestFields
+  if (model.compatibility?.protocol !== 'openrouter' || !fields?.body) return model
+  const body = { ...fields.body }
+  for (const field of ['reasoning', 'reasoning_effort', 'include_reasoning']) {
+    if (!Object.hasOwn(body, field)) continue
+    delete body[field]
+    omitted.push(field)
+  }
+  return { ...model, requestFields: { ...fields, body } }
+}
+
+const verificationLimit = 512
+
 // Preserve the preset's ordered trailing roles without expanding or sending its text.
 // There is no character, group, world info, script, tool or conversation in a probe.
 function sampleBlocks(preset: Preset, prefill?: string) {
@@ -76,13 +92,18 @@ function* sample(store: ChatStore, model: ResolvedModel, input: Probe) {
   )
   // Keep the diagnostic request small and single-choice, even for very large presets.
   if (input.mode === 'generate') {
-    if (plan.budget.output > 512) {
-      plan.adjustments.push({ field: 'probeLimit', from: plan.budget.output, to: 512 })
-      plan.budget.output = 512
+    if (plan.budget.output > verificationLimit) {
+      const configured =
+        model.compatibility?.protocol === 'openrouter' && !model.requestFields?.omit?.includes('reasoning')
+          ? record(model.requestFields?.body?.reasoning)?.max_tokens
+          : undefined
+      const reasoning = plan.completion.reasoningMaxTokens ?? configured
+      if (typeof reasoning === 'number' && reasoning >= verificationLimit)
+        throw new DomainError('PROBE_OUTPUT_LIMIT', { limit: verificationLimit })
+      plan.adjustments.push({ field: 'probeLimit', from: plan.budget.output, to: verificationLimit })
+      plan.budget.output = verificationLimit
     }
     plan.options.maxTokens = plan.budget.output
-    if (plan.completion.reasoningMaxTokens !== undefined && plan.completion.reasoningMaxTokens >= plan.budget.output)
-      throw new DomainError('PROBE_OUTPUT_LIMIT', { limit: plan.budget.output })
     if ((plan.completion.n ?? 1) > 1) {
       plan.adjustments.push({ field: 'n', from: plan.completion.n!, to: 1 })
       plan.completion.n = 1
@@ -117,10 +138,16 @@ export async function probeModel(
   signal: AbortSignal,
   t: Translator,
 ): Promise<ProbeResult> {
-  const auth = input.mode === 'check' ? undefined : await connectModel(input.model, store.catalog)
+  const connection = input.mode === 'check' ? undefined : await connectModel(input.model, store.catalog)
+  const omitted: string[] = []
+  const auth =
+    connection && input.mode === 'connect'
+      ? { ...connection, model: connectionProbe(connection.model, omitted) }
+      : connection
   const model = auth?.model ?? store.catalog.resolveModel(input.model)
   const { plan, policy, messages, result } = await runSteps(sample(store, model, input), signal)
   if (!auth) return { ...result, ok: true }
+  for (const field of omitted) result.adjustments.push({ field, from: true, to: null })
   const trace = new GenerationTrace()
   trace.request(1)
   const start = performance.now()

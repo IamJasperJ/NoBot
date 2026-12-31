@@ -12,10 +12,11 @@ import {
 } from '../providers/prompt.ts'
 import type { Block } from './blocks.ts'
 import { countMessage, countText, type Limits, messageCost, prefetchMessages } from './budget.ts'
+import { type Calibration, localAllowance } from './calibration.ts'
 import type { PromptRole } from './preset.ts'
 import type { PromptProjection } from './projection.ts'
 import type { TokenMeter } from './token-counter.ts'
-import { finish } from './work.ts'
+import { finish, type Result } from './work.ts'
 
 interface Placement {
   id: string
@@ -39,14 +40,14 @@ function* allocate(
   history: Message[],
   pendingCost: number,
   blocks: PreparedBlock[],
-  budget: Limits,
+  available: number,
   meter: TokenMeter | undefined,
   slots: DepthPlan | undefined,
   omitted: ReadonlySet<number>,
 ) {
   const structured = !!slots
   const chosen = new Set<Block>()
-  let left = budget.available
+  let left = available
   function reserve(name: string, amount: number) {
     left -= amount
     if (left < 0)
@@ -240,6 +241,7 @@ export function* layoutSteps(
   omitted: ReadonlySet<number> = new Set(),
   projection?: PromptProjection,
   continuation?: OutgoingMessage,
+  calibration?: Calibration,
 ) {
   const prepared: PreparedBlock[] = []
   const chunks = blocks.map((block) => ({ block, lines: blockMessages(block, policy) }))
@@ -258,18 +260,8 @@ export function* layoutSteps(
   const layout = policy.structured ? place(prepared, history.length, true, continuation) : undefined
   const slots = layout ? yield* prepareSlots(layout.depth, policy, meter) : undefined
   const continuationCost = continuation ? yield* countMessage(continuation, meter) : 0
-  return function* pack(pending: Message[]) {
-    const pendingCost = pending.reduce((n, m) => n + messageCost(m), 0)
-    const { chosen, start, historyCost } = yield* allocate(
-      system,
-      history,
-      pendingCost + continuationCost,
-      prepared,
-      budget,
-      meter,
-      slots,
-      omitted,
-    )
+  function* assemble(pending: Message[], pendingCost: number, selection: Result<ReturnType<typeof allocate>>) {
+    const { chosen, start, historyCost } = selection
     const selected = prepared.filter((b) => chosen.has(b))
     // Attribute lore injections and chat markers to their editable parent block before merging messages.
     const blockTokens: Record<string, number> = Object.create(null)
@@ -381,11 +373,6 @@ export function* layoutSteps(
     let tokens = pendingCost
     for (const m of messages) tokens += yield* countMessage(m, meter)
     messages.push(...pending)
-    if (tokens > budget.available)
-      throw new DomainError('CONTEXT_BUDGET_EXCEEDED', {
-        name: 'messages',
-        tokens: tokens - budget.available,
-      })
     return {
       messages,
       changedEnding,
@@ -406,5 +393,29 @@ export function* layoutSteps(
         .filter((b) => !chosen.has(b) || dropped.has(b))
         .map((b) => ({ id: b.id, reason: dropped.has(b) ? 'hook' : 'budget' })),
     }
+  }
+  return function* pack(pending: Message[]) {
+    const pendingCost = pending.reduce((n, m) => n + messageCost(m), 0)
+    const allowance = () => localAllowance(budget.available, meter, pending.length ? undefined : calibration)
+    const select = (available: number) =>
+      allocate(system, history, pendingCost + continuationCost, prepared, available, meter, slots, omitted)
+    let available = allowance()
+    let selection = yield* select(available)
+    // Raw history can reveal segmentation while allocating. Resolve it before
+    // showing any candidate messages to the prompt filter.
+    if (available > allowance()) {
+      available = budget.available
+      selection = yield* select(available)
+    }
+    let packed = yield* assemble(pending, pendingCost, selection)
+    // A projection or provider merge can itself introduce a long run. Reuse the
+    // filter's validated edits against the smaller suffix, just as on tool rounds.
+    if (available > allowance()) {
+      available = budget.available
+      packed = yield* assemble(pending, pendingCost, yield* select(available))
+    }
+    if (packed.tokens > available)
+      throw new DomainError('CONTEXT_BUDGET_EXCEEDED', { name: 'messages', tokens: packed.tokens - available })
+    return { ...packed, calibration: available > budget.available ? calibration : undefined }
   }
 }

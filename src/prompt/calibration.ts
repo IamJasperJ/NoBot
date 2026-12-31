@@ -4,6 +4,7 @@ import type { ResolvedModel } from '../providers/models.ts'
 import type { PromptReport } from './compile.ts'
 import type { Round } from './context.ts'
 import type { GenerationPlan } from './generation.ts'
+import type { TokenMeter } from './token-counter.ts'
 
 export type Calibration = { factor: number; samples: number }
 
@@ -69,6 +70,10 @@ export class TokenCalibration {
   }
 }
 
-export function localAllowance(available: number, calibration?: Calibration) {
-  return calibration ? Math.floor(available / calibration.factor) : available
+// Calibration is a candidate until the last projected message has been measured.
+// Segmentation is sticky for a speaker, so an expanded budget can only shrink.
+export function localAllowance(available: number, meter?: TokenMeter, calibration?: Calibration) {
+  return calibration && meter?.encoding && meter.source === 'local'
+    ? Math.floor(available / calibration.factor)
+    : available
 }

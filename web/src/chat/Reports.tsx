@@ -133,6 +133,12 @@ export function Diagnostics({ report }: { report: PromptReport }) {
         {report.encoding && ` · ${report.encoding}`}
         {calibration && ` · ${t('校准系数')} ×${calibration.factor.toFixed(3)} · ${t('样本数')} ${calibration.samples}`}
       </div>
+      {calibration && (
+        <small>
+          {t('校准前输入')} {calibration.rawTokens} · {t('提示块分项按校准前用量计数。')}
+        </small>
+      )}
+      {report.calibrationSkipped === 'mixed' && <small>{t('本次包含分段计量，已按未校准预算分配上下文。')}</small>}
       <progress value={report.tokens} max={report.budget.available} />
       <small>
         {t('上下文窗口')} {report.budget.window} · {t('预留回复')} {report.budget.output} · {t('包含消息')}{' '}

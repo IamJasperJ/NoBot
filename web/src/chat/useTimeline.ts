@@ -2,19 +2,15 @@ import { useState } from 'react'
 import { clipRef } from '../../../shared/clips.ts'
 import type { FileChange } from '../../../shared/text-files.ts'
 import type { VisibleMessage } from '../../../src/chats/timeline.ts'
-import { type Chat, chatPath, type PanelProps, request } from '../api.ts'
+import { ApiError, type Chat, chatPath, type PanelProps, request } from '../api.ts'
 import { useT } from '../i18n.ts'
 import type { Draft, DraftBuffer } from './drafts.ts'
+import { beginEdit, type MessageEdit } from './MessageEdit.tsx'
 import { type MessageRemoval, useRemoval } from './removal.ts'
 import type { SwipeTarget } from './replies.ts'
 
 export type TimelineWrite = () => Promise<undefined | false>
-type Edit =
-  | { file: FileChange }
-  | { text: string }
-  | { text?: string; reasoning: string }
-  | { excluded: boolean }
-  | { starred: boolean }
+type Edit = { file: FileChange } | { excluded: boolean } | { starred: boolean }
 type Destination = SwipeTarget | { target: string; index: number }
 
 export function useTimeline(
@@ -26,7 +22,14 @@ export function useTimeline(
   const t = useT()
   const { revision, leaf } = chat.cursor
   const path = chatPath(chat)
-  const [editing, edit] = useState<number>()
+  const [session, setSession] = useState<MessageEdit>()
+  // An older page can be evicted on a display-only refresh, without a new write revision.
+  const editing =
+    session?.revision === revision &&
+    (session.historyEpoch === chat.historyEpoch || chat.messages.some((line) => line.id === session.id))
+      ? session
+      : undefined
+  const conflict = editing ? undefined : session
   const [previous, remember] = useState<{ from: number; to: number } | null>(null)
   const back = previous?.to === leaf ? previous.from : null
   const remove = useRemoval()
@@ -51,7 +54,30 @@ export function useTimeline(
     return save(async () => {
       await request(`${path}/messages/${id}`, 'PATCH', 'starred' in patch ? patch : { revision, ...patch })
       refreshOlder(id)
-      edit(undefined)
+    })
+  }
+
+  function submitEdit(line: VisibleMessage) {
+    if (!editing || editing.id !== line.id) return
+    const { text, reasoning } = editing.draft
+    if (!text.trim() && !(line.role === 'user' && (line.images?.length || line.files?.some((f) => !f.excluded))))
+      return notify(t('消息不能为空。'), 'warning')
+    const noteChanged = reasoning !== undefined && reasoning !== editing.original.reasoning
+    const patch = noteChanged
+      ? { text: text === editing.original.text ? undefined : text.trim(), reasoning }
+      : { text: text.trim() }
+    void save(async () => {
+      try {
+        await request(`${path}/messages/${editing.id}`, 'PATCH', { revision: editing.revision, ...patch })
+      } catch (error) {
+        // A write can race with a remote change before the next foreground check.
+        // Ask the normal save flow to refresh without losing the draft or retrying.
+        if (!(error instanceof ApiError && error.status === 409)) throw error
+        notify(error.message, 'warning')
+        return
+      }
+      refreshOlder(editing.id)
+      setSession(undefined)
     })
   }
   function removeMessages(target: MessageRemoval) {
@@ -122,7 +148,13 @@ export function useTimeline(
 
   return {
     editing,
-    edit,
+    conflict,
+    edit: (line: VisibleMessage) => setSession(beginEdit(line, chat)),
+    cancelEdit: () => setSession(undefined),
+    resumeEdit: (line: VisibleMessage) => {
+      if (line.id === conflict?.id) setSession(beginEdit(line, chat, conflict))
+    },
+    submitEdit,
     picked,
     toggleMessage,
     startSelection: () => selectMessages({ revision, ids: new Set() }),

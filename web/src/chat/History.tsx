@@ -59,7 +59,9 @@ export function History({
   const hasOutgoing = !!outgoing
   const replacement = retryId !== undefined ? drafts?.[0]?.text || drafts?.[0]?.tool || status : undefined
   const display = chat.messages[0]?.displayRevision
-  const current = `${chat.cursor.revision}/${display ?? 0}`
+  const epoch = chat.historyEpoch ?? 0
+  const historyEpoch = useRef(epoch)
+  const current = `${epoch}/${chat.cursor.revision}/${display ?? 0}`
   const version = useRef(current)
   async function older() {
     if (!first?.parentId || pending) return
@@ -78,12 +80,17 @@ export function History({
   }
   useLayoutEffect(() => {
     version.current = current
+    if (historyEpoch.current !== epoch) {
+      historyEpoch.current = epoch
+      replace(chat.messages)
+      return
+    }
     // The initial view is a scrolling window; keep earlier loaded history when a new message is submitted.
     replace((list) => {
       const overlap = list.findIndex((m) => m.id === chat.messages[0]?.id)
       return overlap > 0 ? [...list.slice(0, overlap), ...chat.messages] : chat.messages
     })
-  }, [chat.messages, current])
+  }, [chat.messages, current, epoch])
   const appliedEdit = useRef<Pick<VisibleMessage, 'id'>>(undefined)
   // Preserve the reading position when deleting messages from an older page, and reconnect the first message after consecutive deletions to the retained context.
   useLayoutEffect(() => {

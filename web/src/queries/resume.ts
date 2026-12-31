@@ -6,8 +6,8 @@ import { type Chat, request, type World } from '../api.ts'
 import { rememberModel } from '../connections/catalog.ts'
 import { invalidate } from './resources.ts'
 
-export type Resume = { worldId: number; chat: Chat | null }
-type Response = Awaited<ReturnType<typeof resumeView>>
+export type Resume = { worldId: number; chat: Chat | null; stamp?: string }
+type Response = Resume & { delta?: Awaited<ReturnType<typeof resumeView>>['delta'] }
 const key = ['/resume']
 
 // Load the destination before publishing the selection. The shell must not unmount
@@ -24,7 +24,7 @@ export async function loadDestination(cache: QueryClient, id: number) {
 // A receipt belongs to exactly one previous revision. Never append across a swipe, another tab's edit or a selection change.
 export function mergeTurn(base: Resume, response: Response): Resume | undefined {
   const { worldId, chat, delta } = response
-  if (!delta) return { worldId, chat }
+  if (!delta) return { worldId, chat, stamp: response.stamp }
   const prior = base.chat
   if (
     !prior ||
@@ -46,15 +46,29 @@ export function mergeTurn(base: Resume, response: Response): Resume | undefined 
     parent = item.id
   }
   if (parent !== chat.cursor.leaf) return
-  return { worldId, chat: { ...chat, messages: [...prefix, ...chat.messages].slice(-chatPageSize) } }
+  return {
+    worldId,
+    stamp: response.stamp,
+    chat: { ...chat, messages: [...prefix, ...chat.messages].slice(-chatPageSize) },
+  }
+}
+
+// Keep older pages on local actions. A remote refresh replaces the page and invalidates
+// outstanding pagination so a late read cannot put a stale message back in the editor.
+function withHistory(base: Resume | undefined, next: Resume, remote = false): Resume {
+  if (!next.chat || base?.chat?.cursor.id !== next.chat.cursor.id) return next
+  const historyEpoch = (base.chat.historyEpoch ?? 0) + Number(remote)
+  return { ...next, chat: { ...next.chat, historyEpoch } }
 }
 
 export function useResume() {
   const cache = useQueryClient()
   return useQuery({
     queryKey: key,
-    queryFn: ({ signal }) =>
-      request<Resume>('/resume', 'GET', undefined, signal, { position: cache.getQueryData<Resume>(key) }),
+    queryFn: async ({ signal }) => {
+      const base = cache.getQueryData<Resume>(key)
+      return withHistory(base, await request<Resume>('/resume', 'GET', undefined, signal, { position: base }))
+    },
   })
 }
 
@@ -64,17 +78,27 @@ export function useTabSync(busy: boolean, onError: (error: unknown) => void) {
   const check = useEffectEvent(async (signal: AbortSignal) => {
     const base = cache.getQueryData<Resume>(key)
     if (busy || !base || cache.isFetching({ queryKey: key })) return
-    const cursor = base.chat?.cursor
     const next = await request<Resume>('/resume', 'GET', undefined, signal, {
       position: base,
-      cached: cursor ? { stamp: `${cursor.worldId}:${cursor.id}:${cursor.revision}`, value: base } : undefined,
+      cached: base.stamp ? { stamp: base.stamp, value: base } : undefined,
     })
     if (signal.aborted || cache.getQueryData(key) !== base || cache.isFetching({ queryKey: key }) || next === base)
       return
     if (next.worldId !== base.worldId) await loadDestination(cache, next.worldId)
     if (signal.aborted || cache.getQueryData(key) !== base) return
-    cache.setQueryData(key, next)
-    await invalidate(cache, ['app', 'world', 'history', 'messages'])
+    cache.setQueryData(key, withHistory(base, next, true))
+    await invalidate(cache, [
+      'app',
+      'world',
+      'history',
+      'messages',
+      'roster',
+      'presets',
+      'books',
+      'regex',
+      'variables',
+      'plugins',
+    ])
   })
   const fail = useEffectEvent(onError)
   useEffect(() => {
@@ -103,7 +127,11 @@ export async function syncRun(cache: QueryClient, current: Chat, run?: Progress)
   await cache.cancelQueries({ queryKey: key, exact: true })
   const response = await request<Response>('/resume', 'GET', undefined, undefined, {
     position: base,
-    ...(incremental && { run: run.id, display: base.chat.messages.at(-1)?.displayRevision }),
+    ...(incremental && {
+      run: run.id,
+      display: base.chat.messages.at(-1)?.displayRevision,
+      cached: base.stamp ? { stamp: base.stamp, value: base } : undefined,
+    }),
   })
   let next = mergeTurn(base, response)
   // A later selection or mutation owns the cache. Read a full page only if this chat is still current.
@@ -113,7 +141,7 @@ export async function syncRun(cache: QueryClient, current: Chat, run?: Progress)
     next = await request<Resume>('/resume', 'GET', undefined, undefined, { position: base })
     if (cache.getQueryData(key) !== latest) return
   }
-  cache.setQueryData(key, next)
+  cache.setQueryData(key, withHistory(base, next, Boolean(incremental && !response.delta)))
   if (run?.saved) rememberModel(cache, run.model)
   if (next.chat?.cursor.id !== current.cursor.id || next.worldId !== base.worldId)
     await invalidate(cache, ['app', 'world', 'history'])

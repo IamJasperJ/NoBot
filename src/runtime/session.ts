@@ -7,13 +7,13 @@ import { imageRefs, type PlayerMessage } from '../chats/images.ts'
 import { localReply, type Reply } from '../chats/message.ts'
 import { type ParticipantChange, withSpeaker } from '../chats/participant.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
+import { withFiles } from '../chats/text-files.ts'
 import { historyPageSize, markCommand, type Transcript } from '../chats/transcript.ts'
 import type { GenerationOutcome, SpeakerContext } from '../hooks/bus.ts'
 import type { HookFlow } from '../hooks/flow.ts'
 import { speakerTools } from '../hooks/tools.ts'
 import { DomainError } from '../i18n/index.ts'
 import { isDraft, planTurn } from '../play/plan.ts'
-import { localAllowance } from '../prompt/calibration.ts'
 import { compilePrompt, type PromptReport } from '../prompt/compile.ts'
 import { prepareRound } from '../prompt/context.ts'
 import { selectHistory } from '../prompt/customize.ts'
@@ -480,6 +480,10 @@ export class ChatSession {
             )
           : undefined
       const pendingInput = index === 0 && input.type === 'ask'
+      // Detect mixed input before reading an enlarged history. Macro and script output
+      // is measured in the layout, never evaluated speculatively.
+      if (index === 0 && input.type === 'ask' && calibration?.adjustment && meter)
+        yield* meter.prefetch([withFiles(browser?.input ?? input.text, input.files)])
       const stagedCount = staged.filter(isDialogue).length
       let text: string | undefined
       let originalQuestion: string | undefined
@@ -502,7 +506,8 @@ export class ChatSession {
         // Only a whole-history hook needs all rows up front. Such a hook can
         // inspect ordering and must be invoked exactly once per speaker.
         loaded = yield* store.promptHistory(chat, historyLimit, historyMode, {
-          available: localAllowance(available, calibration?.adjustment),
+          available,
+          calibration: calibration?.adjustment,
           scanDepth: round.historyDepth,
           meter,
           whole: filtered,

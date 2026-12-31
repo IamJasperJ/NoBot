@@ -169,7 +169,7 @@ test('A stale confirmation cannot delete a changed card or newly associated chat
 
 test('The card worker protects affected chats during deletion and preserves the remaining map', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'nobot-card-removal-'))
-  const { store, jobs, preview } = setup(t, join(dir, 'chat.sqlite'))
+  const { store, db, jobs, preview } = setup(t, join(dir, 'chat.sqlite'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const world = store.worlds.create('W').id
   const a = store.characters.create({ name: 'A' })
@@ -179,6 +179,9 @@ test('The card worker protects affected chats during deletion and preserves the 
   const other = store.start(world, { actors: [b.id], muted: [] })
   const group = store.start(world, { actors: [a.id, b.id], muted: [] }, {}, 'Group')
   const direct = store.start(world, { actors: [a.id], muted: [] }, {}, 'Direct')
+  const image = store.images.add(Buffer.from('GIF89a')).split('/').at(-1)!
+  store.mediaHolds.draft(image, direct.id)
+  const survivingTicket = store.mediaHolds.draft(image, group.id)
   const { token, updatedAt } = await preview(a.id)
   const events: string[] = []
   store.hooks.on('chat.changed', (e) => events.push(`${e.chatId}/${e.change}`))
@@ -186,6 +189,13 @@ test('The card worker protects affected chats during deletion and preserves the 
   for (const chat of [direct, group]) assert.throws(() => jobs.assertIdle(chat), { code: 'HISTORY_WRITE_BUSY' })
   jobs.assertIdle(other)
   await pending
+  assert.deepEqual(
+    db
+      .prepare('SELECT ticket FROM draft_images')
+      .all()
+      .map((row) => row.ticket),
+    [survivingTicket],
+  )
   const kept = store.cursor(group.id, world)
   jobs.assertIdle(kept)
   assert.deepEqual(events.sort(), [`${direct.id}/deleted`, `${group.id}/participants`].sort())

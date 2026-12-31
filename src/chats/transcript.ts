@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { Message } from '@earendil-works/pi-ai'
 import { countMessage, prefetchMessages } from '../prompt/budget.ts'
+import { type Calibration, localAllowance } from '../prompt/calibration.ts'
 import type { TokenMeter } from '../prompt/token-counter.ts'
 import type { Steps } from '../prompt/work.ts'
 import { ancestors, visiblePathCount } from './branch-path.ts'
@@ -17,6 +18,7 @@ export interface HistoryWindow {
   whole?: boolean
   trackPositions?: boolean
   available: number
+  calibration?: Calibration
   meter?: TokenMeter
   scanDepth: number
 }
@@ -69,6 +71,7 @@ export function* transcriptPages(
   let visibleCount = 0
   const recent: Message[] = []
   let cursor: number | null = chat.leaf
+  let measured = 0
   let remaining = window?.available ?? Infinity
   const count = limit === null || limit < 0 ? Infinity : limit
   const automatic = window && !window.whole && count === Infinity
@@ -135,7 +138,10 @@ export function* transcriptPages(
         visibleCount++
         // An omitted row keeps its depth and identity but consumes no model budget.
         const sent = projected ? projected[i] : visible
-        if (automatic && sent) remaining -= yield* countMessage(sent, window.meter)
+        if (automatic && sent) {
+          measured += yield* countMessage(sent, window.meter)
+          remaining = localAllowance(window.available, window.meter, window.calibration) - measured
+        }
         if (visibleCount >= count || (automatic && remaining <= 0 && (visibleCount > 1 || visible.role === 'user'))) {
           truncated = parent !== null
           break

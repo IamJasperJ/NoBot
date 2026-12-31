@@ -22,7 +22,7 @@ import { type PanelProps, request } from '../api.ts'
 import { IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
 import { safeMode } from '../themes/sheet.ts'
-import { holdDraftImage } from './drafts.ts'
+import type { DraftBuffer } from './drafts.ts'
 import './images.css'
 
 type GalleryItem = string | { frame: string }
@@ -181,10 +181,10 @@ async function prepare(file: File, t: ReturnType<typeof useT>) {
 type Options = Pick<PanelProps, 'notify' | 'onError'> & {
   images?: string[]
   disabled: boolean
-  change: (next: string[]) => void
+  buffer: DraftBuffer
 }
 
-export function useImageUpload({ images = [], disabled, change, notify, onError }: Options) {
+export function useImageUpload({ images = [], disabled, buffer, notify, onError }: Options) {
   const t = useT()
   const input = useRef<HTMLInputElement>(null)
   const [queue, setQueue] = useState<File[]>([])
@@ -205,9 +205,9 @@ export function useImageUpload({ images = [], disabled, change, notify, onError 
     setQueue([])
   }
   // Text remains editable during upload; append the image to the latest draft when the upload completes.
-  const uploaded = useEffectEvent((url: string) => {
+  const uploaded = useEffectEvent((url: string, ticket: string) => {
     if (!isImageUrl(url)) throw new Error(t('图片地址无效。'))
-    change([...images, url])
+    buffer.addImage(url, ticket)
     setQueue((files) => files.slice(1))
   })
   const reject = useEffectEvent((err: unknown) => {
@@ -224,22 +224,19 @@ export function useImageUpload({ images = [], disabled, change, notify, onError 
         const body = await prepare(file, t)
         if (signal.aborted) return
         const { url, ticket } = await request<{ url: string; ticket: string }>(
-          '/images?purpose=draft',
+          `/images?purpose=draft&chat=${buffer.id}`,
           'POST',
           body,
           signal,
         )
-        if (!signal.aborted) {
-          holdDraftImage(url, ticket)
-          uploaded(url)
-        }
+        if (!signal.aborted) uploaded(url, ticket)
       } catch (error) {
         if (!signal.aborted) reject(error)
       }
     }
     void send(file)
     return () => controller.abort()
-  }, [queue, failed, t])
+  }, [queue, failed, t, buffer.id])
   const events = {
     onPaste(event: ClipboardEvent) {
       if (!event.clipboardData.files.length) return
@@ -285,12 +282,7 @@ export function useImageUpload({ images = [], disabled, change, notify, onError 
   )
   const tray = (images.length > 0 || queue.length > 0 || dragging) && (
     <div className="image-tray">
-      {images.length > 0 && (
-        <Gallery
-          images={images}
-          remove={disabled ? undefined : (i) => change(images.filter((_, index) => index !== i))}
-        />
-      )}
+      {images.length > 0 && <Gallery images={images} remove={disabled ? undefined : buffer.removeImage} />}
       {dragging && <small>{t('松开以添加图片')}</small>}
       {queue.length > 0 && (
         <div role="status">

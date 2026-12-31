@@ -68,3 +68,29 @@ test('A second tab can select another chat while the first generates, then reval
   await page.locator('#chat .prose').filter({ hasText: 'On the beach' }).waitFor()
   assert.equal(calls, 1)
 })
+
+test('A foreground refresh revalidates both display state and write state without losing the draft', async (t) => {
+  const { page, post, base } = await fixture(t)
+  const actor = await post('/characters', { name: 'Guide', greeting: 'Before' })
+  const chat = await post('/worlds/1/chats', { roster: { actors: [actor.id], muted: [] }, options: {} })
+  const path = `/worlds/1/chats/${chat.id}`
+  await page.goto(base)
+  await page.locator('#chat .prose').filter({ hasText: 'Before' }).waitFor()
+  const composer = page.getByLabel('消息草稿')
+  await composer.fill('keep')
+  async function sync() {
+    const pending = page.waitForResponse(
+      (r) => r.url().endsWith('/api/resume') && r.request().headers()['if-none-match'],
+    )
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    return pending
+  }
+  assert.equal((await sync()).status(), 304)
+  await post(`${path}/messages/${chat.leaf}`, { starred: true }, 'PATCH')
+  const after = await sync()
+  assert.equal(after.status(), 200)
+  const { chat: updated } = await after.json()
+  assert.equal(updated.cursor.revision, chat.revision)
+  assert.equal(updated.messages[0].starred, true)
+  assert.equal(await composer.inputValue(), 'keep')
+})

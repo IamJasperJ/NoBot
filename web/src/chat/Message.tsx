@@ -10,6 +10,7 @@ import { line as glyph } from '../icons.ts'
 import type { Tag } from '../plugins/filters.ts'
 import { Face } from '../workspace/face.tsx'
 import { MessageImages } from './Images.tsx'
+import type { MessageEdit } from './MessageEdit.tsx'
 import { Playback } from './Playback.tsx'
 import { Prose, StreamingText, TaggedText } from './Prose.tsx'
 import { type SwipeTarget, useSwipes } from './replies.ts'
@@ -120,24 +121,24 @@ export function MessageRow({
 
 function Editor({
   id,
-  text,
-  reasoning,
+  session,
   allowEmpty,
   save,
   close,
   busy,
 }: {
   id: string
-  text: string
-  reasoning?: string
+  session: MessageEdit
   allowEmpty: boolean
-  save: (value: string, reasoning?: string) => void
+  save: () => void
   close: () => void
   busy: boolean
 }) {
   const t = useT()
   const editor = useRef<HTMLTextAreaElement>(null)
   const note = useRef<HTMLTextAreaElement>(null)
+  const { text, reasoning } = session.draft
+  const retain = () => session.update(editor.current!.value, note.current?.value)
   useLayoutEffect(() => {
     editor.current!.focus()
   }, [])
@@ -145,11 +146,13 @@ function Editor({
     <form
       id={id}
       className="editing"
+      onInput={retain}
       onSubmit={(e) => {
         e.preventDefault()
         if (!busy) {
           editorSubmit('message')
-          save(editor.current!.value, note.current?.value)
+          retain()
+          save()
         }
       }}
     >
@@ -193,10 +196,11 @@ interface Props {
   replacement?: string
   stream?: LiveText
   busy: boolean
-  editing: boolean
+  editing?: MessageEdit
+  editBlocked: boolean
   selection?: { checked: boolean; disabled: boolean; toggle: () => void }
   edit: (active: boolean) => void
-  save: (text: string, reasoning?: string) => void
+  save: () => void
   generated?: ReactNode
   more: ReactNode
   illustrate: (url: string) => void
@@ -220,6 +224,7 @@ export function Message({
   busy,
   selection,
   editing,
+  editBlocked,
   edit,
   save,
   more,
@@ -277,8 +282,7 @@ export function Message({
         editing && (
           <Editor
             id={editorId}
-            text={line.content}
-            reasoning={line.role === 'assistant' && !line.excluded ? (line.reasoning?.text ?? '') : undefined}
+            session={editing}
             allowEmpty={line.role === 'user' && (!!line.images?.length || !!line.files?.some((f) => !f.excluded))}
             busy={busy}
             close={() => edit(false)}
@@ -300,12 +304,18 @@ export function Message({
         ) : editing ? (
           <div className="edit-actions">
             <IconButton icon={faCheck} label={t('保存')} type="submit" form={editorId} disabled={busy} />
-            <IconButton icon={faXmark} label={t('取消')} onClick={() => edit(false)} />
+            <IconButton icon={faXmark} label={t('取消')} disabled={busy} onClick={() => edit(false)} />
           </div>
         ) : (
           <div className="reply-actions">
             {more}
-            <IconButton label={t('编辑消息')} icon={glyph.write} size={15} disabled={busy} onClick={() => edit(true)} />
+            <IconButton
+              label={t('编辑消息')}
+              icon={glyph.write}
+              size={15}
+              disabled={busy || editBlocked}
+              onClick={() => edit(true)}
+            />
           </div>
         )
       }

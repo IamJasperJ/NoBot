@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { randomUUID } from 'node:crypto'
 import { DomainError } from '../i18n/index.ts'
 import type { ChatCursor, ChatStore } from './store.ts'
 
@@ -24,8 +25,33 @@ export class ChatViews {
   private readonly tabs = new Map<string, ChatView>()
   private readonly detach: (() => void)[]
 
+  private readonly instance = randomUUID()
+  private resources = 0
+
+  // The workspace owns this clock. Reopening it invalidates tokens held by older pages.
+  version(chat: ChatCursor, presentation: string) {
+    const key = `${this.instance}.${chat.worldId}.${chat.id}.${this.resources}.${presentation}`
+    return (revision: number) => `${key}.${revision}`
+  }
+
   constructor(store: ChatStore) {
+    const changed = () => {
+      this.resources++
+    }
     this.detach = [
+      ...(
+        [
+          'character.changed',
+          'preset.changed',
+          'preset.bound',
+          'cast.changed',
+          'persona.changed',
+          'atlas.changed',
+          'preferences.changed',
+          'lore.changed',
+          'lorebook.changed',
+        ] as const
+      ).map((name) => store.hooks.on(name, changed)),
       store.hooks.on('chat.selected', ({ worldId, chatId }) => {
         // A deletion can clear the account default while this tab is reading another chat.
         if (chatId !== null) currentView()?.select({ worldId, chatId })
@@ -36,6 +62,7 @@ export class ChatViews {
           if (tab.target?.worldId === worldId && tab.target.chatId === chatId) tab.select({ worldId, chatId: null })
       }),
       store.hooks.on('world.changed', ({ worldId, change }) => {
+        changed()
         if (change !== 'deleted') return
         for (const tab of this.tabs.values())
           if (tab.target?.worldId === worldId) tab.select({ worldId: 1, chatId: store.selectedChatId(1) })

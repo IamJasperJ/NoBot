@@ -927,3 +927,51 @@ test('A test request cannot exceed its wire cap even if Pi allocates a separate 
   assert.equal(fetch.mock.callCount(), 0)
   assert.equal(store.cursor(chat.id).revision, chat.revision)
 })
+
+test('A connection probe omits custom reasoning while preserving routing and the real generation policy', async (t) => {
+  const { api, mock, store, host } = await fixture(t)
+  const received: Record<string, unknown>[] = []
+  mock.on('request', async (req, res) => {
+    let body = ''
+    for await (const part of req.setEncoding('utf8')) body += part
+    received.push(JSON.parse(body))
+    assert.equal(req.headers['x-local'], 'route-a')
+    const chunk = { choices: [{ index: 0, delta: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }] }
+    res
+      .writeHead(200, { 'content-type': 'text/event-stream' })
+      .end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`)
+  })
+  const body = { reasoning: { max_tokens: 1024 }, provider: { order: ['local'] } }
+  const endpoint = await api(
+    '/endpoints',
+    'POST',
+    { name: 'Router', baseUrl: host, auth: 'none', protocol: 'openrouter', headers: { 'X-Local': 'route-a' }, body },
+    201,
+  )
+  const model = `${endpoint.id}/demo`
+  const preset = store.prompts.create({ ...store.prompts.get('tavern').preset, generation: { maxTokens: 4096 } })
+  const chat = store.start(1, { actors: [], muted: [] }, { promptPreset: preset.id })
+  const request = (mode: string, expected = 200) =>
+    api(
+      '/providers/test',
+      'POST',
+      { model, mode, ...(mode !== 'connect' && { worldId: 1, chatId: chat.id }) },
+      expected,
+    )
+  assert.equal((await request('check')).output, 4096)
+  assert.equal(received.length, 0)
+  const probe = await request('connect')
+  assert.equal(probe.ok, true)
+  assert.ok(probe.adjustments.some((change: { field: string }) => change.field === 'reasoning'))
+  assert.deepEqual(received[0]?.provider, body.provider)
+  assert.equal(received[0]?.reasoning, undefined)
+  assert.equal(received[0]?.max_tokens, 128)
+  const refused = await request('generate', 400)
+  assert.match(refused.error, /512/)
+  assert.equal(received.length, 1)
+  await new ChatSession(store, chat).ask(model, 'Question')
+  assert.equal(received.length, 2)
+  assert.deepEqual(received[1]?.reasoning, body.reasoning)
+  assert.equal(received[1]?.max_tokens, 4096)
+  assert.deepEqual(store.catalog.endpoints.endpoint(endpoint.id).body, body)
+})

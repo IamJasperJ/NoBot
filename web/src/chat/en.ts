@@ -1,4 +1,18 @@
 export const chatEn = {
+  '会话有更新，已保留编辑草稿。': 'The chat changed. Your message draft is still available.',
+  核对草稿: 'Review draft',
+  核对编辑草稿: 'Review message draft',
+  编辑前的内容: 'Before editing',
+  原始正文: 'Original text',
+  最新正文: 'Latest text',
+  我的编辑草稿: 'My message draft',
+  '原消息已不在当前页面。可复制草稿，或返回原分支后继续。':
+    'The message is no longer on this page. Copy your draft or return to its branch to continue.',
+  复制推理片段: 'Copy reasoning',
+  '继续编辑会保留你改过的字段，其他字段采用最新版。保存前仍可修改。':
+    'Continue with your changes and the latest version of any untouched fields. You can review them before saving.',
+  放弃编辑草稿: 'Discard message draft',
+  继续编辑: 'Continue editing',
   其中世界书: 'including world info',
   等待首段: 'First output',
   等待完整回复: 'Complete response',
@@ -101,6 +115,10 @@ export const chatEn = {
   推理占比: 'Reasoning share',
   预估偏差: 'Estimate error',
   校准系数: 'Calibration factor',
+  校准前输入: 'Input before calibration',
+  '提示块分项按校准前用量计数。': 'Prompt block counts are shown before calibration.',
+  '本次包含分段计量，已按未校准预算分配上下文。':
+    'Segmented counts detected. The uncalibrated context budget was used.',
   样本数: 'Sample count',
   未收到用量数据: 'Token usage unavailable',
   缓存读取: 'Cache read',

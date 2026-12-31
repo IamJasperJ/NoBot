@@ -137,8 +137,9 @@ test('Older assets of unknown provenance, plugin saves, wallpapers and independe
   db.exec('DELETE FROM media_lifetime')
   assert.equal(store.images.add(photo(1)), legacy)
   store.images.add(photo(2), true)
+  const chat = store.start(1, { actors: [], muted: [] })
   const draft = async () => {
-    const response = await service.app.request('http://localhost/api/images?purpose=draft', {
+    const response = await service.app.request(`http://localhost/api/images?purpose=draft&chat=${chat.id}`, {
       method: 'POST',
       body: new Uint8Array(photo(3)),
     })
@@ -183,4 +184,46 @@ test('Adjacent bare image IDs stay live and swapping same-size candidates invali
   assert.ok(store.images.get(c!))
   assert.ok(store.images.get(b!))
   assert.throws(() => store.images.get(a!), { code: 'AVATAR_NOT_FOUND' })
+})
+
+test('Deleting a chat releases exactly its uploaded drafts in the same transaction and restarts grace', async (t) => {
+  const { db, store, age, inspect, service } = setup(t, true)
+  const start = () => store.start(1, { actors: [], muted: [] })
+  const removed = start(),
+    kept = start()
+  const upload = (chat: number, image: number) =>
+    service.app.request(`http://localhost/api/images?purpose=draft&chat=${chat}`, {
+      method: 'POST',
+      body: new Uint8Array(photo(image)),
+    })
+  const holds = () => db.prepare('SELECT COUNT(*) n FROM draft_images').get()!.n
+  const old = store.images.add(photo(9))
+  db.prepare("INSERT INTO draft_images(ticket,image_id) VALUES('old',?)").run(key(old))
+  for (const id of [removed.id, removed.id, kept.id]) assert.equal((await upload(id, 1)).status, 201)
+  assert.equal((await upload(removed.id, 2)).status, 201)
+  age()
+  assert.equal(holds(), 5)
+  assert.throws(
+    () =>
+      store.transaction(() => {
+        store.remove(removed)
+        assert.equal(holds(), 2)
+        throw new Error('Rollback')
+      }),
+    /Rollback/,
+  )
+  assert.equal(holds(), 5)
+  await store.files.remove(removed, { mode: 'chat' })
+  assert.equal(holds(), 2)
+  assert.equal((await upload(removed.id, 3)).status, 400)
+  const current = await inspect()
+  assert.equal(current.images.count, 3)
+  assert.equal(current.protectedRecent.count, 2)
+  age()
+  assert.equal((await inspect()).reclaimable.images.count, 1)
+  await store.files.remove(kept, { mode: 'chat' })
+  age()
+  assert.equal(holds(), 1)
+  assert.equal((await inspect()).reclaimable.images.count, 2)
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
 })

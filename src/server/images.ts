@@ -5,7 +5,7 @@ import { clipRef } from '../../shared/clips.ts'
 import { externalImage, imagePrefix, isImageUrl } from '../../shared/images.ts'
 import { avatarThumbnails } from '../characters/avatars.ts'
 import { DomainError } from '../i18n/index.ts'
-import { type Services, uuid } from './input.ts'
+import { id, type Services, uuid } from './input.ts'
 
 // Browsers seek with a single byte range. Invalid or unsatisfiable ranges must not
 // fall through to streaming the entire clip.
@@ -85,11 +85,13 @@ export function mediaRoutes(app: Hono, { store, t }: Services) {
       </script>`)
   })
   app.post('/api/images', async (c) => {
-    const bytes = Buffer.from(await c.req.arrayBuffer())
     const purpose = c.req.query('purpose')
+    const owner = purpose === 'draft' ? id.parse(Number(c.req.query('chat'))) : undefined
+    const bytes = Buffer.from(await c.req.arrayBuffer())
+    c.req.raw.signal.throwIfAborted()
     return store.transaction(() => {
       const url = images.add(bytes, purpose === 'wallpaper')
-      const ticket = purpose === 'draft' ? store.mediaHolds.draft(url.slice(imagePrefix.length)) : undefined
+      const ticket = owner === undefined ? undefined : store.mediaHolds.draft(url.slice(imagePrefix.length), owner)
       return c.json({ url, ticket }, 201)
     })
   })

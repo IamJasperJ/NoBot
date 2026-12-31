@@ -84,14 +84,24 @@ export function createWorkspace(store: ChatStore, downloader = createDownloader(
           }
     const target = resumeTarget(store, prior)
     const cursor = target.cursor
-    if (cursor && !run && !jobs.current(cursor)) {
-      const stamp = `"${cursor.worldId}:${cursor.id}:${cursor.revision}"`
-      c.header('ETag', stamp)
-      if (c.req.header('if-none-match') === stamp) return c.body(null, 304)
+    // Capture before rendering: a concurrent update while the worker is busy must invalidate this page.
+    const version =
+      cursor && !jobs.current(cursor) ? views.version(cursor, store.timeline.presentationVersion(cursor)) : undefined
+    const stamp = cursor && version ? version(cursor.revision) : undefined
+    const cached = c.req.header('if-none-match')
+    if (stamp && !run) {
+      const tag = `"${stamp}"`
+      c.header('ETag', tag)
+      if (cached === tag) return c.body(null, 304)
     }
-    const view = await resumeView(services, c.req.raw.signal, run, c.req.header('x-nobot-display'), target)
+    // An incremental reply may reuse the prefix only if its presentation is still current.
+    const view = await resumeView(services, c.req.raw.signal, target, {
+      runId: run,
+      displayVersion: c.req.header('x-nobot-display'),
+      canReuse: (revision) => !cached || (!!version && cached === `"${version(revision)}"`),
+    })
     if (!run && !jobs.pendingRuns().length) warmup.schedule(view.chat?.cursor)
-    return c.json(view)
+    return c.json({ ...view, stamp })
   })
   settingsRoutes(app, services)
   themeRoutes(app, services)

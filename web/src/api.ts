@@ -7,7 +7,7 @@ import type { worldView } from '../../src/server/worlds.ts'
 import { currentSession } from './accounts/session.ts'
 import type { Refresh, Resource } from './queries/resources.ts'
 
-export type Chat = Awaited<ReturnType<typeof chatView>> & { contentRevision?: number }
+export type Chat = Awaited<ReturnType<typeof chatView>> & { contentRevision?: number; historyEpoch?: number }
 // A display projection can depend on model, history depth and macro values.
 export const hasDisplayProjection = (chat: Chat) => chat.messages[0]?.displayRevision !== undefined
 export const contentRevision = (chat: Chat) => chat.contentRevision ?? chat.cursor.revision

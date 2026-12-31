@@ -14,6 +14,19 @@ export const mediaSchema = `
     ticket TEXT PRIMARY KEY, image_id TEXT NOT NULL REFERENCES images(id)
   ) STRICT;
   CREATE INDEX IF NOT EXISTS draft_images_by_image ON draft_images(image_id);
+  -- Old holds have no trustworthy chat association. Never infer ownership from shared bytes.
+  CREATE TABLE IF NOT EXISTS draft_image_owners (
+    ticket TEXT PRIMARY KEY REFERENCES draft_images(ticket) ON DELETE CASCADE,
+    chat_id INTEGER NOT NULL REFERENCES chats(id)
+  ) STRICT, WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS draft_image_owners_by_chat ON draft_image_owners(chat_id);
+  CREATE TRIGGER IF NOT EXISTS release_chat_drafts BEFORE DELETE ON chats BEGIN
+    DELETE FROM draft_images WHERE ticket IN (SELECT ticket FROM draft_image_owners WHERE chat_id=OLD.id);
+  END;
+  CREATE TRIGGER IF NOT EXISTS restart_image_grace AFTER DELETE ON draft_images BEGIN
+    UPDATE media_lifetime SET touched=CAST(unixepoch('subsec')*1000 AS INTEGER)
+      WHERE kind='images' AND id=OLD.image_id AND touched IS NOT NULL;
+  END;
 `
 
 export function saveMedia(
@@ -42,20 +55,19 @@ export class MediaHolds {
     this.db = db
   }
 
-  draft(id: string) {
+  draft(id: string, chatId: number) {
     const ticket = randomUUID()
-    this.db.prepare('INSERT INTO draft_images VALUES(?,?)').run(ticket, id)
-    return ticket
+    return transaction(this.db, () => {
+      // Check the account-local ID only after the upload. The account's selected world may belong to another tab.
+      if (!this.db.prepare('SELECT 1 FROM chats WHERE id=?').get(chatId)) throw new DomainError('CHAT_NOT_FOUND')
+      this.db.prepare('INSERT INTO draft_images VALUES(?,?)').run(ticket, id)
+      this.db.prepare('INSERT INTO draft_image_owners VALUES(?,?)').run(ticket, chatId)
+      return ticket
+    })
   }
 
   release(ticket: string) {
-    transaction(this.db, () => {
-      const row = this.db.prepare('DELETE FROM draft_images WHERE ticket=? RETURNING image_id').get(ticket)
-      if (row)
-        this.db
-          .prepare("UPDATE media_lifetime SET touched=? WHERE kind='images' AND id=? AND touched IS NOT NULL")
-          .run(Date.now(), row.image_id!)
-    })
+    this.db.prepare('DELETE FROM draft_images WHERE ticket=?').run(ticket)
   }
 
   wallpaper(id: string) {

@@ -17,6 +17,7 @@ import { History } from './History.tsx'
 import { ImageGallery } from './ImageGallery.tsx'
 import { useImageUpload } from './Images.tsx'
 import { Message, MessageRow } from './Message.tsx'
+import { EditConflict } from './MessageEdit.tsx'
 import type { Reveal } from './MessageWindow.tsx'
 import { ModelPicker } from './ModelPicker.tsx'
 import { useMessageTags } from './Prose.tsx'
@@ -83,7 +84,7 @@ export default function ChatView({
   const [modal, setModal] = useState<ChatDialogState | ActionPanel | null>(null)
   const [saving, setSaving] = useState(false)
   const timeline = useTimeline(chat, buffer, save, notify)
-  const { editing, edit, picked, cancelSelection, choose, back, illustration, removeMessages } = timeline
+  const { editing, conflict, edit, picked, cancelSelection, choose, back, illustration, removeMessages } = timeline
   const field = useRef<HTMLTextAreaElement>(null)
   const swipes = useSwipes(chat, allow)
   const update = buffer.write
@@ -108,7 +109,7 @@ export default function ChatView({
     images,
     disabled:
       saving || run.busy || editing !== undefined || !!picked || !!modal || mode === 'comment' || mode === 'narrator',
-    change: (next) => update(buffer.visible().text, mode, next),
+    buffer,
     notify,
     onError,
   })
@@ -184,9 +185,9 @@ export default function ChatView({
       !window.getSelection()?.isCollapsed
     )
       return
-    if (event.key === 'ArrowUp') {
+    if (!conflict && event.key === 'ArrowUp') {
       event.preventDefault()
-      edit(last.id)
+      edit(last)
     }
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       const next = swipes.items[swipes.index + (event.key === 'ArrowLeft' ? -1 : 1)]
@@ -264,7 +265,7 @@ export default function ChatView({
         <History
           key={timeline.branch}
           reveal={reveal}
-          editing={editing}
+          editing={editing?.id}
           chat={chat}
           media={pictures.data}
           before={pictures.render(null)}
@@ -325,7 +326,7 @@ export default function ChatView({
                   model={model}
                   stream={stream}
                   replacement={replacement}
-                  busy={busy || (editing !== undefined && editing !== item.id)}
+                  busy={busy || (editing !== undefined && editing.id !== item.id)}
                   selection={
                     picked && {
                       checked: picked.has(item.id),
@@ -333,25 +334,14 @@ export default function ChatView({
                       toggle: () => timeline.toggleMessage(item.id),
                     }
                   }
-                  editing={editing === item.id}
-                  edit={(on) => edit(on ? item.id : undefined)}
+                  editing={editing?.id === item.id ? editing : undefined}
+                  editBlocked={!!conflict}
+                  edit={(on) => (on ? edit(item) : timeline.cancelEdit())}
                   more={more(item, model)}
                   illustrate={(url) => void illustration(item.id, { select: url })}
                   removeIllustration={(url) => void illustration(item.id, { remove: url })}
                   background={background}
-                  save={(value, reasoning) => {
-                    if (
-                      !value.trim() &&
-                      !(item.role === 'user' && (item.images?.length || item.files?.some((f) => !f.excluded)))
-                    )
-                      notify(t('消息不能为空。'), 'warning')
-                    else if (reasoning !== undefined && reasoning !== (item.reasoning?.text ?? ''))
-                      void timeline.change(item.id, {
-                        text: value === item.content ? undefined : value.trim(),
-                        reasoning,
-                      })
-                    else void timeline.change(item.id, { text: value.trim() })
-                  }}
+                  save={() => timeline.submitEdit(item)}
                   swipes={!outgoing && current && (allow || item.greeting) && isReply(item) ? swipes : undefined}
                   earlierGreeting={
                     !outgoing &&
@@ -371,6 +361,15 @@ export default function ChatView({
         />
       </div>
       <div className="composer-area" ref={observeDock}>
+        {conflict && (
+          <EditConflict
+            edit={conflict}
+            latest={chat.messages.find((line) => line.id === conflict.id)}
+            disabled={disabled}
+            resume={timeline.resumeEdit}
+            discard={timeline.cancelEdit}
+          />
+        )}
         {pictures.error && <small role="alert">{pictures.error.message}</small>}
         {run.unsynced && (
           <div role="alert" className="sync-notice">

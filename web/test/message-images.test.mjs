@@ -148,9 +148,13 @@ test('Image drafts support paste, drop, retry and chat-local removal without los
       { type, data: file.buffer.toString('base64') },
     )
   await draft.fill('Keep me')
-  await page.route('**/api/images?purpose=draft', (r) => r.fulfill({ status: 503, json: { error: 'offline' } }), {
-    times: 1,
-  })
+  await page.route(
+    '**/api/images?purpose=draft&chat=*',
+    (r) => r.fulfill({ status: 503, json: { error: 'offline' } }),
+    {
+      times: 1,
+    },
+  )
   await add('paste', first)
   await button('重试上传').waitFor()
   assert.ok(await button('发送').isDisabled())
@@ -227,4 +231,37 @@ test('Rejected sends keep both draft parts. Manual player messages persist image
   await page.getByLabel('只看收藏').check()
   await page.locator('.search-hit').getByText('[图片 × 1]', { exact: true }).click()
   await page.locator('dialog').waitFor({ state: 'detached' })
+})
+
+test('Removing duplicate images after a reload targets the original upload and retries a failed release', async (t) => {
+  const { page, button, pick } = await open(t)
+  const image = await png(page)
+  const upload = async (i) => {
+    const received = page.waitForResponse('**/api/images?purpose=draft&chat=*')
+    await pick(image)
+    const { ticket } = await (await received).json()
+    await button(`移除图片 ${i}`).waitFor()
+    return ticket
+  }
+  const first = await upload(1)
+  const second = await upload(2)
+  assert.notEqual(first, second)
+  await page.reload()
+  await button('移除图片 2').waitFor()
+  const release = (ticket) => page.waitForResponse(`**/api/images/drafts/${ticket}`)
+  await page.route(
+    `**/api/images/drafts/${first}`,
+    (route) => route.fulfill({ status: 503, json: { error: 'offline' } }),
+    { times: 1 },
+  )
+  const failed = release(first)
+  await button('移除图片 1').click()
+  assert.equal((await failed).status(), 503)
+  await button('移除图片 2').waitFor({ state: 'hidden' })
+  const retried = release(first)
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  assert.equal((await retried).status(), 200)
+  const last = release(second)
+  await button('移除图片 1').click()
+  assert.equal((await last).status(), 200)
 })

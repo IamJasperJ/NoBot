@@ -113,3 +113,48 @@ test('Reading a character can validate its revision without decoding the card a 
   assert.notEqual(update.headers.get('etag'), tag)
   assert.equal(((await update.json()) as typeof actor).name, 'New name')
 })
+
+test('Only the new tab follows the account default. Revision checks do not render unchanged history', async (t) => {
+  const { service, store, first, actor, turn, current } = setup(t)
+  const left = '1'.repeat(32)
+  const right = '2'.repeat(32)
+  const get = (tab: string, headers: Record<string, string> = {}) =>
+    service.app.request('http://localhost/api/resume', { headers: { 'x-nobot-tab': tab, ...headers } })
+  const read = async (tab: string, headers?: Record<string, string>) => {
+    const response = await get(tab, headers)
+    assert.equal(response.status, 200)
+    return (await response.json()) as Awaited<ReturnType<typeof resumeView>>
+  }
+  const select = (tab: string, chat: number | null) =>
+    service.app.request('http://localhost/api/worlds/1/select', {
+      method: 'POST',
+      headers: { 'x-nobot-tab': tab, 'content-type': 'application/json' },
+      body: JSON.stringify({ chat }),
+    })
+  const initial = await get(left)
+  const stamp = initial.headers.get('etag')
+  assert.ok(stamp)
+  const project = t.mock.method(store.timeline, 'pageSteps')
+  assert.equal((await get(left, { 'if-none-match': stamp })).status, 304)
+  assert.equal(project.mock.callCount(), 0)
+  const second = store.start(1, { actors: [actor.id], muted: [] }, {})
+  assert.equal((await read(right)).chat?.cursor.id, second.id)
+  const id = await turn({ type: 'ask', text: 'Here' }, 'Left')
+  const continued = await read(left, { 'x-nobot-run': id, 'if-none-match': stamp })
+  assert.equal(continued.chat?.cursor.id, first.id)
+  assert.equal(continued.delta?.count, 2)
+  assert.equal((await get(left, { 'if-none-match': stamp })).status, 200)
+  assert.equal((await read(right)).chat?.cursor.id, second.id)
+  assert.equal((await select(left, second.id)).status, 200)
+  assert.equal((await read(left)).chat?.cursor.id, second.id)
+  assert.equal((await select(right, null)).status, 200)
+  assert.equal((await read(right)).chat, null)
+  assert.equal((await read(left)).chat?.cursor.id, second.id)
+  assert.equal((await select(left, first.id)).status, 200)
+  await store.files.remove(current(), { mode: 'chat' })
+  assert.equal((await read(left)).chat, null)
+  assert.equal((await read(right)).chat, null)
+  const restored = await read('3'.repeat(32), { 'x-nobot-world': '1', 'x-nobot-chat': String(second.id) })
+  assert.equal(restored.chat?.cursor.id, second.id)
+  assert.equal(store.selectedChatId(1), null)
+})

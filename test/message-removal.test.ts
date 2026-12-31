@@ -103,7 +103,7 @@ test('Noncontiguous bulk removal reconnects surviving children and preserves unr
   assert.deepEqual(lines(next), ['A', 'A!', 'B', 'D!'])
   assert.equal(playerTurns(db, next), 2)
   assert.deepEqual(store.variables.read(next).entries, [manual])
-  assert.equal(store.play.summary(next), null)
+  assert.partialDeepStrictEqual(store.play.summary(next), { text: 'Old D', needsReview: true })
   assert.deepEqual(
     store.play.checkpoints(next).map((c) => c.name),
     ['kept'],

@@ -97,6 +97,7 @@ export function imageRoutes(app: Hono, host: PluginHost, services: Services) {
   host.submitImage = (plugin, action, chatId, worldId, actor, value) => {
     const chat = store.cursor(chatId, worldId)
     submit(chat, plugin, action, { revision: chat.revision, input: value, actor }, true)
+    services.jobs.imageQueued(chat)
   }
 
   function submit(

@@ -244,6 +244,7 @@ export const progress = z.strictObject({
   drafts: z.array(draft),
   saved: z.boolean(),
   swipeTarget: z.strictObject({ id, revision: id }).optional(),
+  imageRevision: id.optional(),
   completedReplies: z.number().int().min(0).max(8).optional(),
   error: z.string().optional(),
   diagnostic: generationDiagnostic.optional(),

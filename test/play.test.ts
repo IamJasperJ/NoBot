@@ -197,7 +197,11 @@ test('Drafts require acceptance, summaries follow branches, and comments do not 
   store.switchTo(current(), active.leaf!, false)
   assert.equal(store.play.summary(current())?.text, '两人讨论了小白。')
   store.edit(current(), first, '修改了', false)
-  assert.equal(store.play.summary(current()), null)
+  assert.partialDeepStrictEqual(store.play.summary(current()), { text: '两人讨论了小白。', needsReview: true })
+  assert.doesNotMatch(
+    JSON.stringify(new ChatSession(store, current()).preview(model, { type: 'ask', text: '继续' })),
+    /两人讨论了小白/,
+  )
 })
 
 test('Natural mode respects names and talkativeness and pooled previews match actual speakers', async (t) => {

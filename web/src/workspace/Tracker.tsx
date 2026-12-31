@@ -151,7 +151,7 @@ function StoryNote({ chat }: { chat: Chat }) {
       ) : (
         <>
           {data?.needsReview && (
-            <p role="status">{t('附件已变更，旧摘要已暂停发送给模型。请在会话菜单的「剧情摘要」中复核。')}</p>
+            <p role="status">{t('聊天内容已变更，旧摘要已暂停发送给模型。请在会话菜单的「剧情摘要」中复核。')}</p>
           )}
           <p>{data?.text ?? t('暂无摘要。可在会话菜单中生成或填写。')}</p>
         </>

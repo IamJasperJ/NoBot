@@ -4,6 +4,7 @@ import type { HookBus } from '../hooks/bus.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { transaction } from '../storage/database.ts'
 import { segments } from './branch-path.ts'
+import { invalidateHistory } from './history-effects.ts'
 import { advanceChat } from './selection.ts'
 import type { ChatCursor } from './store.ts'
 import { saveVersion } from './versions.ts'
@@ -82,11 +83,8 @@ function splice(db: DatabaseSync, chat: number, root: number, ids: number[]) {
     chat,
   })
   db.exec(`UPDATE message_turns SET turn=turn-a.delta FROM removal_effects a
-      WHERE a.delta>0 AND message_id=a.id;
-    DELETE FROM story_summaries WHERE message_id IN (SELECT id FROM removal_effects);
-    DELETE FROM lore_activations WHERE message_id IN (SELECT id FROM removal_effects);`)
-  db.prepare(`DELETE FROM variable_changes WHERE chat_id=? AND generated
-    AND message_id IN (SELECT id FROM removal_effects)`).run(chat)
+      WHERE a.delta>0 AND message_id=a.id`)
+  invalidateHistory(db, chat, { kind: 'splice' })
   db.exec('DELETE FROM temp.removal_effects')
 }
 

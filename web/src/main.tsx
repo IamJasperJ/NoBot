@@ -6,12 +6,13 @@ import type { AccessState } from '../../shared/accounts.ts'
 import { AsyncSection } from './AsyncSection.tsx'
 import { SignIn } from './accounts/SignIn.tsx'
 import { bindSession } from './accounts/session.ts'
-import { type Bootstrap, type Chat, request, useData, type World } from './api.ts'
+import { type Bootstrap, request, useData, type World } from './api.ts'
 import { useAppearance } from './appearance.ts'
 import { ConfirmProvider } from './Confirm.tsx'
 import { bindDrafts } from './chat/drafts.ts'
 import { Language, useT } from './i18n.ts'
 import { invalidate } from './queries/resources.ts'
+import { useResume } from './queries/resume.ts'
 import { Workspace } from './workspace/index.tsx'
 
 const cache = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } })
@@ -39,7 +40,7 @@ function Localized({ language = initial, children }: { language?: 'zh' | 'en'; c
 
 function App() {
   const app = useData<Bootstrap>('/bootstrap')
-  const resume = useData<{ worldId: number; chat: Chat | null }>('/resume')
+  const resume = useResume()
   const world = useData<World>(resume.data ? `/worlds/${resume.data.worldId}` : null, 30_000)
   const look = useAppearance(!!app.data && !app.error)
   const language = app.data?.settings.language

@@ -130,3 +130,52 @@ test('Only changes to visible input invalidate state. Legacy nullable summaries 
   assert.equal(store.play.summary(restored), null)
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
 })
+
+test('Legacy invalidation triggers retire before an edit, and only dependent branches need review', (t) => {
+  const { db, store, input, root, reply, hasLore } = setup(t)
+  const a = reply(input, 'A')
+  const b = reply(store.switchTo(a, input.leaf!, false).cursor, 'B')
+  const c = reply(store.switchTo(b, root.leaf!, false).cursor, 'C')
+  for (const name of ['review_summary', 'reset_lore_effects', 'reset_variable_writes']) {
+    db.exec(`CREATE TRIGGER ${name} AFTER UPDATE OF content ON messages
+      BEGIN SELECT RAISE(ABORT,'Old trigger still active'); END;`)
+  }
+  initializeChatDatabase(db)
+  const same = store.edit(c, input.leaf!, 'Caption', false).cursor
+  assert.ok(hasLore(a) && hasLore(b))
+  assert.equal(store.play.summary(a)?.needsReview, undefined)
+  const edited = store.edit(same, input.leaf!, 'Edited', false).cursor
+  for (const chat of [a, b]) {
+    assert.equal(store.play.summary(chat)?.needsReview, true)
+    assert.equal(store.variables.values(chat, null).generated, undefined)
+    assert.equal(hasLore(chat), false)
+  }
+  assert.match(preview(store, edited), /Accepted C/)
+  assert.ok(hasLore(edited))
+  assert.deepEqual(store.variables.values(edited, null), { generated: 'C', manual: { name: 'C' } })
+  assert.equal(store.play.summary(root)?.needsReview, undefined)
+})
+
+test('Bulk visibility uses the first changed floor and a stale edit rolls back all derived effects', (t) => {
+  const { store, input, reply, root, hasLore } = setup(t)
+  const hidden = store.play.visibility(input, root.leaf!, true)
+  const earlier = store.play.saveSummary(store.switchTo(hidden, root.leaf!, false).cursor, 'Hidden root')
+  const current = reply(store.switchTo(earlier, input.leaf!, false).cursor, 'A')
+  const selection = { start: 0, end: 2 }
+  assert.throws(() => store.play.visibility({ ...current, revision: current.revision - 1 }, selection, true), {
+    code: 'STALE_CHAT',
+  })
+  assert.ok(hasLore(current))
+  assert.equal(store.play.summary(current)?.needsReview, undefined)
+  assert.equal(store.variables.values(current, null).generated, 'A')
+  const changed = store.play.visibility(current, selection, true)
+  assert.equal(hasLore(changed), false)
+  assert.deepEqual(store.variables.values(changed, null), { manual: { name: 'A' } })
+  assert.partialDeepStrictEqual(store.play.summary(changed), { text: 'Accepted A', needsReview: true })
+  assert.equal(store.play.summary(earlier)?.needsReview, undefined)
+  const accepted = store.play.saveSummary(changed, 'All hidden')
+  const same = store.play.visibility(accepted, selection, true)
+  assert.equal(store.play.summary(same)?.needsReview, undefined)
+  const shown = store.play.visibility(same, selection, false)
+  assert.equal(store.play.summary(shown)?.needsReview, true)
+})

@@ -85,8 +85,15 @@ test('Direct bridge controls change only the model projection, with device state
   await button('Walk').click()
   assert.equal(await draft.inputValue(), 'Original\nWalk')
   assert.equal(calls.length, 0)
-  await page.getByText('Summary', { exact: true }).click()
-  await page.getByText('Plot', { exact: true }).waitFor()
+  const summary = page.getByText('Summary', { exact: true })
+  const plot = page.locator('.message-fold p')
+  assert.equal(await plot.count(), 0)
+  await summary.click()
+  await plot.waitFor()
+  assert.equal(await plot.innerText(), 'Plot')
+  await summary.click()
+  await plot.waitFor({ state: 'hidden' })
+  assert.equal(await plot.count(), 1)
   await button('写作工具').click()
   const response = page.waitForResponse('**/prompt-preview')
   await button('预览提示词').click()
@@ -136,7 +143,16 @@ test('Revoked or expired grants stop even unchanged text from reaching a dialogu
   })
   const response = await grant
   const { token } = await response.json()
-  await post(new URL(response.url()).pathname.slice(4), { token }, 'DELETE')
+  const tab = await response.request().headerValue('x-nobot-tab')
+  assert.ok(tab)
+  const revoke = (id) =>
+    apiFetch(response.url(), {
+      method: 'DELETE',
+      headers: { 'X-NoBot': '1', 'Content-Type': 'application/json', 'X-NoBot-Tab': id },
+      body: JSON.stringify({ token }),
+    })
+  assert.equal((await revoke('0'.repeat(32))).status, 400)
+  assert.equal((await revoke(tab)).status, 200)
   await page.getByLabel('消息草稿', { exact: true }).fill('must stay in the editor')
   const denied = page.waitForResponse((r) => r.url().endsWith('/dialogue'))
   await btn('写作工具').click()

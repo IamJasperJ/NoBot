@@ -1,4 +1,4 @@
-import { Children, isValidElement, lazy, memo, type ReactNode, useMemo, useSyncExternalStore } from 'react'
+import { Children, isValidElement, lazy, memo, type ReactNode, useMemo, useState, useSyncExternalStore } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import { messageDocuments } from '../../../shared/message-markup.ts'
 import { AsyncSection } from '../AsyncSection.tsx'
@@ -130,6 +130,20 @@ export function TaggedText({
   })
 }
 
+// A draft is plain text. Keep completed lines in stable text nodes so an append
+// only mutates the tail and leaves selections in earlier passages intact.
+// The saved message still goes through one Markdown parser, including code fences.
+function draftText(text: string) {
+  const parts: string[] = []
+  let start = 0
+  for (let end = text.indexOf('\n', 2048); end >= 0; end = text.indexOf('\n', start + 2048)) {
+    parts.push(text.slice(start, end + 1))
+    start = end + 1
+  }
+  if (start < text.length) parts.push(text.slice(start))
+  return parts
+}
+
 const idle = liveText()
 export function StreamingText({
   chat,
@@ -148,22 +162,30 @@ export function StreamingText({
     const active = chat.streamSections?.filter((s) => !s.speakerId || s.speakerId === speaker) ?? []
     return [...(tags?.filter((t) => t.stream && t.kind !== 'choices') ?? []), ...active]
   }, [tags, chat.streamSections, speaker])
-  if (!rules.length || !text.includes('<')) return text
+  if (!rules.length || !text.includes('<')) return draftText(text)
   return streamingSegments(text, rules).map(({ text, tag }, i) =>
     tag ? (
       <Fold key={i} tag={tag}>
-        {text}
+        {draftText(text)}
       </Fold>
     ) : (
-      text
+      draftText(text)
     ),
   )
 }
 
 function Fold({ tag, children }: { tag: Tag; children: ReactNode }) {
   const t = useT()
+  // Only declarative folds are lazy. Keep the subtree mounted after first use.
+  const [loaded, setLoaded] = useState(false)
   return (
-    <details className="message-fold" data-tone={tag.tone}>
+    <details
+      className="message-fold"
+      data-tone={tag.tone}
+      onToggle={(event) => {
+        if (event.currentTarget.open) setLoaded(true)
+      }}
+    >
       <summary>
         {tag.title}
         {tag.tone && (
@@ -173,7 +195,7 @@ function Fold({ tag, children }: { tag: Tag; children: ReactNode }) {
           </span>
         )}
       </summary>
-      <div>{children}</div>
+      {loaded && <div>{children}</div>}
     </details>
   )
 }

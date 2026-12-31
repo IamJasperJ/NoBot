@@ -80,7 +80,11 @@ const greetingSchema = `
 
 // 快照副本只补充可重建的索引和独立附表。已有表的定义仍须与新库逐一匹配。
 const auxiliarySchema =
-  `CREATE TABLE IF NOT EXISTS summary_reviews (
+  `-- History edits now invalidate their dependent anchors once in the writer's transaction.
+  DROP TRIGGER IF EXISTS review_summary;
+  DROP TRIGGER IF EXISTS reset_lore_effects;
+  DROP TRIGGER IF EXISTS reset_variable_writes;
+  CREATE TABLE IF NOT EXISTS summary_reviews (
     message_id INTEGER PRIMARY KEY REFERENCES story_summaries(message_id) ON DELETE CASCADE
   ) STRICT;` +
   `CREATE TABLE IF NOT EXISTS plugin_profiles(
@@ -323,16 +327,6 @@ const schema = `
     FOREIGN KEY(chat_id,message_id) REFERENCES messages(chat_id,id) ON DELETE CASCADE
   ) STRICT;
   CREATE INDEX summary_by_chat ON story_summaries(chat_id,message_id DESC);
-  CREATE TRIGGER review_summary AFTER UPDATE OF content,excluded ON messages
-  WHEN (NEW.content<>OLD.content OR NEW.excluded<>OLD.excluded)
-    AND EXISTS(SELECT 1 FROM story_summaries WHERE chat_id=NEW.chat_id AND message_id>=NEW.id)
-  BEGIN
-    DELETE FROM story_summaries WHERE message_id IN (
-      WITH RECURSIVE affected(id) AS (
-        SELECT NEW.id UNION ALL SELECT m.id FROM messages m JOIN affected a ON m.parent_id=a.id WHERE m.chat_id=NEW.chat_id
-      ) SELECT id FROM affected
-    );
-  END;
 
   -- Lorebooks and prompt presets.
   CREATE TABLE lore (
@@ -352,15 +346,6 @@ const schema = `
     message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
     turn INTEGER NOT NULL, entries TEXT NOT NULL CHECK(json_valid(entries))
   ) STRICT;
-  CREATE TRIGGER reset_lore_effects AFTER UPDATE OF content,excluded ON messages
-  WHEN (OLD.content<>NEW.content OR OLD.excluded<>NEW.excluded) AND EXISTS(SELECT 1 FROM lore_activations)
-  BEGIN
-    DELETE FROM lore_activations WHERE message_id IN (
-      WITH RECURSIVE affected(id) AS (
-        SELECT NEW.id UNION ALL SELECT m.id FROM messages m JOIN affected a ON m.parent_id=a.id WHERE m.chat_id=NEW.chat_id
-      ) SELECT id FROM affected
-    );
-  END;
 
   -- Locations and discoverable objects.
   CREATE TABLE locations (

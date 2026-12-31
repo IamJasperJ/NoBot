@@ -113,6 +113,15 @@ export class Workspaces {
         const value = request.headers.get(name)
         if (value !== null) headers.set(name, value)
       }
+      const tab = request.headers.get('x-nobot-tab')
+      if (tab !== null) {
+        // Only this dispatcher supplies the authenticated session prefix to a workspace.
+        headers.set('x-nobot-tab', `${session.id}:${tab}`)
+        for (const name of ['x-nobot-world', 'x-nobot-chat']) {
+          const value = request.headers.get(name)
+          if (value !== null) headers.set(name, value)
+        }
+      }
       const init = { method: request.method, headers, body: request.body, signal, duplex: 'half' as const }
       const result = await space.app.fetch(new Request(request.url, init))
       if (!valid()) {

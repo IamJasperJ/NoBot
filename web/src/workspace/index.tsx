@@ -9,7 +9,7 @@ import { usePageEvents } from '../frontend-events.ts'
 import { useT } from '../i18n.ts'
 import { panelReady, usePresetPanels } from '../plugins/automatic.ts'
 import { useRefresh } from '../queries/resources.ts'
-import { loadDestination } from '../queries/resume.ts'
+import { loadDestination, useTabSync } from '../queries/resume.ts'
 import { type Notice, Toast } from '../Toast.tsx'
 import { safeMode, useStyleSheet } from '../themes/sheet.ts'
 import { Divider } from './Divider.tsx'
@@ -109,6 +109,7 @@ export function Workspace({ world, app, chat, look }: Pick<PanelProps, 'world' |
       transition(false)
     }
   }
+  useTabSync(busy || selecting, onError)
   const props: PanelProps = {
     colorScheme: v.colorScheme,
     launchPanel,

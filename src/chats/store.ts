@@ -45,6 +45,7 @@ import { GeneratedImages } from './generated-images.ts'
 import { type GreetingChoice, type GreetingMember, greetingsFor } from './greetings.ts'
 import type { ChatOptions, Roster } from './group.ts'
 import { GroupProfiles } from './group-profiles.ts'
+import { invalidateHistory } from './history-effects.ts'
 import { attachments, imageColumn, imageRefs, type PlayerMessage } from './images.ts'
 import { type Reply, readSteps } from './message.ts'
 import { MessageWriter } from './message-writer.ts'
@@ -54,7 +55,6 @@ import type { ChatParticipant, ParticipantChange } from './participant.ts'
 import { ParticipantStore } from './participant-store.ts'
 import { applyRemoval, publishRemoval, type RemovalTarget, removalPreview } from './removal.ts'
 import { advanceChat, selectChat, selectWorld } from './selection.ts'
-import { invalidateFileInput } from './text-files.ts'
 import { Timeline } from './timeline.ts'
 import { finish, type HistoryWindow, transcriptPages } from './transcript.ts'
 import { forgetVersions, listVersions, previewVersion, saveVersion } from './versions.ts'
@@ -719,7 +719,7 @@ export class ChatStore {
   private editText(chat: ChatCursor, id: number, value: string) {
     const row = this.db
       .prepare(`
-      SELECT m.role,m.kind, m.parent_id, m.excluded,m.speaker_id, s.transcript, p.character_id FROM messages m
+      SELECT m.role,m.kind,m.content,m.parent_id,m.excluded,m.speaker_id,s.transcript,p.character_id FROM messages m
       JOIN chats c ON c.id=m.chat_id
       LEFT JOIN chat_participants p ON p.chat_id=m.chat_id AND p.id=m.speaker_id
       LEFT JOIN reply_steps s ON s.message_id = m.id
@@ -755,6 +755,7 @@ export class ChatStore {
     )
       throw new DomainError('MISSING_MESSAGE_TEXT')
     this.db.prepare('UPDATE messages SET content = ?, edited_at = ? WHERE id = ?').run(text, Date.now(), id)
+    if (!row.excluded && row.content !== text) invalidateHistory(this.db, chat.id, { kind: 'edit', id })
     this.writer.updateSource(id, source === text ? undefined : source)
     if (row.parent_id === null)
       this.db
@@ -774,7 +775,7 @@ export class ChatStore {
   editFile(chat: ChatCursor, id: number, change: FileChange) {
     return this.transaction(() => {
       this.beforeEdit(chat, id)
-      if (this.metadata.editFile(chat, id, change)) invalidateFileInput(this.db, chat.id, id)
+      if (this.metadata.editFile(chat, id, change)) invalidateHistory(this.db, chat.id, { kind: 'edit', id })
       return this.advance(chat, chat.leaf, 'edited', id)
     })
   }

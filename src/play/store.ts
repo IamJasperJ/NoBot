@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { segments } from '../chats/branch-path.ts'
+import { invalidateHistory } from '../chats/history-effects.ts'
 import { extendReply, localReply, type Reply, readSteps } from '../chats/message.ts'
 import type { MessageWriter } from '../chats/message-writer.ts'
 import type { ParticipantStore } from '../chats/participant-store.ts'
@@ -94,16 +95,24 @@ export class PlayStore {
 
   visibility(chat: ChatCursor, target: number | Selection, excluded: boolean) {
     return transaction(this.db, () => {
-      // 按 ID 编辑时可以定位已有备选。按楼层操作只允许访问当前路径。
+      // A range is always on one path. The earliest actual change covers all its affected descendants.
       const ids = typeof target === 'number' ? [target] : locate(this.db, chat, target)
+      const args = { chat: chat.id, ids: JSON.stringify(ids), excluded: Number(excluded) }
       const result = this.db
-        .prepare(`UPDATE messages SET excluded=? WHERE chat_id=? AND kind<>'comment'
-          AND id IN (SELECT value FROM json_each(?))
-          AND (? OR content<>'' OR EXISTS (SELECT 1 FROM message_images i WHERE i.message_id=messages.id)
+        .prepare(`SELECT count(*) n,min(id) FILTER (WHERE excluded<>$excluded) root FROM messages
+          WHERE chat_id=$chat AND kind<>'comment' AND id IN (SELECT value FROM json_each($ids))
+          AND ($excluded OR content<>'' OR EXISTS (SELECT 1 FROM message_images i WHERE i.message_id=messages.id)
             OR EXISTS (SELECT 1 FROM message_metadata x CROSS JOIN json_each(x.data,'$.nobot_files') f
               WHERE x.message_id=messages.id AND coalesce(f.value->>'excluded',0)=0))`)
-        .run(Number(excluded), chat.id, JSON.stringify(ids), Number(excluded))
-      if (Number(result.changes) !== ids.length) throw new DomainError('MESSAGE_UNAVAILABLE')
+        .get(args)
+      if (result?.n !== ids.length) throw new DomainError('MESSAGE_UNAVAILABLE')
+      if (typeof result.root === 'number') {
+        this.db
+          .prepare(`UPDATE messages SET excluded=$excluded WHERE chat_id=$chat AND excluded<>$excluded
+          AND id IN (SELECT value FROM json_each($ids))`)
+          .run(args)
+        invalidateHistory(this.db, chat.id, { kind: 'edit', id: result.root })
+      }
       return this.advance(chat, chat.leaf, 'visibility', ids.length === 1 ? ids[0] : undefined)
     })
   }
@@ -152,6 +161,7 @@ export class PlayStore {
         .get(chat.leaf)
       const packed = extendReply(readSteps(old?.transcript), reply.steps, reply.separator)
       this.db.prepare('UPDATE messages SET content=? WHERE chat_id=? AND id=?').run(packed.text, chat.id, chat.leaf)
+      invalidateHistory(this.db, chat.id, { kind: 'continue', id: chat.leaf! })
       if (old && (old.original != null || reply.original !== undefined)) {
         const source =
           String(old.original ?? old.content) +

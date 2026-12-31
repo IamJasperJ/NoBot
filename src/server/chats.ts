@@ -7,6 +7,7 @@ import { messageImages } from '../../shared/images.ts'
 import { removalRequest } from '../../shared/removal.ts'
 import { fileChange, maxTextFiles } from '../../shared/text-files.ts'
 import type { ChatCursor } from '../chats/store.ts'
+import { resumeTarget } from '../chats/views.ts'
 import { Conflict } from '../i18n/index.ts'
 import { exportHistory } from '../play/exchange.ts'
 import { runSteps } from '../prompt/work.ts'
@@ -55,12 +56,16 @@ export async function chatView(
   }
 }
 
-export async function resumeView(services: Services, signal: AbortSignal, runId?: string, displayVersion?: string) {
+export async function resumeView(
+  services: Services,
+  signal: AbortSignal,
+  runId?: string,
+  displayVersion?: string,
+  target = resumeTarget(services.store),
+) {
   const { store, jobs } = services
-  const worldId = store.worlds.selectedId()
-  const selected = store.selectedChatId(worldId)
-  if (selected === null) return { worldId, chat: null }
-  const cursor = store.cursor(selected, worldId)
+  const { worldId, cursor } = target
+  if (!cursor) return { worldId, chat: null }
   const delta = runId && !jobs.current(cursor) ? jobs.find(cursor, runId)?.changes(cursor) : undefined
   const display = store.timeline.display(cursor)
   // Only an append moves earlier messages across depth boundaries. Reproject a

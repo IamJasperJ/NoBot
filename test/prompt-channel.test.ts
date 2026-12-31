@@ -375,3 +375,36 @@ test('A plugin deadline releases the generation slot without a provider call or 
   assert.equal(jobs.current(chat), undefined)
   assert.equal((await ticket.poll()).status, 400)
 })
+
+test('Panel grants stay in their original tab and are revoked on its own navigation', async (t) => {
+  const { app, path, preset, chat } = await setup(t)
+  const first = 'a'.repeat(32)
+  const second = 'b'.repeat(32)
+  const send = (tab: string, url: string, body?: unknown) =>
+    app.request(url, {
+      method: body ? 'POST' : 'GET',
+      headers: { 'content-type': 'application/json', 'x-nobot-tab': tab },
+      body: JSON.stringify(body),
+    })
+  const open = () => send(first, `${path}/plugins/trusted/grants`, { revision: 1, preset: preset.id, permissions })
+  assert.equal((await open()).status, 400)
+  for (const tab of [first, second]) assert.equal((await send(tab, 'http://localhost/api/resume')).status, 200)
+  const result = await open()
+  assert.equal(result.status, 200)
+  const { token } = (await result.json()) as { token: string }
+  const read = (tab: string) =>
+    send(tab, `${path}/plugins/trusted/data`, {
+      token,
+      revision: chat.revision,
+      op: 'messages.read',
+      args: { limit: 1 },
+    })
+  const select = (tab: string, id: number | null) => send(tab, 'http://localhost/api/worlds/1/select', { chat: id })
+  assert.equal((await read(second)).status, 400)
+  assert.equal((await select(second, null)).status, 200)
+  assert.equal((await read(first)).status, 200)
+  assert.equal((await select(first, null)).status, 200)
+  assert.equal((await select(first, chat.id)).status, 200)
+  assert.equal((await read(first)).status, 400)
+  assert.equal((await open()).status, 200)
+})

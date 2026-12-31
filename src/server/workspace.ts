@@ -1,5 +1,7 @@
 import { Hono } from 'hono'
+import { z } from 'zod'
 import type { ChatStore } from '../chats/store.ts'
+import { ChatViews, resumeTarget } from '../chats/views.ts'
 import { translator } from '../i18n/index.ts'
 import { createBookImports } from '../imports/books.ts'
 import { createCardImports } from '../imports/cards.ts'
@@ -18,6 +20,7 @@ import { groupRoutes } from './groups.ts'
 import { limitBody, reportErrors } from './http.ts'
 import { imageRoutes } from './image-tasks.ts'
 import { mediaRoutes } from './images.ts'
+import { id, rev } from './input.ts'
 import { loreRoutes } from './lore.ts'
 import { macroRoutes } from './macros.ts'
 import { playRoutes } from './play.ts'
@@ -46,6 +49,7 @@ export function createWorkspace(store: ChatStore, downloader = createDownloader(
   const app = new Hono()
   const t = translator(() => store.preferences.read().language)
   const jobs = new Generations(store, t)
+  const views = new ChatViews(store)
   const warmup = createWarmup(store)
   const auth = new LoginManager(t, store.catalog)
   const plugins = new PluginHost(store, t, () => jobs.pendingRuns())
@@ -54,6 +58,11 @@ export function createWorkspace(store: ChatStore, downloader = createDownloader(
   const panels = new PanelSessions(plugins, store, (chat) => jobs.assertIdle(chat))
   const services = { store, jobs, auth, t, cardImports, bookImports, panels }
   reportErrors(app, t, store.catalog.redactKeys)
+  const tabKey = z.string().regex(/^(?:[0-9a-f-]{36}:)?[a-f0-9]{32}$/)
+  app.use('/api/*', (c, next) => {
+    const tab = c.req.header('x-nobot-tab')
+    return tab === undefined ? next() : views.run(tabKey.parse(tab), next)
+  })
   // Register bounded binary uploads before applying the standard workspace limit.
   const closeImports = tavernImportRoutes(app, services)
   cardImportRoutes(app, services)
@@ -63,7 +72,22 @@ export function createWorkspace(store: ChatStore, downloader = createDownloader(
   // Resume with the current page and participant summaries. Defer images and other chats until requested.
   app.get('/api/resume', async (c) => {
     const run = c.req.header('x-nobot-run')
-    const view = await resumeView(services, c.req.raw.signal, run, c.req.header('x-nobot-display'))
+    const world = c.req.header('x-nobot-world')
+    const prior =
+      world === undefined
+        ? undefined
+        : {
+            worldId: id.parse(Number(world)),
+            chatId: rev.parse(Number(c.req.header('x-nobot-chat'))) || null,
+          }
+    const target = resumeTarget(store, prior)
+    const cursor = target.cursor
+    if (cursor && !run && !jobs.current(cursor)) {
+      const stamp = `"${cursor.worldId}:${cursor.id}:${cursor.revision}"`
+      c.header('ETag', stamp)
+      if (c.req.header('if-none-match') === stamp) return c.body(null, 304)
+    }
+    const view = await resumeView(services, c.req.raw.signal, run, c.req.header('x-nobot-display'), target)
     if (!run && !jobs.pendingRuns().length) warmup.schedule(view.chat?.cursor)
     return c.json(view)
   })
@@ -94,6 +118,7 @@ export function createWorkspace(store: ChatStore, downloader = createDownloader(
     async close() {
       warmup.close()
       stopImages()
+      views.close()
       panels.close()
       await Promise.all([jobs.close(), auth.stop(), store.files.drain()])
       await closeImports()

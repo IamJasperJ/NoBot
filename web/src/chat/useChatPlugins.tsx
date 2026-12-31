@@ -44,7 +44,6 @@ type Props = Pick<PanelProps, 'notify' | 'onError'> & {
   buffer: DraftBuffer
   background: (url: string) => void
   refreshChat: () => Promise<void>
-  running: boolean
   actors: Chat['members']
   disabled: boolean
   upload: ReturnType<typeof useImageUpload>
@@ -61,7 +60,6 @@ export function useChatPlugins({
   setModal,
   buffer,
   background,
-  running,
   refreshChat,
 }: Props) {
   const t = useT()
@@ -74,7 +72,7 @@ export function useChatPlugins({
   )
   const plugins = useData<PluginView[]>('/plugins', 30_000)
   const pluginRequest = useRef<AbortController | null>(null)
-  const pictures = useGeneratedImages(chat, plugins.data, setModal, disabled, onError, background, running)
+  const pictures = useGeneratedImages(chat, plugins.data, setModal, disabled, onError, background)
   useEffect(() => () => pluginRequest.current?.abort(), [])
   function close() {
     pluginRequest.current?.abort()

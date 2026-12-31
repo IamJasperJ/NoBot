@@ -54,8 +54,37 @@ async function chat(t) {
     const { chat } = await (await apiFetch(`${base}/api/resume`)).json()
     return chat.messages.map((message) => message.content)
   }
-  return { page, base, post, cursor, calls, draft, submit, partial, saved, send, complete, transcript }
+  const append = (content) => chunk(stream, { content })
+  return { page, base, post, cursor, calls, draft, submit, partial, saved, send, append, complete, transcript }
 }
+
+test('A long stream preserves a selected passage and renders multiline Markdown once committed', async (t) => {
+  const { page, base, send, partial, append, complete, transcript } = await chat(t)
+  await page.goto(base)
+  await send('Read')
+  await partial.waitFor()
+  const passage = 'first line\n'.repeat(300)
+  const first = `\n\n\`\`\`text\n${passage}`
+  const second = 'last line\n```\n\n**Final**'
+  append(first)
+  await page.waitForFunction(
+    (expected) => document.querySelector('.stream .prose')?.textContent === expected,
+    `streamed${first}`,
+  )
+  await partial.locator('.prose').evaluate((node) => {
+    const selection = window.getSelection()
+    selection.setBaseAndExtent(node.firstChild, 0, node.firstChild, 8)
+  })
+  append(second)
+  await page.waitForFunction(() => document.querySelector('.stream .prose')?.textContent.endsWith('**Final**'))
+  assert.equal(await page.evaluate(() => window.getSelection().toString()), 'streamed')
+  complete()
+  const prose = page.locator('article[data-author="assistant"][data-id] .prose').last()
+  await prose.locator('strong').waitFor()
+  assert.equal(await prose.locator('strong').innerText(), 'Final')
+  assert.equal(await prose.locator('pre code').textContent(), `${passage}last line\n`)
+  assert.deepEqual(await transcript(), ['Read', `streamed${first}${second} answer`])
+})
 
 test('A streamed turn persists once and cancelled or failed requests keep the original input', {
   timeout: 45000,

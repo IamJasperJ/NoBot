@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { DomainError } from '../i18n/index.ts'
 import { worldRules } from '../worlds/world.ts'
 import { segments } from './branch-path.ts'
+import { invalidateHistory } from './history-effects.ts'
 import { localReply, packReply } from './message.ts'
 import type { MessageWriter } from './message-writer.ts'
 import type { ChatParticipant } from './participant.ts'
@@ -60,10 +61,11 @@ export function openingAt(db: DatabaseSync, chat: ChatCursor, anchor: number) {
 }
 
 export function replaceOpening(db: DatabaseSync, anchor: number, source: string, text: string) {
-  const row = db.prepare('SELECT created_at FROM messages WHERE id=?').get(anchor)
+  const row = db.prepare('SELECT chat_id,content,created_at FROM messages WHERE id=?').get(anchor)
   if (!row) throw new DomainError('INVALID_GREETING')
   const { transcript } = packReply([localReply(text, Number(row.created_at))])
   db.prepare('UPDATE messages SET content=? WHERE id=?').run(text, anchor)
+  if (text !== row.content) invalidateHistory(db, Number(row.chat_id), { kind: 'edit', id: anchor })
   db.prepare('UPDATE reply_steps SET transcript=? WHERE message_id=?').run(transcript, anchor)
   db.prepare('UPDATE message_greetings SET source=? WHERE message_id=?').run(source, anchor)
 }

@@ -64,7 +64,7 @@ export function SummaryEditor({
       {data?.needsReview && !stale && (
         <div role="status">
           <strong>{t('待复核的摘要')}</strong>
-          <p>{t('附件已变更，旧摘要已暂停发送给模型。请核对后确认原文、编辑保存或重新生成摘要。')}</p>
+          <p>{t('聊天内容已变更，旧摘要已暂停发送给模型。请核对后确认原文、编辑保存或重新生成摘要。')}</p>
         </div>
       )}
       {draft && <strong>{t('待确认的摘要')}</strong>}

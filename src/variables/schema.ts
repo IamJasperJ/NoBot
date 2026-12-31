@@ -54,18 +54,6 @@ export const variableSchema = `
     DELETE FROM variable_json WHERE chat_id=OLD.chat_id AND anchor=coalesce(OLD.message_id,0)
       AND actor=coalesce(OLD.character_id,'') AND name=OLD.name;
   END;
-  -- Editing or hiding text invalidates dependent automatic writes. Continuing a reply does not count as an edit.
-  CREATE TRIGGER IF NOT EXISTS reset_variable_writes AFTER UPDATE OF edited_at,excluded ON messages
-  WHEN (OLD.content<>NEW.content OR OLD.excluded<>NEW.excluded) AND EXISTS (
-    SELECT 1 FROM variable_changes WHERE chat_id=NEW.chat_id AND message_id>=NEW.id AND generated
-  )
-  BEGIN
-    DELETE FROM variable_changes WHERE chat_id=NEW.chat_id AND generated AND message_id IN (
-      WITH RECURSIVE affected(id) AS (
-        SELECT NEW.id UNION ALL SELECT m.id FROM messages m JOIN affected a ON m.parent_id=a.id WHERE m.chat_id=NEW.chat_id
-      ) SELECT id FROM affected
-    );
-  END;
 `
 
 export const variableValue = z.string().max(4000)

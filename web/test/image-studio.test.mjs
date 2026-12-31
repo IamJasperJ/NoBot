@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { answer } from './confirmation.mjs'
 import { fixture } from './fixture.mjs'
 
-async function studio(root) {
+async function studio(root, tool = false) {
   const dir = join(root, 'studio')
   await mkdir(dir)
   const input = {
@@ -29,7 +29,11 @@ async function studio(root) {
   await writeFile(join(dir, 'manifest.json'), JSON.stringify(manifest))
   await writeFile(
     join(dir, 'index.mjs'),
-    `export function activate({ action, saveImage, sleep }) {
+    `export function activate({ action, saveImage, sleep, hooks }) {
+      if (${tool}) hooks.registerImageTool('draw', {
+        name: 'draw', description: 'Draw a picture', parameters: { type: 'object', properties: {} },
+        execute: () => '日落'
+      })
       async function draw({ input, signal }) {
         await sleep(input === '停止测试' ? 6000 : 600, signal)
         if (input === '失败测试') return 'HTTP 400'
@@ -213,4 +217,49 @@ test('Stopping an image task leaves no generated image after reload', async (t) 
   assert.equal(await button('停止等待').count(), 0)
   assert.equal(await tasks.locator('img').count(), 0)
   assert.equal(requests.length, 1)
+})
+
+test('Image tools refresh the feed on submission without polling during text generation', {
+  timeout: 30000,
+}, async (t) => {
+  const pending = [Promise.withResolvers(), Promise.withResolvers()]
+  let calls = 0
+  const { page, base, post } = await fixture(
+    t,
+    (_, res) => {
+      pending[calls++].resolve((delta, finish_reason) => {
+        const packet = { choices: [{ index: 0, delta: { role: 'assistant', ...delta }, finish_reason }] }
+        res
+          .writeHead(200, { 'content-type': 'text/event-stream' })
+          .end(`data: ${JSON.stringify(packet)}\n\ndata: [DONE]\n\n`)
+      })
+    },
+    (root) => studio(root, true),
+  )
+  await post('/plugins/studio', { revision: 0, enabled: true, values: {} }, 'PUT')
+  await post('/worlds/1/chats', { roster: { actors: [], muted: [] }, options: { model: 'compatible/test' } })
+  let loads = 0
+  page.on('request', (req) => {
+    if (req.url().endsWith('/generated-images')) loads++
+  })
+  const initial = page.waitForResponse('**/generated-images')
+  await page.goto(base)
+  await initial
+  await page.getByLabel('消息草稿').fill('Draw it')
+  await page.getByRole('button', { name: '发送', exact: true }).click()
+  const send = await pending[0].promise
+  const before = loads
+  await new Promise((resolve) => setTimeout(resolve, 1400))
+  assert.equal(loads, before)
+  const feed = page.waitForResponse('**/generated-images')
+  send(
+    { tool_calls: [{ index: 0, id: 'tool_1', type: 'function', function: { name: 'draw', arguments: '{}' } }] },
+    'tool_calls',
+  )
+  const data = await (await feed).json()
+  assert.equal((data.tasks[0] ?? data.images[0]?.rounds[0])?.origin, 'tool')
+  const finish = await pending[1].promise
+  finish({ content: 'Picture ready' }, 'stop')
+  await page.locator('#chat article[data-id] .prose').filter({ hasText: 'Picture ready' }).waitFor()
+  await page.locator('#chat .image-task img').first().waitFor()
 })

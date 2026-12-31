@@ -1,4 +1,5 @@
-import type { QueryClient } from '@tanstack/react-query'
+import { type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useEffectEvent } from 'react'
 import { chatPageSize, type Progress } from '../../../shared/generation.ts'
 import type { resumeView } from '../../../src/server/chats.ts'
 import { type Chat, request, type World } from '../api.ts'
@@ -48,24 +49,68 @@ export function mergeTurn(base: Resume, response: Response): Resume | undefined 
   return { worldId, chat: { ...chat, messages: [...prefix, ...chat.messages].slice(-chatPageSize) } }
 }
 
+export function useResume() {
+  const cache = useQueryClient()
+  return useQuery({
+    queryKey: key,
+    queryFn: ({ signal }) =>
+      request<Resume>('/resume', 'GET', undefined, signal, { position: cache.getQueryData<Resume>(key) }),
+  })
+}
+
+// A foreground check never replaces a newer selection, in-progress edit or stream refresh.
+export function useTabSync(busy: boolean, onError: (error: unknown) => void) {
+  const cache = useQueryClient()
+  const check = useEffectEvent(async (signal: AbortSignal) => {
+    const base = cache.getQueryData<Resume>(key)
+    if (busy || !base || cache.isFetching({ queryKey: key })) return
+    const cursor = base.chat?.cursor
+    const next = await request<Resume>('/resume', 'GET', undefined, signal, {
+      position: base,
+      cached: cursor ? { stamp: `${cursor.worldId}:${cursor.id}:${cursor.revision}`, value: base } : undefined,
+    })
+    if (signal.aborted || cache.getQueryData(key) !== base || cache.isFetching({ queryKey: key }) || next === base)
+      return
+    if (next.worldId !== base.worldId) await loadDestination(cache, next.worldId)
+    if (signal.aborted || cache.getQueryData(key) !== base) return
+    cache.setQueryData(key, next)
+    await invalidate(cache, ['app', 'world', 'history', 'messages'])
+  })
+  const fail = useEffectEvent(onError)
+  useEffect(() => {
+    let pending: AbortController | undefined
+    function changed() {
+      pending?.abort()
+      if (document.hidden) return
+      const attempt = new AbortController()
+      pending = attempt
+      void check(attempt.signal).catch((error) => {
+        if (!attempt.signal.aborted) fail(error)
+      })
+    }
+    document.addEventListener('visibilitychange', changed)
+    return () => {
+      pending?.abort()
+      document.removeEventListener('visibilitychange', changed)
+    }
+  }, [])
+}
+
 export async function syncRun(cache: QueryClient, current: Chat, run?: Progress) {
   const base = cache.getQueryData<Resume>(key)
   if (!base?.chat || base.chat.cursor.id !== current.cursor.id) return
   const incremental = run?.saved && run.phase === 'completed'
   await cache.cancelQueries({ queryKey: key, exact: true })
-  const response = await request<Response>(
-    '/resume',
-    'GET',
-    undefined,
-    undefined,
-    incremental ? { run: run.id, display: base.chat.messages.at(-1)?.displayRevision } : undefined,
-  )
+  const response = await request<Response>('/resume', 'GET', undefined, undefined, {
+    position: base,
+    ...(incremental && { run: run.id, display: base.chat.messages.at(-1)?.displayRevision }),
+  })
   let next = mergeTurn(base, response)
   // A later selection or mutation owns the cache. Read a full page only if this chat is still current.
   const latest = cache.getQueryData<Resume>(key)
   if (latest?.chat?.cursor.id !== current.cursor.id) return
   if (!next || latest !== base) {
-    next = await request<Resume>('/resume')
+    next = await request<Resume>('/resume', 'GET', undefined, undefined, { position: base })
     if (cache.getQueryData(key) !== latest) return
   }
   cache.setQueryData(key, next)

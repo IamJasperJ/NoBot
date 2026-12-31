@@ -65,19 +65,34 @@ export class ApiError extends Error {
 export function chatPath({ cursor }: Chat) {
   return `/worlds/${cursor.worldId}/chats/${cursor.id}`
 }
+// A fresh document opens the account default. Reloads and cloned tabs never share a live panel grant.
+const tab = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')
+interface ReadOptions {
+  run?: string
+  display?: number | string
+  position?: { worldId: number; chat: Chat | null }
+}
+
 export async function sendRequest(
   path: string,
   method = 'GET',
   data?: unknown,
   signal?: AbortSignal,
-  options?: { run?: string; display?: number | string; cached?: { stamp: number } },
+  options?: ReadOptions & { cached?: { stamp: number | string } },
 ): Promise<Response> {
   const headers = new Headers()
+  if (options?.position) {
+    headers.set('X-NoBot-World', String(options.position.worldId))
+    headers.set('X-NoBot-Chat', String(options.position.chat?.cursor.id ?? 0))
+  }
   if (options?.run) headers.set('X-NoBot-Run', options.run)
   if (options?.display !== undefined) headers.set('X-NoBot-Display', String(options.display))
   if (options?.cached) headers.set('If-None-Match', `"${options.cached.stamp}"`)
   const session = currentSession()
-  if (session) headers.set('X-NoBot-Session', session.id)
+  if (session) {
+    headers.set('X-NoBot-Session', session.id)
+    headers.set('X-NoBot-Tab', tab)
+  }
   if (method !== 'GET') headers.set('X-NoBot', '1')
   if (data !== undefined && !(data instanceof Blob)) headers.set('Content-Type', 'application/json')
   const response = await fetch(`/api${path}`, {
@@ -101,7 +116,7 @@ export async function request<T>(
   method = 'GET',
   data?: unknown,
   signal?: AbortSignal,
-  options?: { run?: string; display?: number | string; cached?: { stamp: number; value: T } },
+  options?: ReadOptions & { cached?: { stamp: number | string; value: T } },
 ): Promise<T> {
   const response = await sendRequest(path, method, data, signal, options)
   if (response.status === 304 && options?.cached) return options.cached.value

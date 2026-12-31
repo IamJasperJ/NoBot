@@ -34,7 +34,6 @@ export function useGeneratedImages(
   disabled: boolean,
   onError: PanelProps['onError'],
   background: (url: string) => void,
-  running: boolean,
 ) {
   const t = useT()
   const confirm = useConfirm()
@@ -58,8 +57,7 @@ export function useGeneratedImages(
       )
       return { tasks: update.tasks, images: update.images ?? prev.data.images }
     },
-    refetchInterval: ({ state }) =>
-      state.data?.tasks.some(active) || (running && plugins?.some((p) => p.active && p.imageTool)) ? 1000 : false,
+    refetchInterval: ({ state }) => (state.data?.tasks.some(active) ? 1000 : false),
     gcTime: 0,
   })
   const waiting = useRef(new Map<string, string | undefined>())

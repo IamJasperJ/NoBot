@@ -39,7 +39,8 @@ interface Options extends Pick<PanelProps, 'onError'> {
 export function useRun({ chat, autoSwipe, buffer, onSettled, onDraft, onError }: Options) {
   const cache = useQueryClient()
   const t = useT()
-  const base = `${chatPath(chat)}/runs`
+  const chatUrl = chatPath(chat)
+  const base = `${chatUrl}/runs`
   const { worldId, id: chatId, revision } = chat.cursor
   const [run, setRun] = useState<Run | null>(() => (chat.run ? { stage: 'active', progress: chat.run } : null))
   const progress = run && run.stage !== 'starting' ? run.progress : null
@@ -209,6 +210,7 @@ export function useRun({ chat, autoSwipe, buffer, onSettled, onDraft, onError }:
     const path = `${base}/${id}`
     const controller = new AbortController()
     const { signal } = controller
+    let imageRevision = 0
     let source: EventSource
     let stream: LiveText | undefined
     let frame = 0,
@@ -228,6 +230,11 @@ export function useRun({ chat, autoSwipe, buffer, onSettled, onDraft, onError }:
     function accept(run: Progress) {
       if (run.id !== id || run.chatId !== chatId || run.worldId !== worldId)
         return end(undefined, new Error(t('任务与会话不匹配。')))
+      if (run.imageRevision && run.imageRevision > imageRevision) {
+        imageRevision = run.imageRevision
+        const queryKey = [`${chatUrl}/generated-images`]
+        void cache.cancelQueries({ queryKey }).then(() => cache.invalidateQueries({ queryKey }))
+      }
       if (run.phase !== 'writing') return end(run)
       lifecycle.current?.snapshot(run)
       // The new snapshot already includes previous deltas; the server remains the source of truth for tool round trips and stream recovery.
@@ -271,7 +278,7 @@ export function useRun({ chat, autoSwipe, buffer, onSettled, onDraft, onError }:
     }
     connect()
     return close
-  }, [id, base, chatId, worldId, t])
+  }, [id, base, chatId, worldId, t, cache, chatUrl])
   // The pending operation and reconnect snapshot refer to the same node being replaced; if it was not saved, restore the previous version with the sync state.
   const operation = run?.stage === 'starting' ? run.operation : progress?.operation
   const offset = chat.run?.id === progress?.id ? (chat.run?.completedReplies ?? 0) : 0

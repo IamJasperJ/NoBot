@@ -13,6 +13,7 @@ import {
   promptPermissions,
 } from '../../shared/plugins.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
+import { currentView } from '../chats/views.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { pluginData } from './data.ts'
 import type { PluginHost } from './host.ts'
@@ -30,6 +31,7 @@ type Grant = {
   history?: HistoryReceipt
   expires: number
   lifetime: AbortController
+  view?: AbortSignal
 }
 const ttl = 30 * 60 * 1000
 function denied(): never {
@@ -59,7 +61,7 @@ export class PanelSessions {
     this.store = store
     this.assertIdle = assertIdle
     const selection = store.hooks.on('chat.selected', ({ worldId, chatId }) => {
-      for (const [key, g] of this.grants) if (g.world !== worldId || g.chat !== chatId) this.drop(key)
+      for (const [key, g] of this.grants) if (!g.view && (g.world !== worldId || g.chat !== chatId)) this.drop(key)
     })
     const changed = store.hooks.on('chat.changed', ({ worldId, chatId, change }) => {
       if (!this.grants.size || (change !== 'configured' && change !== 'participants')) return
@@ -78,6 +80,11 @@ export class PanelSessions {
     for (const token of this.grants.keys()) this.drop(token)
   }
   private selected(chat: ChatCursor) {
+    const tab = currentView()
+    if (tab) {
+      if (tab.lifetime.signal.aborted || tab.target?.worldId !== chat.worldId || tab.target.chatId !== chat.id) denied()
+      return
+    }
     if (this.store.worlds.selectedId() !== chat.worldId || this.store.selectedChatId(chat.worldId) !== chat.id) denied()
   }
   open(chat: ChatCursor, id: string, version: number, permissions: DataPermission[], preset?: string) {
@@ -94,7 +101,11 @@ export class PanelSessions {
     if (!permissions.length || permissions.some((op) => !panel.permissions?.includes(op)) || this.grants.size >= 128)
       denied()
     const token = randomUUID()
+    const view = currentView()?.lifetime.signal
+    const lifetime = new AbortController()
+    view?.addEventListener('abort', () => this.drop(token), { once: true, signal: lifetime.signal })
     this.grants.set(token, {
+      view,
       id,
       version,
       world: chat.worldId,
@@ -102,14 +113,15 @@ export class PanelSessions {
       signal,
       preset,
       permissions: new Set(permissions),
-      lifetime: new AbortController(),
+      lifetime,
       expires: now + ttl,
     })
     return { token }
   }
   revoke(token: string, world: number, chat: number, id: string) {
     const g = this.grants.get(token)
-    if (g && (g.id !== id || g.world !== world || g.chat !== chat)) denied()
+    if (g && (g.view !== currentView()?.lifetime.signal || g.id !== id || g.world !== world || g.chat !== chat))
+      denied()
     this.drop(token)
   }
   private drop(token: string) {
@@ -121,6 +133,7 @@ export class PanelSessions {
     const g = this.grants.get(token)
     if (
       !g ||
+      g.view !== currentView()?.lifetime.signal ||
       g.signal.aborted ||
       g.expires <= Date.now() ||
       !g.permissions.has(permission) ||

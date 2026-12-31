@@ -126,7 +126,6 @@ export default function ChatView({
     setModal,
     buffer,
     background,
-    running: run.busy,
     refreshChat,
   })
   const { pictures, close } = plugins

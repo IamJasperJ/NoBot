@@ -1,6 +1,7 @@
 import type { Hono } from 'hono'
 import { z } from 'zod'
 import { candidateIds } from '../characters/persona-candidates.ts'
+import { currentView } from '../chats/views.ts'
 import { Conflict } from '../i18n/index.ts'
 import { worldRules } from '../worlds/world.ts'
 import { id, input, key, override, rev, type Services, uuid, world, worldId } from './input.ts'
@@ -8,12 +9,15 @@ import { id, input, key, override, rev, type Services, uuid, world, worldId } fr
 export function worldView({ store }: Services, id: number) {
   const rules = worldRules(id)
   const atlas = rules.isDefault ? null : store.atlas.view(id)
+  const target = currentView()?.target
+  const selectedChatId = target?.worldId === id ? target.chatId : store.selectedChatId(id)
+  if (atlas) atlas.current = selectedChatId
   return {
     atlas,
     world: store.worlds.get(id),
     rules,
     cast: store.cast.list(id),
-    selectedChatId: atlas ? atlas.current : store.selectedChatId(id),
+    selectedChatId,
     promptPreset: store.prompts.worldPreset(id),
   }
 }
@@ -30,12 +34,16 @@ export function worldRoutes(app: Hono, services: Services) {
       store.activate(entry.id)
       return entry
     })
+    currentView()?.select({ worldId: result.id, chatId: null })
     return c.json(result, 201)
   })
   app.get('/api/worlds/:world', (c) => c.json(worldView(services, worldId(c))))
   app.post('/api/worlds/:world/select', async (c) => {
     const body = await input(c, z.strictObject({ chat: id.nullable().optional() }))
-    store.activate(worldId(c), body.chat)
+    const world = worldId(c)
+    store.activate(world, body.chat)
+    // Selection is a tab action even if another tab has already set the account default.
+    currentView()?.select({ worldId: world, chatId: store.selectedChatId(world) })
     return c.json({ ok: true })
   })
   app.patch('/api/worlds/:world', async (c) => {

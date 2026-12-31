@@ -289,3 +289,21 @@ test('Assignments in rejected and omitted lore do not commit and template grants
   await session.ask(model, 'go')
   assert.deepEqual(store.variables.read(session.currentChat!).entries, [])
 })
+
+test('Continuation preserves earlier writes, marks the summary for review and later edits invalidate automatic state', async (t) => {
+  const { store, mock, a } = setup(t)
+  const chat = store.start(1, { actors: [a.id], muted: [] })
+  const session = new ChatSession(store, store.variables.update(chat, { macros: false, tools: true }))
+  mock.setResponses([write('rain'), say('First'), say(' more')])
+  await session.ask(model, 'Look')
+  const initial = store.play.saveSummary(session.currentChat!, 'Before the continuation')
+  const next = new ChatSession(store, initial)
+  await next.extend(model)
+  const extended = next.currentChat!
+  assert.equal(extended.leaf, initial.leaf)
+  assert.deepEqual(store.variables.read(extended).entries, [shared('rain')])
+  assert.partialDeepStrictEqual(store.play.summary(extended), { text: 'Before the continuation', needsReview: true })
+  assert.doesNotMatch(JSON.stringify(next.preview(model, ask).messages), /Before the continuation/)
+  const changed = store.edit(extended, extended.leaf!, 'Changed', false).cursor
+  assert.deepEqual(store.variables.read(changed).entries, [])
+})

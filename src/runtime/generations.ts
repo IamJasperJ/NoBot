@@ -220,6 +220,12 @@ export class Generations {
     return run && this.jobs.has(run.state.id) ? run.state : undefined
   }
 
+  // The tool-end snapshot publishes the increment. Reconnects see the latest revision too.
+  imageQueued(chat: ChatCursor) {
+    const state = this.current(chat)
+    if (state?.phase === 'writing') state.imageRevision = (state.imageRevision ?? 0) + 1
+  }
+
   assertIdle(chat: ChatCursor) {
     if (this.active.has(chat.id)) throw new Conflict('CHAT_BUSY')
     if (this.store.files.removing(chat)) throw new Conflict('HISTORY_WRITE_BUSY')

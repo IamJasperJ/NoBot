@@ -147,6 +147,20 @@ interface PluginProfiles {
 
 `resources.profileSet` 保存账号及插件独立的强类型预设，每个插件最多 100 份，值合计不超过 2 MiB。JSON 交换格式为 `{"name":"名称","values":{...}}`，键集合须与声明一致。选择或导入只修改草稿。另存、覆盖、重命名和删除会立即保存，取消表单不会撤销这些操作。旧版 `resources.profiles` 继续使用字符串字段，两者互斥，不自动迁移。插件升级后不再匹配的预设不返回旧内容。
 
+### Web 端按需读取
+
+| 操作 | 返回内容 |
+| --- | --- |
+| `GET /api/plugins/:id/profiles` | 只返回 `ProfileSummary[]`，不读取预设正文 |
+| `GET /api/plugins/:id/profiles/:profileId` | 只读取一条，记录不存在返回 `null`，已不兼容的记录返回摘要、空 `values` 和 `incompatible: true` |
+| `POST /api/plugins/:id/profiles` | `create`、`update` 仅返回变动条目的摘要，`remove` 返回 `null` |
+
+更新和删除须提交列表中的 `id`、`revision`。发现版本冲突时刷新列表，不覆盖草稿。选择预设期间若目标字段发生修改，整组更新会被拒绝，其他字段的编辑会保留。取消草稿或离开当前编辑器后，迟到的结果不会重新激活旧草稿。
+
+### 文件操作
+
+正在被已保存配置引用的文件不可直接重命名或删除。要更换文件名，先另存为新文件，再保存新的配置选择，最后可删除原文件。取消配置草稿不会删除另存的文件，也不会破坏原有引用。同一个插件的配置保存和文件写操作互斥，操作冲突时返回 409。
+
 文件资源继续声明 `resources.document` 指向普通文本字段。可另加 `"file":{"label":"模板","extension":".txt"}`。已启用时文件选择器替代普通输入，支持手填、读取、编辑、导入、下载、重命名和删除。若声明了扩展名，只允许对应类型的单个文件名。读取须返回 `{text,version}`。插件处理 `write`、`rename` 和 `remove` 时必须原子校验版本，缺少版本的写入只能创建新文件。发生冲突请返回 `{error:"..."}`，宿主保留草稿。文件写入与插件配置保存相互独立。
 
 接口定义见 [共享配置声明](../shared/plugin-form.ts)，示例测试见 [浏览器交互](../web/test/plugin-form.test.mjs) 和 [后端校验](../test/plugin-form.test.ts)。

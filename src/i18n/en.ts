@@ -81,6 +81,10 @@ export const errors = {
     'Each plugin can store up to 100 profiles and 2 MiB in total.',
   ],
   PLUGIN_CONFIG: ['插件配置与字段定义不匹配。', 'The plugin configuration does not match its declared fields.'],
+  PLUGIN_DOCUMENT_IN_USE: [
+    '已保存的插件配置正在使用此文件。请先切换文件并保存配置。',
+    'The saved plugin configuration references this file. Select a different file and save the settings first.',
+  ],
   IMAGE_TASK_BUSY: ['绘图任务正在进行，请稍后重试。', 'Image generation is in progress. Try again shortly.'],
   PLUGIN_BUSY: ['插件状态正在变更，请稍后重试。', 'The plugin is changing state. Try again shortly.'],
   PLUGIN_FAILED: [

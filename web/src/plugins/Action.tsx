@@ -131,9 +131,10 @@ export function ActionContent({ panel, path, actors, submit, cancel, save, refin
   const patch = (next: PluginValues) => {
     if (!Object.keys(next).every((key) => input?.overrides?.includes(key))) {
       fail(t('操作超出字段范围，未修改设置。'))
-      return
+      return false
     }
     change((current) => ({ ...current, ...next }))
+    return true
   }
   const visibleFields = plugin.settings.filter(
     (f): f is Exclude<PluginSetting, { type: 'secret' }> =>

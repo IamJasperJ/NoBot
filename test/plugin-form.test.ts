@@ -99,10 +99,16 @@ test('Profile writes are typed, scoped per account and plugin, and protected by 
   const create = { op: 'create', name: 'A', values }
   const res = await call(create)
   assert.equal(res.status, 200)
-  const [saved] = first.plugins.profiles('example')
-  assert.deepEqual(saved!.values, values)
-  assert.deepEqual(other.plugins.profiles('example'), [])
-  assert.deepEqual(first.plugins.profiles('second'), [])
+  const summary = (await res.json()) as { id: string; revision: number; name: string }
+  assert.deepEqual(Object.keys(summary).sort(), ['id', 'name', 'revision'])
+  const url = 'http://localhost/api/plugins/example/profiles'
+  assert.deepEqual(await (await first.app.request(url)).json(), [summary])
+  const get = async () => (await first.app.request(`${url}/${summary.id}`)).json()
+  const saved = { ...summary, values }
+  assert.deepEqual(await get(), saved)
+  assert.equal(await (await other.app.request(`${url}/${summary.id}`)).json(), null)
+  assert.deepEqual(other.plugins.profiles('example').list(), [])
+  assert.deepEqual(first.plugins.profiles('second').list(), [])
   assert.equal((await call(create)).status, 409)
   for (const patch of [
     { auto: true },
@@ -114,11 +120,16 @@ test('Profile writes are typed, scoped per account and plugin, and protected by 
   ]) {
     assert.equal((await call({ ...create, name: 'invalid', values: { ...values, ...patch } })).status, 400)
   }
-  assert.equal((await call({ ...saved, op: 'update', name: 'B' })).status, 200)
+  assert.deepEqual(await (await call({ ...saved, op: 'update', name: 'B' })).json(), {
+    ...summary,
+    name: 'B',
+    revision: 2,
+  })
   const remove = { op: 'remove', id: saved!.id, revision: saved!.revision }
   assert.equal((await call(remove)).status, 409)
-  assert.equal((await call({ ...remove, revision: 2 })).status, 200)
-  assert.deepEqual(first.plugins.profiles('example'), [])
+  assert.equal(await (await call({ ...remove, revision: 2 })).json(), null)
+  assert.equal(await get(), null)
+  assert.deepEqual(first.plugins.profiles('example').list(), [])
 })
 
 test('Discovery forwards only the declared draft fields and rejects stale revisions and unrelated groups', async (t) => {

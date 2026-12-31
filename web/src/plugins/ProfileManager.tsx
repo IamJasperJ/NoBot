@@ -1,7 +1,13 @@
 import { faDownload, faFloppyDisk, faPen, faPlus, faRotate, faTrash, faUpload } from '@fortawesome/free-solid-svg-icons'
 import { useQueryClient } from '@tanstack/react-query'
-import { useRef, useState } from 'react'
-import { matchesProfile, type ProfileWrite, profileData, type SavedProfile } from '../../../shared/plugin-form.ts'
+import { useLayoutEffect, useRef, useState } from 'react'
+import {
+  matchesProfile,
+  type ProfileSummary,
+  type ProfileWrite,
+  profileData,
+  type SavedProfile,
+} from '../../../shared/plugin-form.ts'
 import type { PluginValues, PluginView } from '../../../shared/plugins.ts'
 import { request, useData } from '../api.ts'
 import { useConfirm } from '../Confirm.tsx'
@@ -18,7 +24,7 @@ export function ProfileManager({
 }: {
   plugin: PluginView
   values: PluginValues
-  patch: (next: PluginValues) => void
+  patch: (next: PluginValues) => boolean
   readOnly?: boolean
 }) {
   const t = useT()
@@ -27,15 +33,62 @@ export function ProfileManager({
   const file = useRef<HTMLInputElement>(null)
   const { keys, label } = plugin.resources!.profileSet!
   const path = `/plugins/${plugin.id}/profiles`
-  const { data: list = [], error, refetch } = useData<Entry[]>(path)
+  const { data: list = [], error, refetch } = useData<ProfileSummary[]>(path)
   const [selected, select] = useState<Entry>()
   const [name, rename] = useState('')
   const [failure, fail] = useState('')
   const [busy, wait] = useState(false)
   const current = Object.fromEntries(keys.map((k) => [k, values[k]!]))
-  const changed = selected && keys.some((k) => selected.values[k] !== values[k])
+  const changed = selected && !selected.incompatible && keys.some((k) => selected.values[k] !== values[k])
   const stale = selected && !list.some((row) => row.id === selected.id && row.revision === selected.revision)
   const valid = matchesProfile(plugin.settings, keys, current)
+  const pending = useRef<AbortController | null>(null)
+  const latest = useRef(values)
+  useLayoutEffect(() => {
+    latest.current = values
+  }, [values])
+  useLayoutEffect(() => () => pending.current?.abort(), [plugin.id, plugin.revision])
+  const conflict = t('预设已变更或不兼容，请刷新检查。')
+  async function apply(source: File | ProfileSummary | undefined) {
+    fail('')
+    if (!source) {
+      select(undefined)
+      rename('')
+      return
+    }
+    const controller = new AbortController()
+    pending.current = controller
+    wait(true)
+    try {
+      let saved: Entry | undefined
+      let data: Pick<Entry, 'name' | 'values'>
+      if (source instanceof File) {
+        data = profileData.parse(await readJSON(source, t))
+      } else {
+        const detail = await request<Entry | null>(`${path}/${source.id}`, 'GET', undefined, controller.signal)
+        if (!detail || detail.revision !== source.revision) return fail(conflict)
+        saved = detail
+        data = detail
+      }
+      if (controller.signal.aborted) return
+      if (!saved?.incompatible) {
+        if (!matchesProfile(plugin.settings, keys, data.values))
+          return fail(source instanceof File ? t('预设格式或字段无效。') : conflict)
+        if (keys.some((k) => latest.current[k] !== values[k]) || !patch(data.values)) return fail(conflict)
+      }
+      select(saved)
+      rename(data.name)
+    } catch (error) {
+      if (!controller.signal.aborted)
+        fail(source instanceof File ? t('预设格式或字段无效。') : (error as Error).message)
+    } finally {
+      if (pending.current === controller) {
+        pending.current = null
+        wait(false)
+      }
+    }
+  }
+
   async function save(write: ProfileWrite) {
     if (
       write.op !== 'create' &&
@@ -49,28 +102,19 @@ export function ProfileManager({
     wait(true)
     fail('')
     try {
-      const result = await request<Entry[]>(path, 'POST', write)
-      await cache.cancelQueries({ queryKey: [path] })
-      cache.setQueryData([path], result)
-      const row = write.op === 'remove' ? undefined : result.find((r) => r.name === write.name)
-      select(row)
-      rename(row?.name ?? '')
+      const result = await request<ProfileSummary | null>(path, 'POST', write)
+      await cache.cancelQueries({ queryKey: [path], exact: true })
+      const id = write.op === 'remove' ? write.id : result!.id
+      cache.setQueryData<ProfileSummary[]>([path], (rows = []) => {
+        const remaining = rows.filter((item) => item.id !== id)
+        return result ? [...remaining, result].sort((a, b) => a.name.localeCompare(b.name)) : remaining
+      })
+      select(result && write.op !== 'remove' ? { ...result, values: write.values } : undefined)
+      rename(result?.name ?? '')
     } catch (e) {
       fail((e as Error).message)
     } finally {
       wait(false)
-    }
-  }
-  async function load(input: File) {
-    try {
-      const data = profileData.parse(await readJSON(input, t))
-      if (!matchesProfile(plugin.settings, keys, data.values)) throw Error()
-      fail('')
-      select(undefined)
-      rename(data.name)
-      patch(data.values)
-    } catch {
-      fail(t('预设格式或字段无效。'))
     }
   }
   return (
@@ -81,19 +125,13 @@ export function ProfileManager({
           {changed && ` · ${t('已修改')}`}
           <select
             value={selected?.id ?? ''}
-            onChange={(e) => {
-              const next = list.find((v) => v.id === e.target.value)
-              select(next)
-              rename(next?.name ?? '')
-              fail('')
-              if (next && !next.incompatible) patch(next.values)
-            }}
+            onChange={(e) => void apply(list.find((row) => row.id === e.target.value))}
           >
             <option value="">{t('请选择')}</option>
             {list.map((row) => (
               <option value={row.id} key={row.id}>
                 {row.name}
-                {row.incompatible && ` (${t('不兼容')})`}
+                {selected?.id === row.id && selected.incompatible && ` (${t('不兼容')})`}
               </option>
             ))}
           </select>
@@ -169,7 +207,7 @@ export function ProfileManager({
               onChange={(e) => {
                 const f = e.target.files?.[0]
                 e.target.value = ''
-                if (f) void load(f)
+                if (f) void apply(f)
               }}
             />
             <IconButton
@@ -183,7 +221,7 @@ export function ProfileManager({
         </>
       )}
       {(failure || error || stale || selected?.incompatible) && (
-        <small role="alert">{failure || error?.message || t('预设已变更或不兼容，请刷新检查。')}</small>
+        <small role="alert">{failure || error?.message || conflict}</small>
       )}
     </fieldset>
   )

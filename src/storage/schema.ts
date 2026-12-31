@@ -82,7 +82,8 @@ const auxiliarySchema =
       plugin TEXT NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>0),
       name TEXT COLLATE NOCASE NOT NULL, payload TEXT NOT NULL CHECK(json_valid(payload)),
       PRIMARY KEY(plugin,id), UNIQUE(plugin,name)
-  ) STRICT;` +
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS plugin_profile_usage ON plugin_profiles(plugin,length(CAST(payload AS BLOB)),id);` +
   readIndexes +
   personaCandidateSchema +
   greetingSchema +

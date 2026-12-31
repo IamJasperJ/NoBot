@@ -1,17 +1,18 @@
 import { faChevronRight, faMagnifyingGlass } from '@fortawesome/free-solid-svg-icons'
-import { useState, useSyncExternalStore } from 'react'
+import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { type PluginUpdate, type PluginView, presetRunnerId } from '../../../shared/plugins.ts'
 import type { DiscoveryIssue } from '../../../src/plugins/directory.ts'
 import { type PanelProps, useData } from '../api.ts'
 import { Icon } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
-import { Editor } from './Editor.tsx'
+import { type DraftChange, Editor } from './Editor.tsx'
 import { NativeScripts } from './NativeScripts.tsx'
 import { ScriptSources } from './ScriptSources.tsx'
 import './plugin.css'
 
 // Keep unsaved settings in this tab, independent of the drawer's lifetime and remote query revisions.
-let drafts = new Map<string, PluginUpdate>()
+type Draft = { update: PluginUpdate; writes: Map<string, symbol> }
+let drafts = new Map<string, Draft>()
 const subscribers = new Set<() => void>()
 function subscribe(fn: () => void) {
   subscribers.add(fn)
@@ -34,6 +35,19 @@ function Directory({ items, props }: { items: PluginView[]; props: PanelProps })
   }
   const multiple = items.length > 1
   const current = items.find((p) => p.id === selected) ?? items[0]!
+  const baseline = edits.get(current.id)
+  // Old callbacks belong to one editor, one saved revision and one editing session.
+  const session = useMemo(
+    () => ({ id: current.id, revision: current.revision, active: false, epoch: 0 }),
+    [current.id, current.revision],
+  )
+  useLayoutEffect(() => {
+    session.active = true
+    return () => {
+      session.active = false
+    }
+  }, [session])
+  const epoch = session.epoch
   const term = query.trim().toLowerCase()
   const visible = items.filter((p) => {
     if (filter === '未保存' && !edits.has(p.id)) return false
@@ -42,13 +56,40 @@ function Directory({ items, props }: { items: PluginView[]; props: PanelProps })
     return !term || [p.name, p.id, p.description].some((s) => s.toLowerCase().includes(term))
   })
 
-  function change(next?: PluginUpdate) {
-    // A slow save must not clear a newer draft made after switching editors.
-    if (!next && edits.get(current.id) !== drafts.get(current.id)) return
+  function change(edit?: DraftChange) {
+    const latest = drafts.get(session.id)
+    let next: Draft | undefined
+    if (!edit) {
+      // A slow save must not clear a newer draft made after switching editors.
+      if (latest !== baseline) return false
+      session.epoch++
+    } else {
+      if (!session.active || epoch !== session.epoch || (latest && latest.update.revision !== session.revision))
+        return false
+      const { enabled, values, revision } = current
+      const update: PluginUpdate = latest?.update ?? { enabled, values, revision }
+      const writes = new Map(latest?.writes)
+      if ('values' in edit) {
+        // A delayed profile or file selection must win every affected key, or none.
+        for (const key of Object.keys(edit.values)) {
+          if (writes.get(key) !== baseline?.writes.get(key)) return false
+          writes.set(key, Symbol())
+        }
+        next = { writes, update: { ...update, values: { ...update.values, ...edit.values } } }
+      } else if ('enabled' in edit) {
+        next = { writes, update: { ...update, enabled: edit.enabled } }
+      } else {
+        const secrets = { ...update.secrets }
+        if (edit.value === undefined) delete secrets[edit.key]
+        else secrets[edit.key] = edit.value
+        next = { writes, update: { ...update, secrets: Object.keys(secrets).length ? secrets : undefined } }
+      }
+    }
     drafts = new Map(drafts)
     if (next) drafts.set(current.id, next)
     else drafts.delete(current.id)
     for (const fn of subscribers) fn()
+    return true
   }
   return (
     <div className="plugin-manager" data-multiple={multiple} data-open={selected === current.id}>
@@ -107,7 +148,7 @@ function Directory({ items, props }: { items: PluginView[]; props: PanelProps })
         key={current.id + (selected ? '/selected' : '/default')}
         plugin={current}
         props={props}
-        draft={edits.get(current.id)}
+        draft={baseline?.update}
         change={change}
         back={multiple ? () => select(undefined) : undefined}
       />

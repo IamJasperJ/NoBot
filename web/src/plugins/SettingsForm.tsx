@@ -37,7 +37,7 @@ const icons = {
 type Props = {
   plugin: PluginView
   values: PluginValues
-  patch: (values: PluginValues) => void
+  patch: (values: PluginValues) => boolean
   discovery: Discovery
   query?: string
   allowed?: string[]

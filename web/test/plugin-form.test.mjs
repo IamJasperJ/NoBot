@@ -135,6 +135,7 @@ test('Native plugin controls share typed drafts, scoped choices, search and per-
   await form.getByRole('alert').first().waitFor()
   await form.getByLabel(/Profile/).selectOption({ label: '请选择' })
   await form.getByLabel(/Profile/).selectOption({ label: 'Landscape' })
+  await form.locator('.plugin-profiles:enabled').waitFor()
   assert.equal(await width.inputValue(), '200')
   await button('编辑当前文件').click()
   assert.equal(await form.getByLabel('文件内容').inputValue(), 'file contents')
@@ -306,6 +307,7 @@ test('Explicit template groups, choice summaries and profile placement follow th
   await toggle(form, 'Library')
   const library = form.locator('section').filter({ hasText: 'Library' })
   await library.getByLabel('My profiles').selectOption({ label: 'Example' })
+  await library.locator('.plugin-profiles:enabled').waitFor()
   assert.equal(await form.getByRole('textbox', { name: 'Template 0', exact: true }).inputValue(), 'First')
   await form.getByRole('button', { name: '保存修改' }).click()
   await page.getByText('插件设置已保存', { exact: true }).waitFor()
@@ -320,4 +322,45 @@ test('Explicit template groups, choice summaries and profile placement follow th
   await toggle(dialog, 'Library')
   await dialog.getByLabel('My profiles').waitFor()
   assert.equal(await dialog.getByRole('button', { name: '删除预设' }).count(), 0)
+})
+
+test('Lazy profile reads keep unrelated changes and reject a whole patch if a target changed', async (t) => {
+  const { page, base, post } = await fixture(t, undefined, install)
+  await post('/plugins/studio', { enabled: true, revision: 0, values: {} }, 'PUT')
+  const profile = await post('/plugins/studio/profiles', {
+    op: 'create',
+    name: 'Tall',
+    values: { x: 100, y: 110, fast: true },
+  })
+  await post('/worlds/1/chats', { roster: { actors: [], muted: [] }, options: {} })
+  await page.goto(base)
+  let loads = 0
+  const pending = Promise.withResolvers(),
+    gate = Promise.withResolvers()
+  await page.route(`**/plugins/studio/profiles/${profile.id}*`, async (route) => {
+    loads++
+    pending.resolve()
+    await gate.promise
+    return route.continue()
+  })
+  await page.locator('nav').getByRole('button', { name: '插件', exact: true }).click()
+  const form = page.getByRole('form', { name: 'Studio' })
+  await form.getByRole('button', { name: /Parameters/ }).click()
+  const profileSelect = form.locator('.plugin-profiles select')
+  const width = form.getByRole('spinbutton', { name: 'Width' })
+  const height = form.getByRole('spinbutton', { name: 'Height' })
+  await profileSelect.locator('option').nth(1).waitFor({ state: 'attached' })
+  assert.equal(loads, 0)
+  await profileSelect.selectOption(profile.id)
+  await pending.promise
+  await width.fill('42')
+  gate.resolve()
+  await form.locator('.plugin-profiles [role=alert]').waitFor()
+  assert.equal(await width.inputValue(), '42')
+  assert.equal(await height.inputValue(), '20')
+  await profileSelect.selectOption(profile.id)
+  await form.locator('.plugin-profiles:enabled').waitFor()
+  assert.equal(loads, 2)
+  assert.equal(await width.inputValue(), '100')
+  assert.equal(await height.inputValue(), '110')
 })

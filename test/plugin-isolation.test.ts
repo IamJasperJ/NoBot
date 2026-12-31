@@ -153,7 +153,7 @@ test('QuickJS reads live profile summaries and typed values only for its own ins
     for (const id of ['a', 'b', 'undeclared']) await admin.api(`/plugins/${id}`, 'PUT', enable)
     await member.api('/plugins/a', 'PUT', enable)
     const create = { op: 'create', name: 'Scene', values: { amount: 8 } }
-    const [saved] = await admin.api('/plugins/a/profiles', 'POST', create)
+    const saved = { ...(await admin.api('/plugins/a/profiles', 'POST', create)), values: create.values }
     const read = { op: 'read', name: saved.id }
     const get = async (user: typeof admin, id: string) =>
       JSON.parse((await user.api(`/plugins/${id}/resources`, 'POST', read)).text)

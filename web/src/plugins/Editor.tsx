@@ -19,11 +19,13 @@ import { Resources } from './Resources.tsx'
 import { DefaultProfiles, SettingsForm } from './SettingsForm.tsx'
 import { CharacterFields } from './StructuredFields.tsx'
 
+export type DraftChange = { values: PluginValues } | { enabled: boolean } | { key: string; value?: string | null }
+
 type Props = {
   plugin: PluginView
   props: PanelProps
   draft?: PluginUpdate
-  change: (next?: PluginUpdate) => void
+  change: (edit?: DraftChange) => boolean
   back?: () => void
 }
 
@@ -72,6 +74,7 @@ export function Editor({ plugin, props, draft, change, back }: Props) {
   const { run, pending } = useAction(props, 'plugins')
   const [query, search] = useState('')
   const [toggle, setToggle] = useState<boolean>()
+  const [writing, setWriting] = useState(false)
   const { enabled, values, revision } = draft ?? plugin
   const secrets = draft?.secrets
   const stale = revision !== plugin.revision
@@ -81,18 +84,15 @@ export function Editor({ plugin, props, draft, change, back }: Props) {
   const resources = plugin.resources
   const discovery = useChoices(plugin, values, stale || !!secrets)
   const normalized = resolveValues(plugin.settings, values)
-  const patch = (valuesPatch: PluginValues) =>
-    change({ revision, enabled, values: { ...values, ...valuesPatch }, ...(secrets && { secrets }) })
-  const patchSecret = (key: string, next?: string | null) => {
-    const nextSecrets: Record<string, string | null> = { ...secrets }
-    if (next === undefined) delete nextSecrets[key]
-    else nextSecrets[key] = next
-    change({ revision, enabled, values, ...(Object.keys(nextSecrets).length > 0 && { secrets: nextSecrets }) })
+  function patch(values: PluginValues) {
+    if (change({ values })) return true
+    props.notify(t('设置已变更，已保留当前草稿。请重新选择。'), 'warning')
+    return false
   }
 
   const toggleOnly = !plugin.settings.length && !plugin.resources
   function save(nextEnabled = enabled) {
-    if (stale || pending || (!draft && !retry && nextEnabled === plugin.enabled)) return
+    if (stale || pending || writing || (!draft && !retry && nextEnabled === plugin.enabled)) return
     if (!normalized) {
       search('')
       return
@@ -135,7 +135,7 @@ export function Editor({ plugin, props, draft, change, back }: Props) {
             (!field.urlKey || values[field.urlKey] === plugin.values[field.urlKey])
           }
           draft={secrets?.[field.key]}
-          onChange={(next) => patchSecret(field.key, next)}
+          onChange={(value) => change({ key: field.key, value })}
         />
       )
     if (field.type === 'text' && field.byCharacter)
@@ -153,10 +153,12 @@ export function Editor({ plugin, props, draft, change, back }: Props) {
     if (resources?.document === field.key && plugin.active)
       return (
         <Resources
+          key={plugin.revision}
           plugin={plugin}
           fieldValue={String(values[field.key] ?? field.default)}
           draftValues={normalized}
           pick={update}
+          setWriting={setWriting}
         />
       )
   }
@@ -182,11 +184,7 @@ export function Editor({ plugin, props, draft, change, back }: Props) {
               type="checkbox"
               checked={toggle ?? enabled}
               disabled={pending || stale || toggle !== undefined}
-              onChange={(e) =>
-                toggleOnly
-                  ? save(e.target.checked)
-                  : change({ revision, enabled: e.target.checked, values, ...(secrets && { secrets }) })
-              }
+              onChange={(e) => (toggleOnly ? save(e.target.checked) : change({ enabled: e.target.checked }))}
             />
             {t('启用插件')}
           </label>
@@ -274,7 +272,7 @@ export function Editor({ plugin, props, draft, change, back }: Props) {
               {t('取消')}
             </button>
           )}
-          <button type="submit" className="primary" disabled={pending || stale || (!draft && !retry)}>
+          <button type="submit" className="primary" disabled={pending || writing || stale || (!draft && !retry)}>
             {retry ? t('重试') : t('保存修改')}
           </button>
         </footer>

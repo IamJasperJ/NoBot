@@ -1,6 +1,7 @@
 import { faDownload, faPen, faPlus, faRotate, faUpload } from '@fortawesome/free-solid-svg-icons'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
+import { mutatesDocument, referencesDocument } from '../../../shared/plugin-form.ts'
 import type { PluginValues, PluginView, ResourceRequest, ResourceResult } from '../../../shared/plugins.ts'
 import { storageKey } from '../accounts/session.ts'
 import { request } from '../api.ts'
@@ -15,24 +16,32 @@ type Props = {
   fieldValue: string
   draftValues?: PluginValues
   pick: (name: string) => void
+  setWriting: (writing: boolean) => void
 }
 
 type Draft = { original?: string; version?: string; name: string; text: string; dirty: boolean }
 
 const files = new Map<string, Draft>()
 
-function useResource(pluginId: string) {
+function useResource(pluginId: string, setWriting: Props['setWriting']) {
   const t = useT()
   const pending = useRef<AbortController | null>(null)
   const [busy, wait] = useState(false)
   const [status, message] = useState('')
   const [error, fail] = useState('')
-  useEffect(() => () => pending.current?.abort(), [])
+  useEffect(() => {
+    return () => {
+      pending.current?.abort()
+      setWriting(false)
+    }
+  }, [setWriting])
 
   async function send(value: ResourceRequest, accept: (result: ResourceResult) => void) {
     if (pending.current) return
     const controller = new AbortController()
     pending.current = controller
+    const writing = mutatesDocument(value)
+    if (writing) setWriting(true)
     wait(true)
     fail('')
     message('')
@@ -47,15 +56,18 @@ function useResource(pluginId: string) {
     } catch (e) {
       if (!controller.signal.aborted) fail(e instanceof Error && e.message ? e.message : t('读取失败，请重试。'))
     } finally {
-      pending.current = null
-      wait(false)
+      if (pending.current === controller) {
+        pending.current = null
+        wait(false)
+        if (writing) setWriting(false)
+      }
     }
   }
 
   return { busy, status, error, setError: fail, setStatus: message, send }
 }
 
-export function Resources({ plugin, fieldValue, draftValues, pick }: Props) {
+export function Resources({ plugin, fieldValue, draftValues, pick, setWriting }: Props) {
   const t = useT()
   const confirm = useConfirm()
   const cache = useQueryClient()
@@ -63,7 +75,7 @@ export function Resources({ plugin, fieldValue, draftValues, pick }: Props) {
   const [large, enlarge] = useState(false)
   const [report, setReport] = useState('')
   const [draft, edit] = useDraft(files, storageKey(plugin.id))
-  const { busy, status, error, setError, setStatus, send } = useResource(plugin.id)
+  const { busy, status, error, setError, setStatus, send } = useResource(plugin.id, setWriting)
 
   const controls = plugin.resources
   const listKey = ['plugin-files', plugin.id, plugin.revision]
@@ -121,6 +133,7 @@ export function Resources({ plugin, fieldValue, draftValues, pick }: Props) {
   const trimmed = fieldValue.trim()
   const name = draft?.name.trim() ?? ''
   const previous = draft?.original
+  const inUse = !!previous && referencesDocument(plugin.values[controls.document], previous)
   const rename = !!previous && name !== previous
 
   return (
@@ -258,7 +271,7 @@ export function Resources({ plugin, fieldValue, draftValues, pick }: Props) {
               <>
                 <button
                   type="button"
-                  disabled={!rename || !accepts(name) || draft.dirty}
+                  disabled={inUse || !rename || !accepts(name) || draft.dirty}
                   onClick={() =>
                     void send({ op: 'rename', name, previous, version: draft.version! }, () => saved(name, previous))
                   }
@@ -267,12 +280,12 @@ export function Resources({ plugin, fieldValue, draftValues, pick }: Props) {
                 </button>
                 <button
                   type="button"
-                  disabled={previous === plugin.values[controls.document]}
+                  disabled={inUse}
                   onClick={async () => {
                     if (await confirm({ title: t('删除文件'), message: previous, danger: true }))
                       void send({ op: 'remove', name: previous, version: draft.version! }, () => {
                         cache.setQueryData<string[]>(listKey, (items = []) => items.filter((n) => n !== previous))
-                        pick(String(plugin.values[controls.document!] ?? ''))
+                        if (referencesDocument(trimmed, previous)) pick(String(plugin.values[controls.document!] ?? ''))
                         edit(undefined)
                       })
                   }}
@@ -290,9 +303,7 @@ export function Resources({ plugin, fieldValue, draftValues, pick }: Props) {
               {t('关闭编辑')}
             </button>
           </div>
-          {previous === plugin.values[controls.document] && (
-            <small>{t('删除使用中的文件前，请先切换文件并保存配置。')}</small>
-          )}
+          {inUse && <small>{t('此文件正在使用。可另存为新文件，切换并保存配置后再重命名或删除原文件。')}</small>}
         </fieldset>
       )}
       {busy && <small role="status">{t('正在读取…')}</small>}

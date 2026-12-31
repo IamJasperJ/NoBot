@@ -49,49 +49,43 @@ export class PluginSettingsStore {
     return row ? decodeProfile(row) : null
   }
 
-  profiles(plugin: string) {
-    return this.db
-      .prepare('SELECT id,revision,name,payload FROM plugin_profiles WHERE plugin=? ORDER BY name')
-      .all(plugin)
-      .map(decodeProfile)
-  }
-
   updateProfile(plugin: string, write: ProfileWrite) {
-    transaction(this.db, () => {
-      if (write.op !== 'remove') {
-        // Bound aggregate size as well as count. The manager fetches this plugin's profiles together.
-        const other = this.db
-          .prepare(
-            'SELECT coalesce(sum(length(CAST(payload AS BLOB))),0) total FROM plugin_profiles WHERE plugin=? AND id<>?',
-          )
-          .get(plugin, write.op === 'create' ? '' : write.id)!
-        if (Number(other.total) + Buffer.byteLength(JSON.stringify(write.values)) > 2 * 1024 * 1024)
-          throw new DomainError('PLUGIN_PROFILE_LIMIT')
-        const existing = this.db
-          .prepare('SELECT id FROM plugin_profiles WHERE plugin=? AND name=?')
-          .get(plugin, write.name)
-        if (existing && (write.op === 'create' || existing.id !== write.id))
-          throw new Conflict('PLUGIN_PROFILE_CONFLICT')
+    return transaction(this.db, () => {
+      if (write.op === 'remove') {
+        const { changes } = this.db
+          .prepare('DELETE FROM plugin_profiles WHERE plugin=? AND id=? AND revision=?')
+          .run(plugin, write.id, write.revision)
+        if (!changes) throw new Conflict('PLUGIN_PROFILE_CONFLICT')
+        return null
       }
-      if (write.op === 'create') {
-        const { n } = this.db.prepare('SELECT count(*) n FROM plugin_profiles WHERE plugin=?').get(plugin)!
-        if (Number(n) >= 100) throw new DomainError('PLUGIN_PROFILE_LIMIT')
-        this.db
-          .prepare('INSERT INTO plugin_profiles VALUES(?,?,1,?,?)')
-          .run(plugin, randomUUID(), write.name, JSON.stringify(write.values))
-        return
-      }
-      const result =
-        write.op === 'remove'
+      const id = write.op === 'create' ? randomUUID() : write.id
+      const existing = this.db
+        .prepare('SELECT id FROM plugin_profiles WHERE plugin=? AND name=?')
+        .get(plugin, write.name)
+      if (existing && existing.id !== id) throw new Conflict('PLUGIN_PROFILE_CONFLICT')
+      const payload = JSON.stringify(write.values)
+      // The expression index covers both quota checks without reading other profile bodies.
+      const quota = this.db
+        .prepare(
+          'SELECT count(*) n,coalesce(sum(length(CAST(payload AS BLOB))),0) total FROM plugin_profiles WHERE plugin=? AND id<>?',
+        )
+        .get(plugin, id)!
+      if (Number(quota.n) >= 100 || Number(quota.total) + Buffer.byteLength(payload) > 2 * 1024 * 1024)
+        throw new DomainError('PLUGIN_PROFILE_LIMIT')
+      const saved =
+        write.op === 'create'
           ? this.db
-              .prepare('DELETE FROM plugin_profiles WHERE plugin=? AND id=? AND revision=?')
-              .run(plugin, write.id, write.revision)
+              .prepare(
+                'INSERT INTO plugin_profiles(plugin,id,revision,name,payload) VALUES(?,?,1,?,?) RETURNING id,revision,name',
+              )
+              .get(plugin, id, write.name, payload)
           : this.db
               .prepare(
-                'UPDATE plugin_profiles SET revision=revision+1,name=?,payload=? WHERE plugin=? AND id=? AND revision=?',
+                'UPDATE plugin_profiles SET revision=revision+1,name=?,payload=? WHERE plugin=? AND id=? AND revision=? RETURNING id,revision,name',
               )
-              .run(write.name, JSON.stringify(write.values), plugin, write.id, write.revision)
-      if (!result.changes) throw new Conflict('PLUGIN_PROFILE_CONFLICT')
+              .get(write.name, payload, plugin, id, write.revision)
+      if (!saved) throw new Conflict('PLUGIN_PROFILE_CONFLICT')
+      return profileSummary.parse(saved)
     })
   }
 

@@ -1,6 +1,6 @@
 import type { z } from 'zod'
 import { type imageTrigger, triggerResult } from '../../shared/image-input.ts'
-import { type ProfileWrite, valid } from '../../shared/plugin-form.ts'
+import { mutatesDocument, referencesDocument, valid } from '../../shared/plugin-form.ts'
 import {
   type ActionOptions,
   type InputSource,
@@ -44,7 +44,7 @@ export class PluginHost {
   private readonly t: Translator
   private readonly pendingRuns: () => Promise<void>[]
   private readonly entries = new Map<string, Entry>()
-  private readonly changes = new Map<string, Promise<void>>()
+  private readonly changes = new Map<string, Promise<unknown>>()
   private readonly closing = new AbortController()
 
   constructor(store: ChatStore, t: Translator, pendingRuns: () => Promise<void>[]) {
@@ -124,17 +124,10 @@ export class PluginHost {
     return Array.from(this.entries.values(), (e) => this.view(e))
   }
 
-  profiles(id: string, write?: ProfileWrite) {
+  profiles(id: string) {
     const manifest = this.entries.get(id)?.manifest
     if (!manifest) throw new DomainError('PLUGIN_ACTION_INVALID')
-    const allowed = profileAccess(manifest)
-    if (write) {
-      if (write.op !== 'remove' && !allowed(write.values)) throw new DomainError('PLUGIN_CONFIG')
-      this.store.pluginSettings.updateProfile(id, write)
-    }
-    return this.store.pluginSettings
-      .profiles(id)
-      .map((profile) => (allowed(profile.values) ? profile : { ...profile, values: {}, incompatible: true }))
+    return profileAccess(this.store.pluginSettings, manifest)
   }
 
   async resource(id: string, request: ResourceRequest, parent: AbortSignal) {
@@ -162,15 +155,21 @@ export class PluginHost {
         if (!name.toLowerCase().endsWith(suffix) || /[/\\\p{Cc}]/u.test(name)) throw new DomainError('PLUGIN_CONFIG')
       }
     }
+    const source = request.op === 'rename' ? request.previous : request.op === 'remove' ? request.name : undefined
+    if (source && scope?.document && referencesDocument(entry.state.values[scope.document], source))
+      throw new Conflict('PLUGIN_DOCUMENT_IN_USE')
     const caller = AbortSignal.any([parent, entry.instance.interaction.signal, this.closing.signal])
-    try {
-      const result = resourceResult.parse(await pluginTask(caller, 60_000, (signal) => handler(request, signal)))
-      if (group && result.choices && Object.keys(result.choices).some((k) => !group.keys.includes(k)))
+    const execute = async () => {
+      try {
+        const result = resourceResult.parse(await pluginTask(caller, 60_000, (signal) => handler(request, signal)))
+        if (group && result.choices && Object.keys(result.choices).some((k) => !group.keys.includes(k)))
+          throw new DomainError('PLUGIN_RESOURCE_FAILED')
+        return result
+      } catch {
         throw new DomainError('PLUGIN_RESOURCE_FAILED')
-      return result
-    } catch {
-      throw new DomainError('PLUGIN_RESOURCE_FAILED')
+      }
     }
+    return mutatesDocument(request) ? this.exclusive(id, execute) : execute()
   }
 
   async trigger(id: string, action: string, data: z.infer<typeof imageTrigger>, parent: AbortSignal) {
@@ -310,13 +309,17 @@ export class PluginHost {
     return this.view(entry)
   }
 
-  private async install(entry: Entry, state: PluginChange, persist: boolean, secrets: readonly SecretUpdate[] = []) {
-    const id = entry.manifest.id
+  private install(entry: Entry, state: PluginChange, persist: boolean, secrets: readonly SecretUpdate[] = []) {
+    return this.exclusive(entry.manifest.id, () => this.replace(entry, state, persist, secrets))
+  }
+
+  // A file mutation and a configuration swap must not invalidate each other's checks.
+  private async exclusive<T>(id: string, run: () => Promise<T>) {
     if (this.closing.signal.aborted || this.changes.has(id)) throw new Conflict('PLUGIN_BUSY')
-    const task = Promise.resolve().then(() => this.replace(entry, state, persist, secrets))
+    const task = Promise.resolve().then(run)
     this.changes.set(id, task)
     try {
-      await task
+      return await task
     } finally {
       this.changes.delete(id)
     }

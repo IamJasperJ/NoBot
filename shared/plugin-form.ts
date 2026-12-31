@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { PluginAction, PluginSetting } from './plugins.ts'
+import type { PluginAction, PluginSetting, ResourceRequest } from './plugins.ts'
 export const key = z
   .string()
   .regex(/^[a-z][a-zA-Z0-9_]{0,63}$/)
@@ -7,6 +7,16 @@ export const key = z
 export const text = z.string().trim().min(1).max(100)
 export const pluginValues = z.record(key, z.union([z.boolean(), z.number().finite(), z.string().max(4000)]))
 export type PluginValues = z.infer<typeof pluginValues>
+
+export function mutatesDocument(request: ResourceRequest) {
+  return request.op === 'write' || request.op === 'rename' || request.op === 'remove'
+}
+
+// A document reference belongs to the saved configuration, not the picker draft.
+// Account for case-insensitive filesystems when protecting a referenced name.
+export function referencesDocument(saved: PluginValues[string] | undefined, name: string) {
+  return typeof saved === 'string' && saved.trim().toLowerCase() === name.trim().toLowerCase()
+}
 
 export function valid(f: PluginSetting, value: unknown) {
   switch (f.type) {

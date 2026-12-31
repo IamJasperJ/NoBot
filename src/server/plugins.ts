@@ -19,9 +19,14 @@ import { pluginPanelRoute } from './plugin-panel.ts'
 export function pluginRoutes(app: Hono, host: PluginHost, services: Services) {
   pluginPanelRoute(app, host)
   pluginDataRoutes(app, services)
-  app.get('/api/plugins/:id/profiles', (c) => c.json(host.profiles(pluginId.parse(c.req.param('id')))))
-  app.post('/api/plugins/:id/profiles', async (c) =>
-    c.json(host.profiles(pluginId.parse(c.req.param('id')), await input(c, profileWrite))),
+  const profiles = '/api/plugins/:id/profiles'
+  app.get(profiles, (c) => c.json(host.profiles(pluginId.parse(c.req.param('id'))).list()))
+  app.get(`${profiles}/:profileId`, (c) => {
+    c.header('Cache-Control', 'no-store')
+    return c.json(host.profiles(pluginId.parse(c.req.param('id'))).detail('id', c.req.param('profileId')))
+  })
+  app.post(profiles, async (c) =>
+    c.json(host.profiles(pluginId.parse(c.req.param('id'))).write(await input(c, profileWrite))),
   )
   app.get('/api/plugins/issues', (c) => c.json(host.issues))
   app.post('/api/plugins/:pluginId/resources', async (c) =>

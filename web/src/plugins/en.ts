@@ -4,8 +4,10 @@ export const pluginsEn = {
   删除所选预设: 'Delete selected profile',
   '覆盖同名预设？': 'Overwrite the existing profile?',
   '预设格式无效。': 'Invalid profile format.',
-  '删除使用中的文件前，请先切换文件并保存配置。':
-    'Select another file and save the settings before removing the current file.',
+  '此文件正在使用。可另存为新文件，切换并保存配置后再重命名或删除原文件。':
+    'This file is in use. Save a copy, switch files and save the settings before renaming or deleting the original.',
+  '设置已变更，已保留当前草稿。请重新选择。':
+    'The settings changed. Your current draft was preserved. Select again to apply.',
   覆盖文件: 'Overwrite file',
   展开编辑: 'Expand editor',
   选择文件: 'Choose file',

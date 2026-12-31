@@ -63,6 +63,7 @@ export function MessageRow({
   const language = useContext(Language)
   const date = createdAt !== undefined ? new Date(createdAt) : null
   const stamp = date && time[language].format(date)
+  const reasoning = line?.reasoning?.display ?? line?.reasoning?.text
   const t = useT()
   return (
     <article
@@ -97,6 +98,12 @@ export function MessageRow({
           </div>
           {actions}
         </header>
+        {!editor && reasoning && (
+          <details className="public-reasoning">
+            <summary>{t('公开推理片段')}</summary>
+            <div>{reasoning}</div>
+          </details>
+        )}
         {editor || (
           <div className="prose">
             {streaming ? (
@@ -119,6 +126,7 @@ export function MessageRow({
 function Editor({
   id,
   text,
+  reasoning,
   allowEmpty,
   save,
   close,
@@ -126,13 +134,15 @@ function Editor({
 }: {
   id: string
   text: string
+  reasoning?: string
   allowEmpty: boolean
-  save: (value: string) => void
+  save: (value: string, reasoning?: string) => void
   close: () => void
   busy: boolean
 }) {
   const t = useT()
   const editor = useRef<HTMLTextAreaElement>(null)
+  const note = useRef<HTMLTextAreaElement>(null)
   useLayoutEffect(() => {
     editor.current!.focus()
   }, [])
@@ -144,10 +154,16 @@ function Editor({
         e.preventDefault()
         if (!busy) {
           editorSubmit('message')
-          save(editor.current!.value)
+          save(editor.current!.value, note.current?.value)
         }
       }}
     >
+      {reasoning !== undefined && (
+        <details className="public-reasoning">
+          <summary>{t('公开推理片段')}</summary>
+          <textarea ref={note} aria-label={t('公开推理片段')} defaultValue={reasoning} maxLength={80000} rows={3} />
+        </details>
+      )}
       <textarea
         {...editorEvents('message')}
         ref={editor}
@@ -185,7 +201,7 @@ interface Props {
   editing: boolean
   selection?: { checked: boolean; disabled: boolean; toggle: () => void }
   edit: (active: boolean) => void
-  save: (text: string) => void
+  save: (text: string, reasoning?: string) => void
   generated?: ReactNode
   more: ReactNode
   illustrate: (url: string) => void
@@ -267,6 +283,7 @@ export function Message({
           <Editor
             id={editorId}
             text={line.content}
+            reasoning={line.role === 'assistant' && !line.excluded ? (line.reasoning?.text ?? '') : undefined}
             allowEmpty={line.role === 'user' && !!line.images?.length}
             busy={busy}
             close={() => edit(false)}

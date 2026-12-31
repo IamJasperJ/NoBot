@@ -40,7 +40,7 @@ test('Reply keys browse existing variants without charging and respect typing, s
   assert.equal(await button('生成新备选').count(), 0)
   await draft.press('ArrowRight')
   await draft.press('ArrowUp')
-  const editor = page.locator('.editing textarea')
+  const editor = page.getByRole('textbox', { name: '编辑消息', exact: true })
   await editor.fill('Discard me')
   await editor.press('Escape')
   await page.getByText('Second', { exact: true }).waitFor()

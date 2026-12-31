@@ -140,7 +140,7 @@ function PresetEditor({
       g.contextWindow,
       g.maxTokens ?? app.settings.maxTokens,
       g.maxTokens === undefined ? 'preferences' : 'preset',
-      preset.completion?.stream !== false && ((preset.completion?.n ?? 1) === 1 || !!caps.compatibility.singleChoice),
+      preset.completion?.stream !== false,
     )
   const stopNote = unsupported('stop')
   const defaultSampling = world.rules.isDefault ? 'standard' : 'extended'

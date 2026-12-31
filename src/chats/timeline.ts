@@ -6,7 +6,7 @@ import type { HookBus } from '../hooks/bus.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { chatMacros } from '../macros/chat.ts'
 import type { MessageKind } from '../play/schema.ts'
-import type { Projected } from '../regex/execute.ts'
+import type { Line, Projected } from '../regex/execute.ts'
 import { createProjection } from '../regex/project.ts'
 import { projections } from '../regex/store.ts'
 import { worldRules } from '../worlds/world.ts'
@@ -16,7 +16,7 @@ import { commandColumn, textSource } from './command-input.ts'
 import { hydrateIllustrations, removeIllustration, setIllustrations } from './illustrations.ts'
 import { attachments, imageColumn } from './images.ts'
 import type { ReplyInfo } from './message.ts'
-import { decodeMetadata, type Fields, messageFields, swipeFields } from './metadata.ts'
+import { decodeMetadata, type Fields, messageFields, publicReasoning, swipeFields } from './metadata.ts'
 import { memberFace } from './participant-store.ts'
 import { type ChatSearch, messageSearch, searchWorld } from './search.ts'
 import type { ChatCursor } from './store.ts'
@@ -68,6 +68,7 @@ export interface VisibleMessage {
   speakerId: string | null
   speakerName: string | null
   content: string
+  reasoning?: { text: string; edited: boolean; display?: string }
   displayContent?: string
   displayRevision?: number | string
   displayError?: string
@@ -254,6 +255,8 @@ export class Timeline {
     const rows = this.db
       .prepare(`${ancestors(limit)}
       SELECT m.*,s.info,o.original,${imageColumn},${display.active.length ? commandColumn : '0 AS is_command'},
+        CASE WHEN m.role='assistant' AND m.excluded=0 THEN
+          (SELECT data FROM message_metadata x WHERE x.message_id=m.id) END AS metadata,
         (SELECT g.ensemble FROM message_greetings g WHERE g.message_id=m.id) AS ensemble
       FROM path CROSS JOIN messages m ON m.id=path.id
         LEFT JOIN reply_steps s ON s.message_id=m.id
@@ -274,6 +277,7 @@ export class Timeline {
         speakerId: stringOrNull(row.speaker_id),
         speakerName: stringOrNull(row.speaker_name),
         content: String(row.original ?? row.content),
+        ...(row.metadata !== null && { reasoning: publicReasoning(decodeMetadata(row.metadata)) }),
         ...(row.original !== null && { displayContent: String(row.content) }),
         ...attachments(row.image_ids),
         createdAt: Number(row.created_at),
@@ -298,25 +302,36 @@ export class Timeline {
     }
     const project = createProjection(active, chatMacros(this.db, chat).regex, true)
     let depth = messages.reduce((n, m) => n + Number(!m.excluded), offset)
-    const lines = messages.map((m, i) => {
+    const lines: Line[] = []
+    messages.forEach((m, i) => {
       if (!m.excluded) depth--
       m.displayRevision = revision
       if (depth < depthLimit) m.displayDepth = depth
-      return {
+      const speakerId = m.speakerId
+      lines.push({
         role: textSource(m.role, !!rows[i]!.is_command),
         text: m.displayContent ?? m.content,
         depth,
-        speakerId: m.speakerId,
-      }
+        speakerId,
+        edited: m.editedAt !== null,
+      })
+      if (m.reasoning) lines.push({ role: 'reasoning', ...m.reasoning, depth, speakerId })
     })
     const projected = yield* project(lines)
-    messages.forEach((m, i) => {
-      const { text, error } = projected[i]!
+    let index = 0
+    for (const message of messages) {
+      const body = projected[index++]!
+      const reasoning = message.reasoning && projected[index++]!
+      const error = body.error ?? reasoning?.error
       if (error) {
-        m.displayError = new DomainError(error.code).key
-        m.displayRule = error
-      } else m.displayContent = text !== m.content ? text : undefined
-    })
+        message.displayError = new DomainError(error.code).key
+        message.displayRule = error
+      } else {
+        message.displayContent = body.text !== message.content ? body.text : undefined
+        if (message.reasoning && reasoning && reasoning.text !== message.reasoning.text)
+          message.reasoning.display = reasoning.text
+      }
+    }
     return messages
   }
 

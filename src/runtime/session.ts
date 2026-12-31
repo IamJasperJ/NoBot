@@ -486,8 +486,8 @@ export class ChatSession {
           meter,
           whole: filtered,
           trackPositions: !!browser?.promptFilter,
-          project: (page, offset, commands) =>
-            dialogue.measure(page, offset + stagedCount + Number(pendingInput), commands),
+          project: (page, offset, source) =>
+            dialogue.measure(page, offset + stagedCount + Number(pendingInput), source),
         })
         previous = [previous[0]!, ...loaded.messages, ...staged]
       }
@@ -646,6 +646,9 @@ export class ChatSession {
         (error, status) => {
           this.trace.response(status)
           guardError = error
+        },
+        () => {
+          this.lastProgressAt = performance.now()
         },
       )
       this.agent.streamFunction = stream

@@ -13,6 +13,7 @@ import {
 import { useQuery } from '@tanstack/react-query'
 import { type FormEvent, Fragment, type Ref, useId, useImperativeHandle, useRef, useState } from 'react'
 import { maxUploadBytes } from '../../../shared/images.ts'
+import { defaultPersonaInjection, type PersonaInjection } from '../../../shared/persona.ts'
 import type { Character } from '../../../src/characters/character.ts'
 import type { ChatParticipant } from '../../../src/chats/participant.ts'
 import type { WorldCharacter } from '../../../src/worlds/overrides.ts'
@@ -175,6 +176,55 @@ function Greetings({
   )
 }
 
+function PersonaPlacement({ initial = defaultPersonaInjection }: { initial?: PersonaInjection }) {
+  const t = useT()
+  const [position, setPosition] = useState(initial.position)
+  return (
+    <>
+      <label className="field">
+        {t('人设注入位置')}
+        <select
+          name="personaPosition"
+          value={position}
+          onChange={(e) => setPosition(e.target.value as PersonaInjection['position'])}
+        >
+          <option value="prompt">{t('跟随预设中的人设提示块')}</option>
+          <option value="noteBefore">{t('作者注之前')}</option>
+          <option value="noteAfter">{t('作者注之后')}</option>
+          <option value="depth">{t('指定聊天深度')}</option>
+          <option value="none">{t('不自动注入')}</option>
+        </select>
+      </label>
+      <div className="library-bar" hidden={position !== 'depth'}>
+        <label className="field">
+          {t('注入深度')}
+          <input
+            type="number"
+            required
+            min={0}
+            max={500}
+            name="personaDepth"
+            disabled={position !== 'depth'}
+            defaultValue={initial.depth}
+          />
+        </label>
+        <label className="field">
+          {t('注入身份')}
+          <select name="personaRole" disabled={position !== 'depth'} defaultValue={initial.role}>
+            {['system', 'user', 'assistant'].map((role) => (
+              <option key={role}>{role}</option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {(position === 'noteBefore' || position === 'noteAfter') && (
+        <small>{t('跟随作者注的间隔、身份和深度。未设置作者注时，每轮在深度 4 注入。')}</small>
+      )}
+      {position === 'none' && <small>{t('显式人设宏和世界书的人设匹配仍然可用。')}</small>}
+    </>
+  )
+}
+
 function Talkativeness({ initial }: { initial: number }) {
   const t = useT()
   const [value, set] = useState(initial)
@@ -257,6 +307,14 @@ export function Card(props: Props) {
       if (value !== original && value !== original?.replace(/\r\n?/g, '\n')) patch[key] = value
     }
     collect('name', card?.name)
+    if (persona) {
+      const previous = card?.personaInjection ?? defaultPersonaInjection
+      const position = form.get('personaPosition')
+      const depth = Number(form.get('personaDepth') ?? previous.depth)
+      const role = form.get('personaRole') ?? previous.role
+      if (position !== previous.position || depth !== previous.depth || role !== previous.role)
+        patch.personaInjection = { position, depth, role }
+    }
     if (form.has('talkativeness')) patch.talkativeness = Number(form.get('talkativeness'))
     for (const [key] of fields) collect(key, card?.[key])
     const tags = form.getAll('tags')
@@ -408,6 +466,7 @@ export function Card(props: Props) {
             </div>
             {base && exporting && <ExportCard card={base} onError={props.onError} />}
             {base && <small>{t('修改原卡会影响所有继承它的会话。')}</small>}
+            {persona && <PersonaPlacement initial={card?.personaInjection} />}
             <Tags initial={card?.tags ?? []} />
             {scope === 'base' && (
               <details>

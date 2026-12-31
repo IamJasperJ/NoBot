@@ -72,6 +72,7 @@ function* readRound(
     const books = speakerLore(common, assistant, user?.characterId)
     return {
       speakers: { user: (shared || restricted) && user ? publicView(user, restricted) : user, assistant },
+      personaInjection: user?.data.personaInjection,
       books,
       cooling: [] as string[],
     }

@@ -12,7 +12,7 @@ import type { ChatCursor } from './store.ts'
 
 export type HistoryRow = { id: number; visible: Message }
 export interface HistoryWindow {
-  project?: (page: HistoryRow[], offset: number, commands?: WeakSet<Message>) => Steps<(Message | undefined)[]>
+  project?: (page: HistoryRow[], offset: number, source?: HistorySource) => Steps<(Message | undefined)[]>
   whole?: boolean
   trackPositions?: boolean
   available: number
@@ -23,6 +23,7 @@ export interface HistoryWindow {
 export interface HistorySource {
   ids: WeakMap<Message, number>
   commands?: WeakSet<Message>
+  edited?: Set<number>
   offsets?: WeakMap<Message, number>
   loaded: number
   total: number
@@ -57,7 +58,7 @@ export function* transcriptPages(
     : undefined
   if (chat.leaf === null || limit === 0) return { messages: [], truncated: false, source }
   const query = db.prepare(`${ancestors(historyPageSize)}
-    SELECT m.id,m.parent_id,m.excluded,m.role,${window ? commandColumn : '0 AS is_command'},
+    SELECT m.id,m.parent_id,m.excluded,m.role,m.edited_at,${window ? commandColumn : '0 AS is_command'},
       CASE WHEN m.excluded=0 THEN m.content END AS content,
       m.created_at,m.speaker_id,m.speaker_name,${imageColumn} ${full ? ',s.transcript' : ''}
     FROM path CROSS JOIN messages m ON m.id=path.id
@@ -97,6 +98,11 @@ export function* transcriptPages(
         name,
         speakerId,
       )
+      if (source && row.edited_at !== null) {
+        source.edited ??= new Set()
+        source.edited.add(Number(row.id))
+      }
+      source?.ids.set(visible, Number(row.id))
       if (source && row.is_command) markCommand(source, visible)
       page.push({ id: Number(row.id), parent: cursor, visible, transcript: row.transcript })
       if (recent.length < scanDepth) recent.push(visible)
@@ -106,7 +112,7 @@ export function* transcriptPages(
     if (!truncated) {
       const batch = page.length > count - visibleCount ? page.slice(0, count - visibleCount) : page
       const projected =
-        !window?.whole && window?.project ? yield* window.project(batch, visibleCount, source?.commands) : undefined
+        !window?.whole && window?.project ? yield* window.project(batch, visibleCount, source) : undefined
       if (!window?.whole && window?.meter?.encoding)
         yield* prefetchMessages(projected ?? batch.map((row) => row.visible), window.meter)
       for (const [i, { id, visible, transcript, parent }] of page.entries()) {
@@ -119,7 +125,6 @@ export function* transcriptPages(
         } else messages.push(visible)
         source?.offsets?.set(messages[finalIndex]!, visibleCount)
         source?.ids.set(messages[finalIndex]!, id)
-        source?.ids.set(visible, id)
         visibleCount++
         // An omitted row keeps its depth and identity but consumes no model budget.
         const sent = projected ? projected[i] : visible

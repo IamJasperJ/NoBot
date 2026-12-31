@@ -83,7 +83,6 @@ function* sample(store: ChatStore, model: ResolvedModel, input: Probe) {
     if ((plan.completion.n ?? 1) > 1) {
       plan.adjustments.push({ field: 'n', from: plan.completion.n!, to: 1 })
       plan.completion.n = 1
-      plan.completion.stream = false
     }
     if (plan.options.samplingParams?.stop) plan.options.samplingParams.stop = ['<end-of-test>']
   }

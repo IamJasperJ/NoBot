@@ -69,7 +69,7 @@ export function prepareDialogue(
     messages: Message[],
     initial: number,
     idAt: (m: Message, i: number) => number | undefined,
-    commands?: WeakSet<Message>,
+    source?: HistorySource,
     scan = false,
   ) {
     if (!hasDialogue && !changes) return messages
@@ -90,8 +90,9 @@ export function prepareDialogue(
       }
       const edit = scan ? undefined : replacement
       const body = edit ?? (message.role === 'assistant' ? contentText(message.content) : message.content)
-      const role = textSource(message.role, commands?.has(message))
-      const add = (text: string) => lines.push({ role, text, depth: current, speakerId: message.speakerId })
+      const role = textSource(message.role, source?.commands?.has(message))
+      const edited = id !== undefined && source?.edited?.has(id)
+      const add = (text: string) => lines.push({ role, text, depth: current, speakerId: message.speakerId, edited })
       positions.push(i)
       if (typeof body === 'string') add(body)
       else for (const part of body) if (part.type === 'text') add(part.text)
@@ -117,13 +118,13 @@ export function prepareDialogue(
 
   // The reader supplies descending pages. Depth counts filtered dialogue positions,
   // including staged group replies and the current input, independently of tokens.
-  function* measure(page: HistoryRow[], offset: number, commands?: WeakSet<Message>) {
+  function* measure(page: HistoryRow[], offset: number, source?: HistorySource) {
     const ascending = page.slice().reverse()
     const messages = yield* projectMessages(
       ascending.map((r) => r.visible),
       offset,
       (_, i) => ascending[i]!.id,
-      commands,
+      source,
     )
     return messages.reverse().map((message, i) => {
       const { id } = page[i]!
@@ -145,11 +146,9 @@ export function prepareDialogue(
         if (id !== undefined && omit(message, id)) removed.add(i)
       }
     }
-    const messages = yield* projectMessages(previous, depth, identify, historySource?.commands)
+    const messages = yield* projectMessages(previous, depth, identify, historySource)
     const separateScan = scanMessages ?? (rewritten && round.historyDepth ? previous : undefined)
-    const scan = separateScan
-      ? yield* projectMessages(separateScan, depth, identify, historySource?.commands, true)
-      : messages
+    const scan = separateScan ? yield* projectMessages(separateScan, depth, identify, historySource, true) : messages
     const inputs =
       text === undefined
         ? []

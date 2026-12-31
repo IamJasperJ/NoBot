@@ -19,6 +19,7 @@ export function projectionKey(rules: Rule[]) {
     return JSON.stringify([
       fingerprint,
       line.role,
+      !!line.edited,
       line.speakerId,
       bucket,
       hash('sha256', Buffer.from(line.text, 'utf16le'), 'base64'),

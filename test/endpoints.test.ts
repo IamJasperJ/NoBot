@@ -783,7 +783,7 @@ test('A probe checks the active preset locally, then sends only a synthetic sing
   const selected = store.prompts.create({
     ...store.prompts.get('tavern').preset,
     generation: { temperature: 1.2, maxTokens: 4000, stop: ['hidden-stop'] },
-    completion: { prefill: 'hidden-prefill', reasoningEffort: 'high' },
+    completion: { prefill: 'hidden-prefill', reasoningEffort: 'high', n: 3, stream: true },
   })
   const actor = store.characters.create({ name: 'hidden-character', greeting: 'hidden-greeting' })
   const chat = store.start(1, { actors: [actor.id], muted: [] }, { promptPreset: selected.id })
@@ -804,6 +804,8 @@ test('A probe checks the active preset locally, then sends only a synthetic sing
   assert.partialDeepStrictEqual(failed, { ok: false, code: 'MODEL_ASSISTANT_END', providerStatus: 400 })
   assert.equal(sent.length, 2)
   assert.equal(sent[1]!.max_tokens, 512)
+  assert.equal(sent[1]!.stream, true)
+  assert.equal(sent[1]!.n, undefined)
   assert.equal(sent[1]!.temperature, 1.2)
   assert.equal(sent[1]!.reasoning_effort, 'high')
   assert.equal(sent[1]!.tools, undefined)

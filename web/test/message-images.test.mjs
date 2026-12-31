@@ -210,7 +210,7 @@ test('Rejected sends keep both draft parts. Manual player messages persist image
   await saved.getByText('with photo').waitFor()
   assert.equal(await saved.locator('.chat-images img').getAttribute('src'), src)
   await button('编辑消息').click()
-  const editor = page.locator('.editing textarea')
+  const editor = page.getByRole('textbox', { name: '编辑消息', exact: true })
   await editor.fill('')
   await editor.press('Control+Enter')
   await editor.waitFor({ state: 'detached' })

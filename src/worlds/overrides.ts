@@ -7,6 +7,7 @@ const fields = [
   'avatar',
   'description',
   'publicDescription',
+  'personaInjection',
   'tags',
   'personality',
   'talkativeness',

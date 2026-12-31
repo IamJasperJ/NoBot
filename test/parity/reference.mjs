@@ -140,3 +140,26 @@ export async function configure(page, modelURL, card) {
     { modelURL, card },
   )
 }
+
+export function guideCard() {
+  return {
+    spec: 'chara_card_v2',
+    spec_version: '2.0',
+    data: {
+      name: 'Guide',
+      description: 'Profile marker',
+      creator: '',
+      creator_notes: '',
+      tags: [],
+      personality: '',
+      scenario: '',
+      first_mes: 'Greeting marker',
+      mes_example: '',
+      alternate_greetings: [],
+      character_version: '',
+      system_prompt: '',
+      post_history_instructions: '',
+      extensions: {},
+    },
+  }
+}

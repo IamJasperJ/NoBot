@@ -186,3 +186,69 @@ test('Command output and public reasoning use separate display and prompt projec
   store.regex.setPaused(current, 0, true)
   assert.ok(store.timeline.page(current).every((line) => line.displayContent === undefined))
 })
+
+test('Source regex honors edits independently of destination, projection cache and history mode', async (t) => {
+  const common = { placement: [1], findRegex: '/seed/g', replaceString: 'new' }
+  const { store, chat } = setup(t, [
+    { ...common, findRegex: 'new', replaceString: 'ordered', markdownOnly: true },
+    common,
+    { ...common, findRegex: 'second', replaceString: 'always', runOnEdit: true },
+    { ...common, findRegex: 'third', replaceString: 'screen', markdownOnly: true, runOnEdit: false },
+    { ...common, findRegex: 'third', replaceString: 'model', promptOnly: true, runOnEdit: false },
+  ])
+  const text = 'seed second third'
+  const first = store.play.append(chat, { kind: 'player', text }).cursor
+  assert.equal(store.timeline.page(first)[0]!.displayContent, 'ordered always screen')
+  const edited = store.edit(first, first.leaf!, text).cursor
+  const second = store.play.append(edited, { kind: 'player', text }).cursor
+  assert.deepEqual(
+    store.timeline.page(second).map((m) => m.displayContent),
+    ['seed always screen', 'ordered always screen'],
+  )
+  for (const mode of ['visible', 'full'] as const) {
+    const session = new ChatSession(store, second, null, mode)
+    const body = JSON.stringify((await session.previewAsync(model, request)).messages)
+    assert.match(body, /seed always model/)
+    assert.match(body, /new always model/)
+    assert.doesNotMatch(body, /screen/)
+  }
+})
+
+test('Editing public reasoning leaves body and transcript intact and restores metadata with versions', async (t) => {
+  const { store, chat, speaker } = setup(t, [
+    { placement: [6], findRegex: 'sample', replaceString: 'never', runOnEdit: false },
+    { placement: [6], findRegex: 'sample', replaceString: 'shown', runOnEdit: true },
+  ])
+  const initial = store.saveRound(
+    chat,
+    { role: 'user', content: 'Go', timestamp: 1 },
+    [
+      {
+        speaker,
+        steps: [
+          say([
+            { type: 'thinking', thinking: 'private' },
+            { type: 'text', text: 'reply' },
+          ]),
+        ],
+      },
+    ],
+    1,
+  )
+  const id = initial.leaf!
+  const before = store.transcript(initial)
+  const edited = store.edit(initial, id, { reasoning: 'sample' }).cursor
+  const line = store.timeline.page(edited).at(-1)!
+  assert.equal(line.editedAt, null)
+  assert.deepEqual(line.reasoning, { text: 'sample', edited: true, display: 'shown' })
+  assert.deepEqual(store.transcript(edited), before)
+  assert.doesNotMatch(JSON.stringify(line), /private/)
+  const preview = await new ChatSession(store, edited).previewAsync(model, request)
+  assert.doesNotMatch(JSON.stringify(preview.messages), /sample|private|shown/)
+  assert.throws(() => store.edit(edited, line.parentId!, { reasoning: 'reject' }), { code: 'INVALID_CHAT_REPLY' })
+  const deleted = store.edit(edited, id, { reasoning: '', text: 'updated' }).cursor
+  assert.equal(store.timeline.page(deleted).at(-1)!.reasoning, undefined)
+  const version = store.versions(1, deleted.id)[0]!.id
+  const copy = await store.files.restore({ world: 1, version, title: 'Copy' })
+  assert.partialDeepStrictEqual(store.timeline.page(copy).at(-1), { content: 'reply', reasoning: { text: 'sample' } })
+})

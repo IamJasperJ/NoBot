@@ -14,7 +14,13 @@ import type { Bindings } from './bindings.ts'
 import type { ProjectionCache } from './cache.ts'
 
 export type ProjectionSource = RegexSource | 'commandInput'
-type Transform = (source: ProjectionSource, text: string, depth?: number, speakerId?: string | null) => string
+type Transform = (
+  source: ProjectionSource,
+  text: string,
+  depth?: number,
+  speakerId?: string | null,
+  edited?: boolean,
+) => string
 const limit = 128 * 1024
 
 export interface MacroRenderer {
@@ -32,6 +38,8 @@ export interface MacroRenderer {
 
 export type ProjectionRule = Pick<CardRuleView, 'role' | 'sources' | 'scope' | 'minDepth' | 'maxDepth'> &
   Pick<RegexRule, 'pattern' | 'flags' | 'replacement' | 'substituteRegex'> & {
+    // Only source-stage rules are conditional on edits. Display and prompt rules always project.
+    runOnEdit?: boolean
     origin?: 'card' | 'preset' | 'global'
     name?: string
     speakerId?: string
@@ -44,7 +52,7 @@ export function targets(rule: Rule, source: RegexSource) {
   return rule.role === 'both' ? source === 'user' || source === 'assistant' : rule.role === source
 }
 
-// 只处理公开正文中有明确标记的片段。服务商的隐藏推理不进入这里。
+// Match only explicit inline sections. Provider transcripts stay private.
 function publicReasoning(text: string, transform: (body: string) => string) {
   let open: RegExpMatchArray | undefined
   let output = ''
@@ -265,11 +273,12 @@ export function ruleProjector(rules: Rule[], render?: MacroRenderer) {
     world: forSource('world'),
     reasoning: forSource('reasoning'),
   }
-  // 整条回复上的规则已经覆盖内嵌片段，避免重复执行。
+  // A rule targeting both channels must not transform the same inline section twice.
   const inline = programs.reasoning.filter(({ rule }) => !targets(rule, 'assistant'))
   let remaining = growthLimit
-  function apply(program: typeof compiled, text: string, depth?: number, speakerId?: string | null) {
+  function apply(program: typeof compiled, text: string, depth?: number, speakerId?: string | null, edited?: boolean) {
     for (const { rule, select } of program) {
+      if (edited && 'runOnEdit' in rule && rule.runOnEdit === false) continue
       if ('speakerId' in rule && rule.speakerId && speakerId !== undefined && speakerId !== rule.speakerId) continue
       if (
         depth !== undefined &&
@@ -285,16 +294,16 @@ export function ruleProjector(rules: Rule[], render?: MacroRenderer) {
     }
     return text
   }
-  const transform: Transform = (source, text, depth, speakerId) => {
+  const transform: Transform = (source, text, depth, speakerId, edited) => {
     if (source === 'world' && !text) return text
     if (source === 'commandInput') {
-      const command = apply(programs.command, text, depth)
-      return apply(programs.user, command, depth)
+      const command = apply(programs.command, text, depth, undefined, edited)
+      return apply(programs.user, command, depth, undefined, edited)
     }
     const owner = source === 'user' || (source === 'command' && !speakerId) ? undefined : (speakerId ?? null)
     if (source === 'assistant' && inline.length && text.includes('<'))
-      text = publicReasoning(text, (body) => apply(inline, body, depth, owner))
-    return apply(programs[source], text, depth, owner)
+      text = publicReasoning(text, (body) => apply(inline, body, depth, owner, edited))
+    return apply(programs[source], text, depth, owner, edited)
   }
   const context = compiled.length ? createContext({}, { codeGeneration: { strings: false, wasm: false } }) : undefined
   function run<T>(work: (apply: Transform) => T): T {

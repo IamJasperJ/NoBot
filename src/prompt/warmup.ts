@@ -37,9 +37,9 @@ export function* warmPrompt(store: ChatStore, chat: ChatCursor) {
     available: Infinity,
     scanDepth: 0,
     meter,
-    project(page, offset, commands) {
+    project(page, offset, source) {
       check()
-      return dialogue.measure(page, offset + 1, commands)
+      return dialogue.measure(page, offset + 1, source)
     },
   })
 }

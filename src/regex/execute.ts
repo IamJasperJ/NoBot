@@ -3,7 +3,7 @@ import { DomainError } from '../i18n/index.ts'
 import { type ProjectionSource, type Rule, ruleProjector } from './apply.ts'
 import { type Bindings, restoreRenderer } from './bindings.ts'
 
-export type Line = { role: ProjectionSource; text: string; depth?: number; speakerId?: string | null }
+export type Line = { role: ProjectionSource; text: string; depth?: number; speakerId?: string | null; edited?: boolean }
 export type ProjectionRequest = { rules: Rule[]; lines: Line[]; bindings?: Bindings; display: boolean }
 export type Projected = {
   text: string
@@ -25,7 +25,7 @@ export function execute({ rules, lines, bindings, display }: ProjectionRequest) 
       const pages = program.rows(lines.length - start, (apply, i) => {
         const row = lines[start + i]!
         const before = program.remaining
-        const text = apply(row.role, row.text, row.depth, row.speakerId)
+        const text = apply(row.role, row.text, row.depth, row.speakerId, row.edited)
         output.push({ text, growth: before - program.remaining })
       })
       for (const _ of pages) {

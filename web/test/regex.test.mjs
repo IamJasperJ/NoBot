@@ -82,7 +82,7 @@ test('Editing and disabling display rules refreshes loaded pages while editing a
   await button('复制正文').click()
   assert.equal(await page.evaluate(() => window.copiedText), 'raw-0')
   await rows.first().getByRole('button', { name: '编辑消息' }).click()
-  const editor = page.locator('.editing textarea')
+  const editor = page.getByRole('textbox', { name: '编辑消息', exact: true })
   assert.equal(await editor.inputValue(), 'raw-0')
   await editor.fill('raw-200')
   await editor.press('Control+Enter')

@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { readChatFile } from '../../src/play/exchange.ts'
 import { pendingPrompts } from '../../src/play/injection-exchange.ts'
 import { fixture } from '../../web/test/fixture.mjs'
-import { configure, reference } from './reference.mjs'
+import { configure, guideCard, reference } from './reference.mjs'
 
 test('same roleplay turn on both hosts', { timeout: 150000 }, async (t) => {
   const requests = []
@@ -34,26 +34,7 @@ test('same roleplay turn on both hosts', { timeout: 150000 }, async (t) => {
     res.end(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`)
   })
   const page = await reference(t, host)
-  const card = {
-    spec: 'chara_card_v2',
-    spec_version: '2.0',
-    data: {
-      name: 'Guide',
-      description: 'Profile marker',
-      creator: '',
-      creator_notes: '',
-      tags: [],
-      personality: '',
-      scenario: '',
-      first_mes: 'Greeting marker',
-      mes_example: '',
-      alternate_greetings: [],
-      character_version: '',
-      system_prompt: '',
-      post_history_instructions: '',
-      extensions: {},
-    },
-  }
+  const card = guideCard()
   const preset = await configure(page, host.modelURL, card)
   const watch = (api, events) => {
     window.timeline = []

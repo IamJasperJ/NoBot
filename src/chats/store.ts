@@ -691,56 +691,62 @@ export class ChatStore {
     })
   }
 
-  edit(chat: ChatCursor, id: number, value: string, load = true, limit = -1) {
+  private editText(chat: ChatCursor, id: number, value: string) {
+    const row = this.db
+      .prepare(`
+      SELECT m.role,m.kind, m.parent_id, m.excluded,m.speaker_id, s.transcript, p.character_id FROM messages m
+      JOIN chats c ON c.id=m.chat_id
+      LEFT JOIN chat_participants p ON p.chat_id=m.chat_id AND p.id=m.speaker_id
+      LEFT JOIN reply_steps s ON s.message_id = m.id
+      WHERE m.chat_id = ? AND m.id = ? AND c.world_id=?
+    `)
+      .get(chat.id, id, chat.worldId)
+    if (!row) throw new DomainError('MESSAGE_NOT_FOUND')
+    const source = row.excluded
+      ? value
+      : this.hooks.snapshot().message({
+          worldId: chat.worldId,
+          chatId: chat.id,
+          characterId: row.character_id ? String(row.character_id) : null,
+          kind: 'edit',
+          text: value,
+          preview: false,
+        })
+    const text =
+      row.kind === 'comment'
+        ? source
+        : this.macros({ ...chat, leaf: row.parent_id === null ? null : Number(row.parent_id) }).message(
+            source,
+            row.role === 'user' ? 'user' : 'assistant',
+            typeof row.speaker_id === 'string' ? row.speaker_id : null,
+          )
+    if (!text.trim() && !this.db.prepare('SELECT 1 FROM message_images WHERE message_id=?').get(id))
+      throw new DomainError('MISSING_MESSAGE_TEXT')
+    this.db.prepare('UPDATE messages SET content = ?, edited_at = ? WHERE id = ?').run(text, Date.now(), id)
+    this.writer.updateSource(id, source === text ? undefined : source)
+    if (row.parent_id === null)
+      this.db
+        .prepare('UPDATE chats SET title = ? WHERE id = ? AND custom_title=0')
+        .run(text.slice(0, 40) || '🖼️', chat.id)
+    if (row.role === 'assistant') {
+      const steps = readSteps(row.transcript)
+      const last = steps.at(-1)
+      if (last?.role !== 'assistant') throw new DomainError('CHARACTER_REPLY_REQUIRED')
+      // Editing invalidates the text signature. Keep earlier tool calls paired with their results.
+      last.content = [{ type: 'text', text }]
+      delete last.responseId
+      this.db.prepare('UPDATE reply_steps SET transcript = ? WHERE message_id = ?').run(JSON.stringify(steps), id)
+    }
+  }
+
+  edit(chat: ChatCursor, id: number, change: string | { text?: string; reasoning: string }, load = true, limit = -1) {
     if (!chat.leaf) throw new DomainError('MISSING_MESSAGE_TEXT')
     const leaf = chat.leaf
     return this.transaction(() => {
-      const row = this.db
-        .prepare(`
-        SELECT m.role,m.kind, m.parent_id, m.excluded,m.speaker_id, s.transcript, p.character_id FROM messages m
-        JOIN chats c ON c.id=m.chat_id
-        LEFT JOIN chat_participants p ON p.chat_id=m.chat_id AND p.id=m.speaker_id
-        LEFT JOIN reply_steps s ON s.message_id = m.id
-        WHERE m.chat_id = ? AND m.id = ? AND c.world_id=?
-      `)
-        .get(chat.id, id, chat.worldId)
-      if (!row) throw new DomainError('MESSAGE_NOT_FOUND')
-      const source = row.excluded
-        ? value
-        : this.hooks.snapshot().message({
-            worldId: chat.worldId,
-            chatId: chat.id,
-            characterId: row.character_id ? String(row.character_id) : null,
-            kind: 'edit',
-            text: value,
-            preview: false,
-          })
-      const text =
-        row.kind === 'comment'
-          ? source
-          : this.macros({ ...chat, leaf: row.parent_id === null ? null : Number(row.parent_id) }).message(
-              source,
-              row.role === 'user' ? 'user' : 'assistant',
-              typeof row.speaker_id === 'string' ? row.speaker_id : null,
-            )
-      if (!text.trim() && !this.db.prepare('SELECT 1 FROM message_images WHERE message_id=?').get(id))
-        throw new DomainError('MISSING_MESSAGE_TEXT')
       this.beforeEdit(chat, id)
-      this.db.prepare('UPDATE messages SET content = ?, edited_at = ? WHERE id = ?').run(text, Date.now(), id)
-      this.writer.updateSource(id, source === text ? undefined : source)
-      if (row.parent_id === null)
-        this.db
-          .prepare('UPDATE chats SET title = ? WHERE id = ? AND custom_title=0')
-          .run(text.slice(0, 40) || '🖼️', chat.id)
-      if (row.role === 'assistant') {
-        const steps = readSteps(row.transcript)
-        const last = steps.at(-1)
-        if (last?.role !== 'assistant') throw new DomainError('CHARACTER_REPLY_REQUIRED')
-        // Editing invalidates the text signature. Keep earlier tool calls paired with their results.
-        last.content = [{ type: 'text', text }]
-        delete last.responseId
-        this.db.prepare('UPDATE reply_steps SET transcript = ? WHERE message_id = ?').run(JSON.stringify(steps), id)
-      }
+      const text = typeof change === 'string' ? change : change.text
+      if (text !== undefined) this.editText(chat, id, text)
+      if (typeof change !== 'string') this.metadata.editReasoning(chat, id, change.reasoning)
       return {
         cursor: this.advance(chat, leaf, 'edited', id),
         messages: load ? this.transcript(chat, chat.leaf, limit) : [],

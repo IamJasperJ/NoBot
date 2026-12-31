@@ -122,6 +122,7 @@ function parse(raw: unknown, index: number, names: Names, preset: boolean): Pars
   view.substituteRegex = substituteRegex
   const rule: ProjectionRule = {
     name: view.name,
+    ...(!markdownOnly && !promptOnly && { runOnEdit: result.data.runOnEdit ?? false }),
     role: view.role,
     sources: view.sources,
     scope: view.scope,

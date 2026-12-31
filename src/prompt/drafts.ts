@@ -1,6 +1,6 @@
 import type { DraftRequest } from '../../shared/drafts.ts'
 import type { ChatParticipant } from '../chats/participant.ts'
-import type { Block } from './blocks.ts'
+import { type Block, personaExtension } from './blocks.ts'
 import type { Round } from './context.ts'
 import { macros } from './templates.ts'
 import type { WorldInfo } from './world-info.ts'
@@ -44,6 +44,10 @@ export function draftPrompt(
     if (text)
       blocks.push({ id, source: id, text, role: 'system', placement: 'before', order: 0, priority: 70, required })
   }
+  const p = player?.data
+  const profile = p && !summary ? [p.name, p.description, p.personality, p.scenario].filter(Boolean).join('\n') : ''
+  const extension = profile && personaExtension(info, profile)
+  if (extension && info.personaPosition === 'noteBefore') blocks.push(extension)
   // Drafts have no AI speaker, so only entries without speaker restrictions are available.
   for (const position of [
     'before',
@@ -71,9 +75,8 @@ export function draftPrompt(
   }
   if (round.summary) add('summary', `[Story so far]\n${round.summary.text}`)
   if (!summary) {
-    const p = player?.data
-    if (p)
-      add('personaDescription', [p.name, p.description, p.personality, p.scenario].filter(Boolean).join('\n'), true)
+    if (info.personaPosition === 'prompt') add('personaDescription', profile, true)
+    if (extension && info.personaPosition !== 'noteBefore') blocks.push(extension)
     if (round.world) add('worldDefinition', `[World] ${round.world.name}\n${round.world.description}`)
     if (round.location) add('location', `[Place] ${round.location.name}\n${round.location.description}`)
     if (round.scene) add('scenario', `[Scene] ${round.scene}`)

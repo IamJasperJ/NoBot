@@ -178,7 +178,7 @@ function CardRules({
                     <small>
                       {t('原预设的编辑触发标记')} · {String(rule.runOnEdit)}
                       <br />
-                      {t('只在显示或组装上下文时处理，不修改消息原文。')}
+                      {t('编辑触发标记只影响源文本规则。显示和上下文规则始终按当前配置执行，消息原文不变。')}
                     </small>
                   )}
                 </div>
@@ -239,7 +239,7 @@ function Rules({ path, props }: { path: string; props: PanelProps }) {
           {t(
             data.paused
               ? '正则已暂停。已选规则会保留，重新开启后生效。'
-              : '依次执行账号全局、会话、角色卡和预设中的规则。',
+              : '先处理源文本，再处理显示或上下文。每阶段按账号全局、会话、角色卡、预设顺序执行。',
           )}
         </small>
         {global.error && <small role="alert">{global.error.message}</small>}
@@ -422,7 +422,7 @@ function Rules({ path, props }: { path: string; props: PanelProps }) {
           <small>{t('处理旁白、手写角色台词和批注。/ask 先应用命令规则，再应用玩家规则。批注只用于显示。')}</small>
         )}
         {rule.role === 'reasoning' && (
-          <small>{t('只处理公开回复中成对的 <think> 或 <reasoning> 标签内的文字。')}</small>
+          <small>{t('处理公开回复的 <think>、<reasoning> 片段和独立公开推理。独立内容仅供显示。')}</small>
         )}
         <div className="regex-options">
           {(['minDepth', 'maxDepth'] as const).map((key) => (

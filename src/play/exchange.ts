@@ -82,13 +82,18 @@ function metadataFor(source: ExtensionInput, report: ChatImportReport, info?: Ex
     if (value != null) Object.assign(data, { [key]: value })
   }
   if (info) {
-    const swipe: Fields = {}
+    const swipe: NonNullable<MessageMetadata['swipe']> = {}
     for (const key of Object.keys(extensions) as (keyof typeof extensions)[])
-      if (info[key] != null) swipe[key] = info[key]!
+      if (info[key] != null) Object.assign(swipe, { [key]: info[key] })
     if (Object.keys(swipe).length && JSON.stringify(swipe) !== JSON.stringify(data)) data.swipe = swipe
   }
   if (!Object.keys(data).length) return
-  if (data.reasoning !== undefined || data.extra?.reasoning !== undefined || data.swipe?.reasoning !== undefined)
+  if (
+    data.reasoning !== undefined ||
+    data.extra?.reasoning !== undefined ||
+    data.swipe?.reasoning !== undefined ||
+    data.swipe?.extra?.reasoning !== undefined
+  )
     report.reasoning = (report.reasoning ?? 0) + 1
   if (Object.keys(data).length > 1 || !data.extra || Object.keys(data.extra).some((k) => k !== 'type'))
     report.metadata = (report.metadata ?? 0) + 1

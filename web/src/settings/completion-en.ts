@@ -35,8 +35,8 @@ export const completionEn = {
     'These options apply to OpenAI-compatible endpoints. The display preference is separate.',
   向服务端请求流式响应: 'Request streaming from the endpoint',
   单次候选数: 'Candidates per request',
-  '多候选使用非流式请求，可能增加费用。仅对普通世界无工具的单聊生效。':
-    'Multiple candidates use a non-streaming request and may cost more. Only available in tool-free direct chats in the default world.',
+  '多候选可能增加费用。流式显示第一条，其余在生成完成后可切换。仅对普通世界无工具的单聊生效。':
+    'Multiple candidates may cost more. Streaming shows the first choice. Others become available upon completion. Only available in tool-free direct chats in the default world.',
   推理强度: 'Reasoning effort',
   极低: 'Minimal',
   低: 'Low',

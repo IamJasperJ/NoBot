@@ -104,7 +104,8 @@ function* allocate(
 }
 
 const roleOrder = { assistant: 0, user: 1, system: 2 }
-const extension = (b: Block) => Number(b.id === 'charDepth' || b.id === 'authorsNote' || !!b.lore)
+const extension = (b: Block) =>
+  Number(b.id === 'charDepth' || b.id === 'authorsNote' || b.id === 'personaDescription' || !!b.lore)
 function place(blocks: PreparedBlock[], length: number, structured: boolean) {
   const before: PreparedBlock[] = [],
     after: PreparedBlock[] = []

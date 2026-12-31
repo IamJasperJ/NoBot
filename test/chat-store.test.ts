@@ -35,7 +35,7 @@ test('History and transcript each traverse the selected branch once', (t) => {
   })
   db.exec(`
     CREATE TEMP VIEW messages AS
-    SELECT id, chat_id, read_parent(parent_id) AS parent_id, role, content, created_at, speaker_id, speaker_name, excluded,kind
+    SELECT id, chat_id, read_parent(parent_id) AS parent_id, role, content, created_at, speaker_id, speaker_name, edited_at, excluded,kind
     FROM main.messages
   `)
 

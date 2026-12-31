@@ -558,3 +558,59 @@ test('V2 lore respects scan depth, secondary keys, case, word boundaries, recurs
   assert.match(flat, /海图/)
   assert.doesNotMatch(flat, /航路/)
 })
+
+test('Persona placement respects role, note timing and explicit macro use', (t) => {
+  const { store, roster, me } = setup(t)
+  const chat = store.start(1, roster, {
+    authorNote: { text: 'Note marker', depth: 1, interval: 1, order: 100, role: 'user' },
+  })
+  const preview = () => new ChatSession(store, chat).preview(model, { type: 'ask', text: 'Question' })
+  for (const position of ['noteBefore', 'noteAfter'] as const) {
+    const personaInjection = { position, role: 'system' as const, depth: 0 }
+    store.characters.update(me.id, { personaInjection })
+    const prompt = preview()
+    const placed = prompt.placements.filter((b) => b.id === 'personaDescription')
+    assert.equal(placed.length, 1)
+    assert.equal(placed[0]?.placement, 1)
+    assert.equal(placed[0]?.requested, 'user')
+    const body = prompt.messages.map((m) => m.content).join('\n')
+    assert.equal(body.indexOf('秘密继承人') < body.indexOf('Note marker'), position === 'noteBefore')
+    assert.deepEqual(parseCard(exportCard(store.characters.get(me.id))).personaInjection, personaInjection)
+  }
+  const disabled = store.configure(chat, {
+    authorNote: { text: 'Note marker', depth: 1, interval: 0, order: 100, role: 'user' },
+  })
+  const session = new ChatSession(store, disabled)
+  const ask = { type: 'ask' as const, text: 'Question' }
+  assert.doesNotMatch(JSON.stringify(session.preview(model, ask).messages), /秘密继承人|Note marker/)
+  store.characters.update(me.id, { personaInjection: { position: 'none', depth: 2, role: 'system' } })
+  assert.doesNotMatch(JSON.stringify(session.preview(model, { type: 'impersonate' }).messages), /秘密继承人/)
+  const explicit = store.configure(disabled, {
+    authorNote: { text: '{{persona}}', depth: 1, interval: 1, order: 100, role: 'system' },
+  })
+  assert.match(JSON.stringify(new ChatSession(store, explicit).preview(model, ask).messages), /秘密继承人/)
+})
+
+test('Persona placement inherits through world and chat overrides without exposing the private profile', (t) => {
+  const { store, roster, world, me } = setup(t)
+  store.characters.update(me.id, { personaInjection: { position: 'none', depth: 2, role: 'system' } })
+  store.cast.update(world.id, me.id, { personaInjection: { position: 'depth', depth: 0, role: 'assistant' } })
+  const chat = store.start(world.id, roster)
+  const ask = { type: 'ask' as const, text: 'Question' }
+  const result = new ChatSession(store, chat).preview(model, ask)
+  const placed = result.placements.find((b) => b.id === 'personaDescription')
+  assert.equal(placed?.requested, 'assistant')
+  assert.equal(placed?.placement, 0)
+  assert.match(JSON.stringify(result.messages), /绘图员/)
+  assert.doesNotMatch(JSON.stringify(result.messages), /秘密继承人/)
+  const participantId = store.participants.list(chat).find((m) => m.controller === 'human')!.id
+  const edited = store.changeParticipant(chat, world.id, {
+    type: 'edit',
+    participantId,
+    patch: { personaInjection: { position: 'noteAfter' } },
+  })
+  const next = new ChatSession(store, edited).preview(model, ask)
+  assert.equal(next.placements.find((b) => b.id === 'personaDescription')?.placement, 4)
+  assert.equal(store.characters.get(me.id).personaInjection?.position, 'none')
+  assert.throws(() => store.cast.update(world.id, me.id, { personaInjection: { position: 'depth', depth: -1 } }))
+})

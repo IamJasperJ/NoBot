@@ -54,7 +54,7 @@ test('A bounded window visits only recent ancestors and separates the deeper lor
     return id
   })
   db.exec(`CREATE TEMP VIEW messages AS SELECT id,chat_id,read_parent(parent_id) AS parent_id,
-    role,content,created_at,speaker_id,speaker_name,excluded,kind FROM main.messages`)
+    role,content,created_at,speaker_id,speaker_name,edited_at,excluded,kind FROM main.messages`)
   const result = finish(store.promptHistory(chat, null, 'visible', { available: 256, scanDepth: 110 }))
   assert.ok(result.truncated)
   assert.ok(result.messages.length < 110)

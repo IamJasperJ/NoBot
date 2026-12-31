@@ -74,13 +74,24 @@ export function projections(db: DatabaseSync, chat: ChatCursor, scope: RegexRule
   const { revision, rules, paused } = readRules(db, chat)
   if (paused) return { revision, active: [], depthLimit: 0, dynamic: false }
   const global = globalRules(db)
-  const active: (RegexRule | ProjectionRule)[] = global.active.filter((r) => r.scope === scope || r.scope === 'both')
-  active.push(...rules.filter((r) => r.enabled && r.scope === scope))
+  // Preserve provider order within each phase. Source rewrites feed both destinations
+  // without persisting a transformed copy or performing an extra worker round-trip.
+  const active: (RegexRule | ProjectionRule)[] = []
+  const destination: (RegexRule | ProjectionRule)[] = []
+  function include(rules: ProjectionRule[]) {
+    for (const rule of rules) {
+      if (rule.scope !== scope && rule.scope !== 'both') continue
+      if (rule.runOnEdit !== undefined) active.push(rule)
+      else destination.push(rule)
+    }
+  }
+  include(global.active)
+  for (const rule of rules) if (rule.enabled && rule.scope === scope) destination.push(rule)
   const cards = revision ? cardRules(db, chat, true) : []
-  for (const card of cards)
-    for (const rule of card.active) if (rule.scope === scope || rule.scope === 'both') active.push(rule)
+  for (const card of cards) include(card.active)
   const preset = presetRules(db, chat, draft)
-  for (const rule of preset?.active ?? []) if (rule.scope === scope || rule.scope === 'both') active.push(rule)
+  if (preset) include(preset.active)
+  active.push(...destination)
   // Names, personas and rules affect earlier pages. Only depth-sensitive rules depend on new messages.
   const depthLimit = active.reduce((max, r) => Math.max(max, r.minDepth ?? 0, (r.maxDepth ?? -1) + 1), 0)
   const dynamic = scope === 'display' && usesRegexMacros(active)

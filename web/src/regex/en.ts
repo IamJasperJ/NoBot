@@ -1,11 +1,12 @@
 export const regexEn = {
   账号全局正则: 'Account-wide regex rules',
   '这些规则适用于此账号的所有会话。': 'These rules apply to every chat in this account.',
-  '依次执行账号全局、会话、角色卡和预设中的规则。': 'Rules run in account, chat, character and preset order.',
+  '先处理源文本，再处理显示或上下文。每阶段按账号全局、会话、角色卡、预设顺序执行。':
+    'Source rules run before display or context rules. Each stage uses account, chat, character and preset order.',
   从捕获内容中移除: 'Remove from captured text',
   原预设的编辑触发标记: 'Original preset runOnEdit flag',
-  '只在显示或组装上下文时处理，不修改消息原文。':
-    'Rules affect display and model context only. Stored messages remain unchanged.',
+  '编辑触发标记只影响源文本规则。显示和上下文规则始终按当前配置执行，消息原文不变。':
+    'The edit flag applies only to source rules. Display and context rules still apply without rewriting stored text.',
   启用本会话正则: 'Enable regex in this chat',
   '正则已暂停。已选规则会保留，重新开启后生效。':
     'Regex is paused. Selections will take effect when you turn it back on.',
@@ -50,8 +51,8 @@ export const regexEn = {
     'Applies to activated entries. Depth limits apply only to entries inserted at a specific depth.',
   '处理旁白、手写角色台词和批注。/ask 先应用命令规则，再应用玩家规则。批注只用于显示。':
     'Applies to narration, manually written character lines and comments. /ask runs command rules before player rules. Comments are display only.',
-  '只处理公开回复中成对的 <think> 或 <reasoning> 标签内的文字。':
-    'Applies only to visible reply text inside paired <think> or <reasoning> tags.',
+  '处理公开回复的 <think>、<reasoning> 片段和独立公开推理。独立内容仅供显示。':
+    'Applies to public <think> and <reasoning> sections and separate public reasoning. Separate reasoning is display only.',
   '包含不支持的宏。': 'Contains an unsupported macro.',
   '规则超出长度或数量限制。': 'The rule exceeds the length or count limit.',
   消息深度: 'Message depth',

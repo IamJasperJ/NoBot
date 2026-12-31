@@ -316,9 +316,14 @@ export default function ChatView({
                   illustrate={(url) => void illustration(item.id, { select: url })}
                   removeIllustration={(url) => void illustration(item.id, { remove: url })}
                   background={background}
-                  save={(value) => {
+                  save={(value, reasoning) => {
                     if (!value.trim() && !(item.role === 'user' && item.images?.length))
                       notify(t('消息不能为空。'), 'warning')
+                    else if (reasoning !== undefined && reasoning !== (item.reasoning?.text ?? ''))
+                      void timeline.change(item.id, {
+                        text: value === item.content ? undefined : value.trim(),
+                        reasoning,
+                      })
                     else void timeline.change(item.id, { text: value.trim() })
                   }}
                   swipes={!outgoing && current && (allow || item.greeting) && isReply(item) ? swipes : undefined}

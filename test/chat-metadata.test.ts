@@ -162,3 +162,23 @@ test('Versions retain only changed metadata, including a previously absent value
   assert.deepEqual((await restore(first))[2].extra, lines[1]!.extra)
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
 })
+
+test('Public reasoning follows the selected swipe when its top-level extra has unrelated fields', async (t) => {
+  const store = new ChatStore(new DatabaseSync(':memory:'))
+  t.after(() => store.close())
+  const history = JSON.stringify({
+    is_user: false,
+    mes: 'Two',
+    extra: { tone: 'warm' },
+    swipes: ['One', 'Two'],
+    swipe_id: 1,
+    swipe_info: [{ extra: { reasoning: 'Earlier' } }, { extra: { reasoning: 'Selected' } }],
+  })
+  const chat = await store.files.create(1, { roster: { actors: [], muted: [] }, options: {}, history, swipes: true })
+  assert.equal(chat.importReport?.reasoning, 2)
+  assert.equal(store.timeline.page(chat)[0]!.reasoning?.text, 'Selected')
+  const next = store.edit(chat, chat.leaf!, { reasoning: '' }).cursor
+  assert.equal(store.timeline.page(next)[0]!.reasoning, undefined)
+  const first = store.timeline.publicSwipe(next, next.leaf!, 0)
+  assert.equal(store.timeline.page(store.switchTo(next, first).cursor)[0]!.reasoning?.text, 'Earlier')
+})

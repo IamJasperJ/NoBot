@@ -53,14 +53,14 @@ export const savedPrompts = z
       entries.reduce((sum, p) => sum + p.content.length, 0) <= 64000,
   )
 export type Fields = Record<string, JsonValue>
-export type MessageMetadata = {
+type MessageFields = {
   extra?: Fields
   reasoning?: string
   reasoning_duration?: number
   gen_started?: string | number
   gen_finished?: string | number
-  swipe?: Fields
 }
+export type MessageMetadata = MessageFields & { swipe?: MessageFields }
 
 export const fields = z.custom<Fields>(
   (v) => !!v && !Array.isArray(v) && typeof v === 'object' && isJsonValue(v) && JSON.stringify(v).length <= 131072,
@@ -74,6 +74,14 @@ export const writableExtra = fields.refine(
 export function decodeMetadata(raw: unknown): MessageMetadata | undefined {
   return typeof raw === 'string' ? JSON.parse(raw) : undefined
 }
+// Only user-supplied public metadata is eligible. Never read a provider transcript here.
+export function publicReasoning(data?: MessageMetadata) {
+  const type = data?.extra?.reasoning_type ?? data?.swipe?.extra?.reasoning_type
+  const text = data?.extra?.reasoning ?? data?.reasoning ?? data?.swipe?.extra?.reasoning ?? data?.swipe?.reasoning
+  if (typeof text !== 'string' || !text || type === 'hidden') return
+  return { text, edited: type === 'edited' || type === 'manual' }
+}
+
 export function messageFields(metadata: MessageMetadata | undefined) {
   if (!metadata) return
   const { swipe: _, ...fields } = metadata
@@ -150,23 +158,52 @@ export class ChatMetadata {
     })
   }
   // Only writable, visible nodes on the current path may be patched. Never rerun their text macros.
-  replaceExtra(chat: ChatCursor, id: number, extra: Fields) {
-    return transaction(this.db, () => {
-      const row = this.db
-        .prepare(`${segments} SELECT x.data FROM messages m LEFT JOIN message_metadata x ON x.message_id=m.id
+  private update(chat: ChatCursor, id: number, write: (data: MessageMetadata, role: string) => void) {
+    const row = this.db
+      .prepare(`${segments} SELECT x.data,m.role FROM messages m LEFT JOIN message_metadata x ON x.message_id=m.id
        WHERE m.chat_id=$chat AND m.id=$id AND m.excluded=0 AND m.kind<>'comment'
        AND EXISTS(SELECT 1 FROM selected WHERE $id BETWEEN first_id AND last_id)`)
-        .get({ world: chat.worldId, chat: chat.id, leaf: chat.leaf, id })
-      if (!row) throw new DomainError('MESSAGE_NOT_FOUND')
-      this.db.prepare(archive('?')).run(id)
-      const data = decodeMetadata(row.data) ?? {}
-      data.extra = writableExtra.parse(extra)
-      if (data.swipe) data.swipe.extra = data.extra
-      const next = this.advance(chat)
-      this.db
-        .prepare('INSERT INTO message_metadata VALUES(?,?) ON CONFLICT(message_id) DO UPDATE SET data=excluded.data')
-        .run(id, JSON.stringify(data))
-      return next
+      .get({ world: chat.worldId, chat: chat.id, leaf: chat.leaf, id })
+    if (!row) throw new DomainError('MESSAGE_NOT_FOUND')
+    const data = decodeMetadata(row.data) ?? {}
+    write(data, String(row.role))
+    this.db.prepare(archive('?')).run(id)
+    this.db
+      .prepare('INSERT INTO message_metadata VALUES(?,?) ON CONFLICT(message_id) DO UPDATE SET data=excluded.data')
+      .run(id, JSON.stringify(data))
+  }
+
+  // The caller owns the edit transaction, version and revision for both fields.
+  editReasoning(chat: ChatCursor, id: number, value: string) {
+    this.update(chat, id, (data, role) => {
+      if (role !== 'assistant') throw new DomainError('INVALID_CHAT_REPLY')
+      const apply = (target: MessageFields) => {
+        const extra = { ...target.extra }
+        if (value) {
+          extra.reasoning = value
+          extra.reasoning_type = 'edited'
+          if (target.reasoning !== undefined) target.reasoning = value
+        } else {
+          delete extra.reasoning
+          delete extra.reasoning_type
+          delete extra.reasoning_duration
+          delete target.reasoning
+          delete target.reasoning_duration
+        }
+        target.extra = fields.parse(extra)
+      }
+      apply(data)
+      if (data.swipe) apply(data.swipe)
+    })
+  }
+
+  replaceExtra(chat: ChatCursor, id: number, extra: Fields) {
+    return transaction(this.db, () => {
+      this.update(chat, id, (data) => {
+        data.extra = writableExtra.parse(extra)
+        if (data.swipe) data.swipe.extra = data.extra
+      })
+      return this.advance(chat)
     })
   }
 }

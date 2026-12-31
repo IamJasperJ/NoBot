@@ -236,6 +236,11 @@ export function chatRoutes(app: Hono, services: Services) {
         z.strictObject({ starred: z.boolean() }),
         z.strictObject({ revision: rev, excluded: z.boolean() }),
         z.strictObject({ revision: rev, text: z.string().trim().max(80000) }),
+        z.strictObject({
+          revision: rev,
+          text: z.string().trim().max(80000).optional(),
+          reasoning: z.string().max(80000),
+        }),
       ]),
     )
     const mid = id.parse(Number(c.req.param('id')))
@@ -244,7 +249,8 @@ export function chatRoutes(app: Hono, services: Services) {
       store.timeline.setStar(cursor(c, services), mid, data.starred)
       return c.json({ ok: true })
     }
-    return c.json(store.edit(cursor(c, services, data.revision), mid, data.text, false).cursor)
+    const change = 'reasoning' in data ? data : data.text
+    return c.json(store.edit(cursor(c, services, data.revision), mid, change, false).cursor)
   })
   app.delete(`${path}/messages/:id`, async (c) => {
     const { revision } = await input(c, z.strictObject({ revision: rev }))

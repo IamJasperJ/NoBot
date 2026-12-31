@@ -63,3 +63,33 @@ test('An empty persona macro still offers player selection or an explicitly blan
     false,
   )
 })
+
+test('Persona editor saves the depth and role used in prompt preview', async (t) => {
+  const { page, base, post } = await fixture(t)
+  const actor = await post('/characters', { name: 'Guide' })
+  const player = await post('/characters', { name: 'Traveler', description: 'Paints maps' })
+  const { id } = await post('/worlds/1/chats', {
+    roster: { actors: [actor.id], muted: [], player: player.id },
+    options: { model: 'compatible/test' },
+  })
+  await page.goto(base)
+  await page.locator('nav').getByRole('button', { name: '我的人设' }).click()
+  await page.getByRole('button', { name: '编辑当前人设' }).click()
+  const card = page.locator('.character-card')
+  const position = card.getByRole('combobox', { name: '人设注入位置' })
+  assert.equal(await position.inputValue(), 'prompt')
+  await position.selectOption('depth')
+  await card.getByRole('spinbutton', { name: '注入深度' }).fill('0')
+  await card.getByRole('combobox', { name: '注入身份' }).selectOption('assistant')
+  await card.getByRole('button', { name: '保存修改' }).click()
+  await card.waitFor({ state: 'detached' })
+  const path = `/worlds/1/chats/${id}`
+  const { cursor } = await post(path, undefined, 'GET')
+  const report = await post(`${path}/prompt-preview`, {
+    revision: cursor.revision,
+    operation: { type: 'ask', text: 'Where are we?' },
+  })
+  const marker = report.placements.find((b) => b.id === 'personaDescription')
+  assert.equal(marker?.placement, 0)
+  assert.equal(marker?.requested, 'assistant')
+})

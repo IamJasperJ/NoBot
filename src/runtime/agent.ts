@@ -32,6 +32,7 @@ export function generationStream(
   { connection, transport, models, model }: Awaited<ReturnType<typeof connectModel>>,
   trace: GenerationTrace,
   onInvalid: (error: DomainError, status: number) => void,
+  onProgress?: () => void,
 ) {
   const alternatives: Alternative[] = []
   // NoBot already budgets compatible requests. Pi's simplified API would reserve another 4096 tokens.
@@ -48,7 +49,7 @@ export function generationStream(
     const adapter = usesCompletionControls(model)
       ? completionOptions(
           model,
-          { connection, alternatives, onInvalid, transport, prefix, observer: trace },
+          { connection, alternatives, onInvalid, onProgress, transport, prefix, observer: trace },
           plan.completion,
         )
       : undefined

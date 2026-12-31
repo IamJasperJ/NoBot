@@ -2,12 +2,14 @@ import { z } from 'zod'
 import type { ModelCompatibility, RequestAdjustment, RequestFields } from '../../shared/endpoints.ts'
 import { DomainError } from '../i18n/index.ts'
 import type { CompletionSettings } from '../prompt/generation.ts'
+import { type Alternative, alternative, primaryStream } from './choices.ts'
 import { applyControls, overridesOutput, record } from './compatibility.ts'
 import type { EndpointKey } from './endpoints.ts'
 import type { ResolvedModel } from './models.ts'
 import { describeRequest, newResponse, observeCompletion, type WireObserver } from './wire.ts'
 
-export type Alternative = { text: string; truncated: boolean }
+export type { Alternative } from './choices.ts'
+
 type CompletionWire = Pick<CompletionSettings, 'stream' | 'n' | 'reasoningEffort' | 'showThoughts' | 'logitBias'>
 
 // One projection for the preview, connection test and every real model/tool request.
@@ -21,7 +23,7 @@ export function completionPayload(
   if (fields && overridesOutput(fields)) throw new DomainError('INVALID_CUSTOM_REQUEST')
   const result: Record<string, unknown> = { ...payload }
   if (options.n && options.n > 1) result.n = options.n
-  if (options.stream === false || (options.n ?? 1) > 1) {
+  if (options.stream === false) {
     result.stream = false
     delete result.stream_options
   }
@@ -139,17 +141,12 @@ async function asEvents(response: Response, count: number, alternatives?: Altern
   const { choices, ...rest } = parsed.data
   choices.sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
   const [first, ...others] = choices
-  if (!first || choices.length > count || choices.some((c, i) => (c.index ?? 0) !== i))
+  if (!first || choices.length !== count || choices.some((c, i) => (c.index ?? 0) !== i))
     throw new DomainError('INVALID_COMPLETION')
   if (others.length && (!alternatives || first.message.tool_calls?.length)) throw new DomainError('INVALID_COMPLETION')
   const siblings = others.map((choice) => {
-    if (
-      !choice.message.content?.trim() ||
-      choice.message.tool_calls?.length ||
-      (choice.finish_reason != null && choice.finish_reason !== 'stop' && choice.finish_reason !== 'length')
-    )
-      throw new DomainError('INVALID_COMPLETION')
-    return { text: choice.message.content, truncated: choice.finish_reason === 'length' }
+    if (choice.message.tool_calls?.length) throw new DomainError('INVALID_COMPLETION')
+    return alternative(choice.message.content, choice.finish_reason)
   })
   alternatives?.push(...siblings)
   const delta = { ...first.message, tool_calls: first.message.tool_calls?.map((call, index) => ({ ...call, index })) }
@@ -170,17 +167,18 @@ interface CompletionTransport {
   alternatives?: Alternative[]
   observer?: WireObserver
   prefix?: boolean
+  onProgress?: () => void
   onInvalid?: (error: DomainError, status: number) => void
 }
 
 export function completionOptions(
   model: ResolvedModel,
-  { connection, transport: send = fetch, alternatives, onInvalid, observer, prefix }: CompletionTransport,
+  { connection, transport: send = fetch, alternatives, onInvalid, onProgress, observer, prefix }: CompletionTransport,
   wire: CompletionWire = {},
 ) {
   // Pi chooses its response parser from the payload's stream flag. Project a
   // buffered request only at the HTTP boundary, then bridge its response to SSE.
-  const buffered = wire.stream === false || (wire.n ?? 1) > 1
+  const buffered = wire.stream === false
   const project = (payload: unknown) => {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload))
       throw new DomainError('INVALID_PROMPT_PAYLOAD')
@@ -210,11 +208,13 @@ export function completionOptions(
     const response = await send(input, { ...init, body, headers, redirect: 'error' })
     if (!response.ok) return response
     const json = /application\/(?:[\w.-]+\+)?json\b/i.test(response.headers.get('content-type') ?? '')
-    if (!buffered && !json) {
-      observer?.receiving(newResponse('sse'))
-      return response
-    }
     try {
+      if (!buffered && !json) {
+        observer?.receiving(newResponse('sse'))
+        if (!wire.n || wire.n === 1) return response
+        if (!alternatives) throw new DomainError('INVALID_COMPLETION')
+        return primaryStream(response, { count: wire.n, alternatives, progress: onProgress, invalid: onInvalid })
+      }
       return await asEvents(response, wire.n ?? 1, alternatives, observer)
     } catch (error) {
       // Pi wraps fetch failures before its response callback can observe the original status.

@@ -7,7 +7,7 @@ import { type MessageRemoval, useRemoval } from './removal.ts'
 import type { SwipeTarget } from './replies.ts'
 
 export type TimelineWrite = () => Promise<undefined | false>
-type Edit = { text: string } | { excluded: boolean } | { starred: boolean }
+type Edit = { text: string } | { text?: string; reasoning: string } | { excluded: boolean } | { starred: boolean }
 type Destination = SwipeTarget | { target: string; index: number }
 
 export function useTimeline(

@@ -179,7 +179,7 @@ export function* generationSteps(
     adjustments.push({ field: 'n', from: completion.n!, to: null })
     completion = { ...completion, n: undefined }
   }
-  const stream = !chatCompletions || (completion.stream !== false && (completion.n ?? 1) === 1)
+  const stream = !chatCompletions || completion.stream !== false
   const budget = limits(
     model,
     output,

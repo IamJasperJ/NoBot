@@ -1,6 +1,7 @@
 import type { Context } from 'hono'
 import { z } from 'zod'
 import { groupGeneration, replyModes } from '../../shared/group.ts'
+import { personaInjection } from '../../shared/persona.ts'
 import { characterBook } from '../characters/character.ts'
 import type { ChatStore } from '../chats/store.ts'
 import { Conflict, DomainError, type Translator } from '../i18n/index.ts'
@@ -38,6 +39,7 @@ const editable = {
   avatar,
   description: text,
   publicDescription: z.string().max(4000),
+  personaInjection,
   personality: text,
   talkativeness: z.number().min(0).max(1),
   scenario: text,

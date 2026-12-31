@@ -85,6 +85,24 @@ function injectionBlocks(items: readonly PromptInjection[], plan: ReturnType<typ
   return groups
 }
 
+// At-depth personas do not depend on the ordered persona marker. Note placements share its interval and role.
+export function personaExtension(info: WorldInfo, text: string): Block | undefined {
+  const target = info.personaTarget
+  if (!target || !text.trim()) return
+  return {
+    id: 'personaDescription',
+    source: 'personaDescription',
+    owner: info.personaPosition === 'depth' ? undefined : 'authorsNote',
+    placement: target.depth,
+    role: target.role,
+    order: target.order,
+    text,
+    required: true,
+    priority: 90,
+    ...(info.references.size ? { outlets: [...info.references] } : {}),
+  }
+}
+
 export function buildBlocks(
   round: Round,
   index: number,
@@ -114,6 +132,13 @@ export function buildBlocks(
   const biography = (member: ChatParticipant) => {
     const value = [member.data.name, member.data.publicDescription].filter(Boolean).join(' · ')
     return joined ? joined.prepare(member, 'Description', value) : value
+  }
+  const addPersona = () => {
+    if (!info.personaTarget || !persona) return
+    references.clear()
+    const block = personaExtension(info, expand(persona))
+    if (block) blocks.push(block)
+    references.clear()
   }
   let after = false
   // A disabled or empty main slot still anchors injections.
@@ -171,7 +196,7 @@ export function buildBlocks(
         info.emitLore('after', p, add)
         break
       case 'personaDescription':
-        if (user && persona) add(expand(persona), { required: true })
+        if (info.personaPosition === 'prompt' && persona) add(expand(persona), { required: true })
         break
       case 'groupMembers':
         if (grouped && join)
@@ -232,6 +257,8 @@ export function buildBlocks(
         break
       }
       case 'authorsNote': {
+        // The persona wraps the complete note, including lore inserted on either side.
+        if (info.personaPosition === 'noteBefore') addPersona()
         info.emitLore('noteBefore', p, add)
         if (note)
           add(expand(note.text), {
@@ -241,6 +268,7 @@ export function buildBlocks(
             priority: 90,
           })
         info.emitLore('noteAfter', p, add)
+        if (info.personaPosition === 'noteAfter') addPersona()
         break
       }
       case 'charDepth': {
@@ -282,6 +310,7 @@ export function buildBlocks(
     }
     if (id === 'main' && additions) blocks.push(...additions.after)
   }
+  if (info.personaPosition === 'depth') addPersona()
   if (additions) blocks.push(...additions.in_chat)
   return { blocks, excluded, unsupported: [...unsupported] }
 }

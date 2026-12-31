@@ -95,7 +95,7 @@ test('Global rules project across chats in one account and invalidate previews a
   assert.throws(select, { code: 'REGEX_CONFLICT' })
   assert.deepEqual(
     store.regex.context(chat).map((r) => r.replacement),
-    ['green', 'y'],
+    ['y', 'green'], // Source-stage card rule, then the global destination rule.
   )
   store.regex.setPaused(chat, 1, true)
   assert.equal(store.regex.context(chat).length, 0)

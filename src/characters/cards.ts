@@ -60,6 +60,8 @@ export function parseCard(raw: unknown): CharacterData {
   const data = outer.data === undefined ? outer : obj.parse(outer.data)
   const ext = obj.parse(data.extensions ?? {})
   const publicDescription = data.publicDescription ?? ext.nobot_public_description
+  const personaInjection = data.personaInjection ?? ext.nobot_persona_injection
+  delete ext.nobot_persona_injection
   delete ext.nobot_public_description
   const talkativeness = ext.talkativeness ?? data.talkativeness ?? outer.talkativeness
   return parseCharacter({
@@ -68,6 +70,7 @@ export function parseCard(raw: unknown): CharacterData {
     ...(typeof data.avatar === 'string' && { sourceAvatar: data.avatar }),
     description: data.description ?? data.context,
     publicDescription,
+    ...(personaInjection !== undefined && { personaInjection }),
     personality: data.personality,
     talkativeness: typeof talkativeness === 'string' ? Number(talkativeness) : talkativeness,
     scenario: data.scenario,
@@ -91,6 +94,7 @@ export function exportCard(card: CharacterData, version: CardVersion = card.v3 ?
   const extensions = { ...card.extensions }
   // SillyTavern may store numbers as strings. Preserve the original representation until the value changes.
   if (Number(extensions.talkativeness ?? 0.5) !== card.talkativeness) extensions.talkativeness = card.talkativeness
+  if (card.personaInjection) extensions.nobot_persona_injection = card.personaInjection
   if (card.publicDescription) extensions.nobot_public_description = card.publicDescription
   const v3 = version === '3'
   const book = card.characterBook

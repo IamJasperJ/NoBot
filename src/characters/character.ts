@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { type PersonaInjection, personaInjection } from '../../shared/persona.ts'
 import { DomainError } from '../i18n/index.ts'
 
 export const editableV3 = z.strictObject({
@@ -56,6 +57,7 @@ export interface CharacterData {
   description: string
   // Other participants see only the name and any description the author explicitly made public.
   publicDescription: string
+  personaInjection?: PersonaInjection
   tags: string[]
   personality: string
   talkativeness: number
@@ -133,6 +135,7 @@ function normalizeCharacter(value: unknown, base?: CharacterData): CharacterData
     ...(value.sourceAvatar !== undefined && { sourceAvatar: text(value.sourceAvatar, 'sourceAvatar') }),
     description: text(value.description, 'description'),
     publicDescription: text(value.publicDescription, 'publicDescription'),
+    ...(value.personaInjection !== undefined && { personaInjection: personaInjection.parse(value.personaInjection) }),
     tags: [...new Set(tags)],
     personality: text(value.personality, 'personality'),
     scenario: text(value.scenario, 'scenario'),

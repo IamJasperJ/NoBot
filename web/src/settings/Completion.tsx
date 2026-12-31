@@ -104,7 +104,9 @@ export function Completion({ preset, update }: Props) {
         change={(processing) => set({ processing })}
       />
       <Amount label={t('单次候选数')} value={c.n ?? 1} min={1} max={8} range={8} change={(n) => set({ n })} />
-      {(c.n ?? 1) > 1 && <small>{t('多候选使用非流式请求，可能增加费用。仅对普通世界无工具的单聊生效。')}</small>}
+      {(c.n ?? 1) > 1 && (
+        <small>{t('多候选可能增加费用。流式显示第一条，其余在生成完成后可切换。仅对普通世界无工具的单聊生效。')}</small>
+      )}
       <label className="field">
         {t('独立预填的适用范围')}
         <select

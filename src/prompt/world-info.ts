@@ -1,6 +1,7 @@
 import { contentText, type Message } from '@earendil-works/pi-ai'
 import { z } from 'zod'
 import type { PromptInjection } from '../../shared/generation.ts'
+import { defaultPersonaInjection } from '../../shared/persona.ts'
 import type { BookActivation, DialogueView, PromptFilter } from '../../shared/prompt-channel.ts'
 import { DomainError } from '../i18n/index.ts'
 import { type Activated, activationSteps, insertionOrder } from '../lore/activation.ts'
@@ -13,12 +14,12 @@ import { dialogueExamples } from './card-fields.ts'
 import type { Round } from './context.ts'
 import { type Customization, selectLore } from './customize.ts'
 import { type HistoryInput, isDialogue, scanHistory } from './history.ts'
-import type { Definition } from './preset.ts'
-import { promptRole } from './preset.ts'
+import { type Definition, noteSchema, promptRole } from './preset.ts'
 import { macros } from './templates.ts'
 import type { TokenMeter } from './token-counter.ts'
 import { compute, type Result } from './work.ts'
 
+const defaultNote = noteSchema.parse({ text: '' })
 const depthPrompt = z.object({
   prompt: z.string().max(12000),
   depth: z.number().int().min(0).max(500).default(4),
@@ -125,7 +126,10 @@ export function* prepareWorldInfo(
   const templates = macros(round, speakers, outletLookup, macroOptions)
   const { persona, expand, format, example } = templates
   const depth = depthPrompt.safeParse(char?.extensions.depth_prompt)
-  const note = round.authorNote
+  const injection = person.personaInjection ?? defaultPersonaInjection
+  const { position } = injection
+  const atNote = position === 'noteBefore' || position === 'noteAfter'
+  const note = round.authorNote ?? (atNote ? defaultNote : undefined)
   const useNote =
     !!note?.interval && (note.interval === 1 || (round.clock.turn > 0 && round.clock.turn % note.interval === 0))
   const silent = new Set<string>()
@@ -332,6 +336,13 @@ export function* prepareWorldInfo(
     excluded,
     emitLore,
     note: useNote ? note : undefined,
+    personaPosition: position,
+    personaTarget:
+      position === 'depth'
+        ? { ...injection, order: 100 }
+        : atNote && useNote && enabled.has('authorsNote')
+          ? note
+          : undefined,
     depth,
   }
 }

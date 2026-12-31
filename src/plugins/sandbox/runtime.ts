@@ -16,10 +16,15 @@ import { pluginRequest } from './network.ts'
 export type SandboxScope = { data: string; admin: boolean }
 const guest = readFileSync(new URL('./guest.js', import.meta.url), 'utf8')
 const task = z.strictObject({
-  method: z.enum(['file', 'sleep', 'http']),
+  method: z.enum(['file', 'sleep', 'http', 'profiles']),
   ticket: z.number().int().positive(),
   data: z.unknown(),
 })
+const profileQuery = z.discriminatedUnion('op', [
+  z.strictObject({ op: z.literal('list') }),
+  z.strictObject({ op: z.literal('get'), id: z.string() }),
+  z.strictObject({ op: z.literal('findByName'), name: z.string() }),
+])
 const scan = z.strictObject({ marker: z.string().min(1).max(128), after: z.number().int().nonnegative().optional() })
 const patch = z.strictObject({ world: z.number().int().positive(), token: z.string().max(256), patch: documentPatch })
 const maxPayload = 24 * 1024 * 1024
@@ -175,7 +180,12 @@ export async function activateGuest(
     }
   }
 
-  async function run(method: 'http' | 'file' | 'sleep', data: unknown, signal: AbortSignal) {
+  async function run(method: z.infer<typeof task>['method'], data: unknown, signal: AbortSignal) {
+    if (method === 'profiles') {
+      const request = profileQuery.parse(data)
+      if (request.op === 'list') return context.profiles.list()
+      return request.op === 'get' ? context.profiles.get(request.id) : context.profiles.findByName(request.name)
+    }
     if (method === 'file') return files(data, signal)
     if (method === 'sleep') return sleep(z.number().int().min(1).max(60000).parse(data), undefined, { signal })
     return pluginRequest(manifest, context, scope.admin, data, signal)

@@ -72,6 +72,14 @@ export const errors = {
   PLUGIN_NOT_FOUND: ['未找到此插件。', 'Plugin not found.'],
   PLUGIN_DUPLICATE: ['插件标识重复。', 'This plugin identifier is already registered.'],
   PLUGIN_INVALID: ['插件清单无效，或接口版本不受支持。', 'Invalid plugin manifest or unsupported API version.'],
+  PLUGIN_PROFILE_CONFLICT: [
+    '预设名称重复或版本已过期，请刷新后重试。',
+    'Duplicate profile name or stale revision. Refresh and try again.',
+  ],
+  PLUGIN_PROFILE_LIMIT: [
+    '每个插件最多保存 100 个预设，合计不超过 2 MiB。',
+    'Each plugin can store up to 100 profiles and 2 MiB in total.',
+  ],
   PLUGIN_CONFIG: ['插件配置与字段定义不匹配。', 'The plugin configuration does not match its declared fields.'],
   IMAGE_TASK_BUSY: ['绘图任务正在进行，请稍后重试。', 'Image generation is in progress. Try again shortly.'],
   PLUGIN_BUSY: ['插件状态正在变更，请稍后重试。', 'The plugin is changing state. Try again shortly.'],

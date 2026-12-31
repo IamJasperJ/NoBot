@@ -1,5 +1,6 @@
 import type { z } from 'zod'
 import { type imageTrigger, triggerResult } from '../../shared/image-input.ts'
+import { type ProfileWrite, valid } from '../../shared/plugin-form.ts'
 import {
   type ActionOptions,
   type InputSource,
@@ -23,6 +24,7 @@ import type { DiscoveryIssue } from './directory.ts'
 import { actionCard, type Preparation, prepareImageInput } from './image-input.ts'
 import { actionIdentity, rewriteInput, sourceText } from './input.ts'
 import { type ImageSubmit, type Instance, type PluginLoader, prepareInstance, retire } from './instance.ts'
+import { profileAccess } from './profiles.ts'
 import { pluginTask } from './task.ts'
 
 interface Entry {
@@ -122,6 +124,19 @@ export class PluginHost {
     return Array.from(this.entries.values(), (e) => this.view(e))
   }
 
+  profiles(id: string, write?: ProfileWrite) {
+    const manifest = this.entries.get(id)?.manifest
+    if (!manifest) throw new DomainError('PLUGIN_ACTION_INVALID')
+    const allowed = profileAccess(manifest)
+    if (write) {
+      if (write.op !== 'remove' && !allowed(write.values)) throw new DomainError('PLUGIN_CONFIG')
+      this.store.pluginSettings.updateProfile(id, write)
+    }
+    return this.store.pluginSettings
+      .profiles(id)
+      .map((profile) => (allowed(profile.values) ? profile : { ...profile, values: {}, incompatible: true }))
+  }
+
   async resource(id: string, request: ResourceRequest, parent: AbortSignal) {
     const entry = this.entries.get(id)
     const handler = entry?.instance?.resource
@@ -129,9 +144,30 @@ export class PluginHost {
     const allowed =
       request.op === 'discover' ? scope?.discover : request.op === 'inspect' ? scope?.inspect : scope?.document
     if (!handler || !entry?.instance || !allowed) throw new DomainError('PLUGIN_ACTION_INVALID')
+    const group = request.op === 'discover' ? scope?.discovery?.find((g) => g.id === request.group) : undefined
+    if (
+      request.op === 'discover' &&
+      (request.group !== undefined || request.values !== undefined || request.revision !== undefined)
+    ) {
+      if (!group) throw new DomainError('PLUGIN_CONFIG')
+      if (request.revision !== entry.state.revision) throw new Conflict('PLUGIN_SETTINGS_CONFLICT')
+      for (const [key, value] of Object.entries(request.values ?? {})) {
+        const field = entry.manifest.settings.find((f) => f.key === key)
+        if (!group.inputs?.includes(key) || !field || !valid(field, value)) throw new DomainError('PLUGIN_CONFIG')
+      }
+    }
+    if ('name' in request && scope?.file) {
+      const suffix = scope.file.extension.toLowerCase()
+      for (const name of request.op === 'rename' ? [request.name, request.previous] : [request.name]) {
+        if (!name.toLowerCase().endsWith(suffix) || /[/\\\p{Cc}]/u.test(name)) throw new DomainError('PLUGIN_CONFIG')
+      }
+    }
     const caller = AbortSignal.any([parent, entry.instance.interaction.signal, this.closing.signal])
     try {
-      return resourceResult.parse(await pluginTask(caller, 60_000, (signal) => handler(request, signal)))
+      const result = resourceResult.parse(await pluginTask(caller, 60_000, (signal) => handler(request, signal)))
+      if (group && result.choices && Object.keys(result.choices).some((k) => !group.keys.includes(k)))
+        throw new DomainError('PLUGIN_RESOURCE_FAILED')
+      return result
     } catch {
       throw new DomainError('PLUGIN_RESOURCE_FAILED')
     }

@@ -84,6 +84,11 @@
         if (!(bytes instanceof Uint8Array)) throw new TypeError('Image bytes required')
         return invoke('image', null, 0, bytes.slice().buffer)
       },
+      profiles: Object.freeze({
+        list: () => task('profiles', { op: 'list' }, lifetime),
+        get: (id) => task('profiles', { op: 'get', id }, lifetime),
+        findByName: (name) => task('profiles', { op: 'findByName', name }, lifetime),
+      }),
       variables: Object.freeze({
         read: (world) => invoke('variables.read', world),
         update: (world, token, patch) => invoke('variables.update', { world, token, patch }),

@@ -68,6 +68,7 @@ export function Amount({
   max,
   step = '1',
   range,
+  slider,
   unit,
   note,
   placeholder,
@@ -79,32 +80,34 @@ export function Amount({
   max?: number
   step?: string
   range?: number
+  slider?: { min: number; max: number; step: number }
   unit?: string
   note?: string
   placeholder?: string
   change: (v?: number) => void
 }) {
   const id = useId()
-  const upper = Math.max(range ?? min, value ?? min)
-  const position = value ?? (Number.isFinite(Number(placeholder)) ? Number(placeholder) : (min + upper) / 2)
-  const progress = upper > min ? (Math.min(upper, Math.max(min, position)) - min) / (upper - min) : 0
+  const lower = slider?.min ?? min
+  const upper = slider?.max ?? Math.max(range ?? min, value ?? min)
+  const position = value ?? (Number.isFinite(Number(placeholder)) ? Number(placeholder) : (lower + upper) / 2)
+  const progress = upper > lower ? (Math.min(upper, Math.max(lower, position)) - lower) / (upper - lower) : 0
   const description = note ? `${id}-note` : undefined
   return (
-    <div className={range ? 'numeric-setting slider-counter' : 'numeric-setting'}>
+    <div className={slider || range ? 'numeric-setting slider-counter' : 'numeric-setting'}>
       <label htmlFor={id}>
         {label}
         {unit && <span className="unit">{unit}</span>}
       </label>
-      {!!range && (
+      {(slider || !!range) && (
         <input
           type="range"
-          min={min}
+          min={lower}
           max={upper}
-          step={step === 'any' ? 0.01 : step}
+          step={slider?.step ?? (step === 'any' ? 0.01 : step)}
           aria-label={label}
           aria-describedby={description}
           aria-valuetext={value === undefined ? placeholder : undefined}
-          value={position}
+          value={Math.min(upper, Math.max(lower, position))}
           style={{ '--progress': `${progress * 100}%` } as CSSProperties}
           onChange={(e) => change(e.target.valueAsNumber)}
         />
@@ -114,7 +117,8 @@ export function Amount({
         id={id}
         aria-label={label}
         aria-describedby={description}
-        min={min}
+        min={Number.isFinite(min) ? min : undefined}
+        required={!!slider}
         max={max}
         step={step}
         value={value ?? ''}

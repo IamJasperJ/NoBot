@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { z } from 'zod'
+import { valid } from '../../../shared/plugin-form.ts'
 import { type PluginManifest, type PluginSetting, type PluginValues, visibleSetting } from '../../../shared/plugins.ts'
 import { useConfirm } from '../Confirm.tsx'
 import { useT } from '../i18n.ts'
@@ -30,7 +31,7 @@ export function ProfilesField({
   const [error, fail] = useState('')
   const raw = String(values[field.field] ?? '[]')
   const data = schema.safeParse(parse(raw))
-  if (!data.success) return <small role="alert">{t('风格模板格式无效。')}</small>
+  if (!data.success) return <small role="alert">{t('预设格式无效。')}</small>
   const list = data.data
   const current = activeValues ?? values
   const matched = list.find((p) => field.keys.every((k) => (p.values[k] ?? '') === String(current[k] ?? '')))
@@ -53,7 +54,7 @@ export function ProfilesField({
     const trimmed = name.trim()
     if (!trimmed) return
     const existing = list.find((p) => p.name === trimmed)
-    if (existing && !(await ask({ title: t('覆盖同名风格？'), message: trimmed, confirmLabel: t('保存') }))) return
+    if (existing && !(await ask({ title: t('覆盖同名预设？'), message: trimmed, confirmLabel: t('保存') }))) return
     const entry = { name: trimmed, values: Object.fromEntries(field.keys.map((k) => [k, String(current[k] ?? '')])) }
     write([...list.filter((p) => p !== existing), entry])
   }
@@ -62,14 +63,29 @@ export function ProfilesField({
     <div className="stack">
       {list.length > 0 && (
         <label className="field">
-          {edit ? field.label : t('使用本次风格')}
+          {edit ? field.label : t('本次使用的预设')}
           <div className="row">
             <select
               value={(edit ? (selected?.name ?? matched?.name) : matched?.name) ?? ''}
               onChange={(event) => {
                 const item = list.find((p) => p.name === event.target.value)
                 set(event.target.value)
-                if (item) change(Object.fromEntries(field.keys.map((k) => [k, item.values[k] ?? ''])))
+                if (!item) return
+                const patch: PluginValues = {}
+                for (const key of field.keys) {
+                  const def = settings?.find((f) => f.key === key)
+                  const raw = item.values[key] ?? ''
+                  const value =
+                    def?.type === 'number' && raw.trim()
+                      ? Number(raw)
+                      : def?.type === 'boolean' && (raw === 'true' || raw === 'false')
+                        ? raw === 'true'
+                        : raw
+                  if (!def || !valid(def, value)) return fail(t('预设格式无效。'))
+                  patch[key] = value
+                }
+                fail('')
+                change(patch)
               }}
             >
               <option disabled value="">
@@ -90,7 +106,7 @@ export function ProfilesField({
                   set('')
                 }}
               >
-                {t('删除所选风格')}
+                {t('删除所选预设')}
               </button>
             )}
           </div>
@@ -108,7 +124,7 @@ export function ProfilesField({
               onChange={(e) => set(e.target.value)}
             />
             <button type="button" disabled={!name.trim()} onClick={() => void save()}>
-              {t('保存当前风格')}
+              {t('保存当前预设')}
             </button>
           </div>
           <small>

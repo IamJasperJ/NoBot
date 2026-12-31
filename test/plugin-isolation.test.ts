@@ -122,3 +122,62 @@ test('Disk plugins cannot import Node modules, load outside their package or han
     await service.close()
   }
 })
+
+test('QuickJS reads live profile summaries and typed values only for its own installation and account', async (t) => {
+  const root = storage(t)
+  const plugin = `
+ export function activate({profiles,resource}){
+   resource(async ({name})=>{
+     try{
+       const result={
+         keys:Object.keys(profiles).sort(),
+         summaries:await profiles.list(),
+         byName:await profiles.findByName('  scene  '),
+         byId:await profiles.get(name)
+       }
+       return {text:JSON.stringify(result)}
+     }catch(error){return {text:error.code}}
+   })
+ }`
+  for (const id of ['a', 'b', 'undeclared']) {
+    const folder = install(root, id, plugin)
+    if (id === 'undeclared') continue
+    const path = join(folder, 'manifest.json')
+    const definition = JSON.parse(readFileSync(path, 'utf8'))
+    definition.settings.push({ key: 'amount', type: 'number', default: 1, label: 'Amount' })
+    definition.resources.profileSet = { keys: ['amount'], label: 'Scenes' }
+    writeFileSync(path, JSON.stringify(definition))
+  }
+  const { admin, member, service } = await accountsFixture(t, root)
+  try {
+    for (const id of ['a', 'b', 'undeclared']) await admin.api(`/plugins/${id}`, 'PUT', enable)
+    await member.api('/plugins/a', 'PUT', enable)
+    const create = { op: 'create', name: 'Scene', values: { amount: 8 } }
+    const [saved] = await admin.api('/plugins/a/profiles', 'POST', create)
+    const read = { op: 'read', name: saved.id }
+    const get = async (user: typeof admin, id: string) =>
+      JSON.parse((await user.api(`/plugins/${id}/resources`, 'POST', read)).text)
+    const summary = { id: saved.id, name: 'Scene', revision: 1 }
+    assert.deepEqual(await get(admin, 'a'), {
+      keys: ['findByName', 'get', 'list'],
+      summaries: [summary],
+      byName: saved,
+      byId: saved,
+    })
+    for (const data of [await get(admin, 'b'), await get(member, 'a')]) {
+      assert.equal(data.byName, null)
+      assert.equal(data.byId, null)
+      assert.deepEqual(data.summaries, [])
+    }
+    assert.equal((await admin.api('/plugins/undeclared/resources', 'POST', read)).text, 'PLUGIN_CAPABILITY_DENIED')
+    await admin.api('/plugins/a/profiles', 'POST', { ...saved, op: 'update', name: 'Updated', values: { amount: 10 } })
+    const after = await get(admin, 'a')
+    assert.equal(after.byName, null)
+    assert.equal(after.byId.values.amount, 10)
+    assert.equal(after.byId.revision, 2)
+    await admin.api('/plugins/a/profiles', 'POST', { op: 'remove', id: saved.id, revision: 2 })
+    assert.equal((await get(admin, 'a')).byId, null)
+  } finally {
+    await service.close()
+  }
+})

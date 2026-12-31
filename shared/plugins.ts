@@ -1,4 +1,20 @@
 import { z } from 'zod'
+import {
+  discovery,
+  fileOptions,
+  key,
+  type PluginValues,
+  pluginValues,
+  profileSet,
+  protectedFields,
+  settingsUI,
+  text,
+  valid,
+  validForm,
+} from './plugin-form.ts'
+
+export { type PluginValues, pluginValues }
+
 import { messageImages } from './images.ts'
 
 export const presetRunnerId = 'nobot.scripts'
@@ -6,11 +22,6 @@ export const pluginId = z
   .string()
   .regex(/^[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)*$/)
   .max(80)
-const key = z
-  .string()
-  .regex(/^[a-z][a-zA-Z0-9_]{0,63}$/)
-  .refine((name) => !Object.hasOwn(Object.prototype, name) && name !== 'prototype')
-const text = z.string().trim().min(1).max(100)
 const condition = z.union([
   z.string().max(120),
   z.boolean(),
@@ -61,29 +72,6 @@ const setting = z.discriminatedUnion('type', [
   z.strictObject({ ...field, type: z.literal('select'), default: option, options: z.array(option).min(1).max(100) }),
 ])
 export type PluginSetting = z.infer<typeof setting>
-export const pluginValues = z.record(key, z.union([z.boolean(), number, z.string().max(4000)]))
-export type PluginValues = z.infer<typeof pluginValues>
-
-function valid(f: PluginSetting, value: unknown) {
-  switch (f.type) {
-    case 'boolean':
-      return typeof value === 'boolean'
-    case 'text':
-      return typeof value === 'string' && value.length <= 4000
-    case 'number':
-      return (
-        typeof value === 'number' &&
-        Number.isFinite(value) &&
-        value >= (f.min ?? -Infinity) &&
-        value <= (f.max ?? Infinity)
-      )
-    case 'select':
-      return typeof value === 'string' && f.options.includes(value)
-    case 'secret':
-      return false
-  }
-}
-
 export const maxActionInput = 40000
 export const actionInput = z
   .string()
@@ -117,7 +105,12 @@ export const resourceRequest = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('write'), name: documentName, text: documentText, version: version.optional() }),
   z.strictObject({ op: z.literal('remove'), name: documentName, version }),
   z.strictObject({ op: z.literal('rename'), previous: documentName, name: documentName, version }),
-  z.strictObject({ op: z.literal('discover') }),
+  z.strictObject({
+    op: z.literal('discover'),
+    group: key.optional(),
+    values: pluginValues.optional(),
+    revision: z.number().int().nonnegative().optional(),
+  }),
   z.strictObject({ op: z.literal('inspect'), values: pluginValues.optional() }),
 ])
 export type ResourceRequest = z.infer<typeof resourceRequest>
@@ -181,16 +174,7 @@ function validActionSettings(actions: PluginAction[], settings: PluginSetting[])
     return field?.type === 'boolean' && !field.default
   }
   // Commands and per-request overrides must not change credentials, their endpoints or consent switches.
-  const protectedKeys = new Set<string>()
-  for (const f of settings) {
-    if (f.type !== 'secret') continue
-    protectedKeys.add(f.key)
-    if (f.urlKey) protectedKeys.add(f.urlKey)
-  }
-  for (const { input } of actions) {
-    if (input?.avatarSetting) protectedKeys.add(input.avatarSetting)
-    for (const key of Object.keys(input?.intercept ?? {})) protectedKeys.add(key)
-  }
+  const protectedKeys = protectedFields(settings, actions)
   const writable = (key: string) => fields.has(key) && !protectedKeys.has(key)
   return actions.every(({ input, placement }) => {
     if (!input) return true
@@ -230,6 +214,9 @@ export const pluginManifest = z
     resources: z
       .strictObject({
         document: key.optional(),
+        file: fileOptions.optional(),
+        discovery: discovery.optional(),
+        profileSet: profileSet.optional(),
         ownerFiles: key.optional(),
         discover: text.optional(),
         inspect: text.optional(),
@@ -237,6 +224,7 @@ export const pluginManifest = z
         profiles: z.strictObject({ field: key, label: text, keys: z.array(key).min(1).max(20) }).optional(),
       })
       .optional(),
+    settingsUI: settingsUI.optional(),
     actions: z.array(menuAction).max(64).default([]),
     settings: z.array(setting).max(100).default([]),
   })
@@ -257,6 +245,7 @@ export const pluginManifest = z
           ),
       ),
   )
+  .refine(validForm)
 export type PluginManifest = z.infer<typeof pluginManifest>
 export const pluginChange = z.strictObject({
   revision: z.number().int().nonnegative(),

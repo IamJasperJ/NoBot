@@ -1,6 +1,7 @@
 import { ChatStore } from './chats/store.ts'
 import { ChatSession } from './runtime/session.ts'
 
+export type { ProfileSummary, SavedProfile } from '../shared/plugin-form.ts'
 export type { PluginAction, PluginManifest, PluginSetting } from '../shared/plugins.ts'
 export type { Character, CharacterData, NewCharacter } from './characters/character.ts'
 export type { NewRoster } from './characters/persona.ts'

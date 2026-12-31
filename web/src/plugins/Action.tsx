@@ -1,8 +1,8 @@
 import { faChevronLeft, faChevronRight, faRotateLeft } from '@fortawesome/free-solid-svg-icons'
-import { useQuery } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import type { GeneratedImage, GeneratedRound } from '../../../shared/generated-images.ts'
 import type { ImageTask } from '../../../shared/image-tasks.ts'
+import { valid } from '../../../shared/plugin-form.ts'
 import {
   type ActionOptions,
   type InputSource,
@@ -18,8 +18,8 @@ import { request } from '../api.ts'
 import { MessageImages } from '../chat/Images.tsx'
 import { Icon, IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
-import { SettingInput } from './Editor.tsx'
-import { ProfilesField } from './Profiles.tsx'
+import { useChoices } from './Choices.tsx'
+import { DefaultProfiles, SettingInput, SettingsForm } from './SettingsForm.tsx'
 import './plugin.css'
 
 export interface Invocation {
@@ -87,11 +87,6 @@ export function ActionContent({ panel, path, actors, submit, cancel, save, refin
   const t = useT()
   const { plugin, action, result } = panel
   const { input } = action
-  const { data: choices = {} } = useQuery<Record<string, string[]>>({
-    queryKey: ['plugin-choices', plugin.id, plugin.revision],
-    enabled: false,
-    staleTime: Infinity,
-  })
   const { initial, image, task } = panel
   const rounds = image?.rounds ?? []
   const [index, select] = useState(image?.index ?? 0)
@@ -131,6 +126,15 @@ export function ActionContent({ panel, path, actors, submit, cancel, save, refin
 
   const target = input?.sources || input?.avatars ? actor : undefined
   const mergedValues: PluginValues = { ...plugin.values, ...overrides }
+  const discovery = useChoices(plugin, mergedValues)
+  const inline = (f: PluginSetting) => !plugin.settingsUI && f.type === 'text' && f.inline
+  const patch = (next: PluginValues) => {
+    if (!Object.keys(next).every((key) => input?.overrides?.includes(key))) {
+      fail(t('操作超出字段范围，未修改设置。'))
+      return
+    }
+    change((current) => ({ ...current, ...next }))
+  }
   const visibleFields = plugin.settings.filter(
     (f): f is Exclude<PluginSetting, { type: 'secret' }> =>
       f.type !== 'secret' && !!input?.overrides?.includes(f.key) && visibleSetting(f, mergedValues, plugin.settings),
@@ -144,7 +148,7 @@ export function ActionContent({ panel, path, actors, submit, cancel, save, refin
   const invalid =
     !value.trim() ||
     value.length > maxActionInput ||
-    visibleFields.some((field) => field.type === 'number' && overrides[field.key] === '')
+    visibleFields.some((field) => !valid(field, mergedValues[field.key]))
 
   const canUndo = previous && (previous.value !== value || previous.source !== source)
 
@@ -382,25 +386,17 @@ export function ActionContent({ panel, path, actors, submit, cancel, save, refin
           {avatarControl}
         </details>
       )}
-      {plugin.resources?.profiles && (
-        <ProfilesField
-          field={plugin.resources.profiles}
-          settings={visibleFields}
-          values={plugin.values}
-          activeValues={mergedValues}
-          change={(patch) => change((current) => ({ ...current, ...patch }))}
-        />
+      {input.overrides && (
+        <DefaultProfiles plugin={plugin} values={mergedValues} patch={patch} allowed={input.overrides} />
       )}
-      {visibleFields
-        .filter((f) => f.type === 'text' && f.inline)
-        .map((field) => (
-          <SettingInput
-            key={field.key}
-            field={field}
-            value={mergedValues[field.key] ?? field.default}
-            change={(v) => change({ ...overrides, [field.key]: v })}
-          />
-        ))}
+      {visibleFields.filter(inline).map((field) => (
+        <SettingInput
+          key={field.key}
+          field={field}
+          value={mergedValues[field.key] ?? field.default}
+          change={(v) => change({ ...overrides, [field.key]: v })}
+        />
+      ))}
       {visibleFields.length > 0 && (
         <details>
           <summary>
@@ -408,27 +404,21 @@ export function ActionContent({ panel, path, actors, submit, cancel, save, refin
             {modifiedCount > 0 ? ` · ${t('已修改')} ${modifiedCount}` : ''}
           </summary>
           <div className="stack">
-            <div className="plugin-fields">
-              {visibleFields
-                .filter((f) => f.type !== 'text' || !f.inline)
-                .map((f) => {
-                  const currentVal = overrides[f.key] ?? plugin.values[f.key] ?? f.default
-                  const wide = (f.type === 'text' && f.multiline) || visibleFields.length === 1
-                  return (
-                    <div key={f.key} className={wide ? 'plugin-wide' : undefined}>
-                      <SettingInput
-                        field={f}
-                        value={currentVal}
-                        options={choices[f.key]}
-                        change={(next) => {
-                          const parsed = f.type === 'number' ? (next === '' ? '' : Number(next)) : next
-                          change({ ...overrides, [f.key]: parsed })
-                        }}
-                      />
-                    </div>
-                  )
-                })}
-            </div>
+            <SettingsForm
+              plugin={plugin}
+              values={mergedValues}
+              patch={patch}
+              discovery={discovery}
+              allowed={visibleFields.filter((f) => !inline(f)).map((f) => f.key)}
+            />
+            {discovery.resources.map(
+              (g) =>
+                g.error && (
+                  <small key={g.id} role="alert">
+                    {g.error}
+                  </small>
+                ),
+            )}
             <button type="button" disabled={!Object.keys(overrides).length} onClick={() => change({})}>
               {t('还原插件参数')}
             </button>

@@ -1,6 +1,7 @@
 import type { Hono } from 'hono'
 import { z } from 'zod'
 import { imageTrigger } from '../../shared/image-input.ts'
+import { profileWrite } from '../../shared/plugin-form.ts'
 import {
   actionInput,
   actionOptions,
@@ -18,6 +19,10 @@ import { pluginPanelRoute } from './plugin-panel.ts'
 export function pluginRoutes(app: Hono, host: PluginHost, services: Services) {
   pluginPanelRoute(app, host)
   pluginDataRoutes(app, services)
+  app.get('/api/plugins/:id/profiles', (c) => c.json(host.profiles(pluginId.parse(c.req.param('id')))))
+  app.post('/api/plugins/:id/profiles', async (c) =>
+    c.json(host.profiles(pluginId.parse(c.req.param('id')), await input(c, profileWrite))),
+  )
   app.get('/api/plugins/issues', (c) => c.json(host.issues))
   app.post('/api/plugins/:pluginId/resources', async (c) =>
     c.json(

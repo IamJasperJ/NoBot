@@ -16,6 +16,7 @@ import type { VariableDocuments } from '../variables/documents.ts'
 import { type ActionHandler, Actions } from './actions.ts'
 import { Bindings } from './bindings.ts'
 import { type ImageInputHandler, imageHistory } from './image-input.ts'
+import { profileReader } from './profiles.ts'
 import { pluginTask } from './task.ts'
 
 type ResourceHandler = (request: ResourceRequest, signal: AbortSignal) => Promise<ResourceResult> | ResourceResult
@@ -29,6 +30,7 @@ export type ImageSubmit = (
   input: string,
 ) => void
 export interface PluginContext {
+  readonly profiles: ReturnType<typeof profileReader>
   readonly imageInput: (id: string, handler: ImageInputHandler) => void
   readonly imageTool: (action: string, tool: HookTool, scope?: HookScope) => () => void
   readonly imagePrompt: (
@@ -145,6 +147,7 @@ export async function prepareInstance(
         },
         signal,
         config: Object.freeze({ ...values }),
+        profiles: profileReader(store.pluginSettings, manifest, signal),
         variables: store.variables.documents.plugin(manifest.id, signal),
         secret: (name) => secrets.get(name),
         saveImage: (data) => {
@@ -184,7 +187,10 @@ export async function prepareInstance(
         },
       })
     })
-    if (manifest.resources && !instance.resource) throw new DomainError('PLUGIN_INVALID')
+    // The host owns profiles. Only plugin-backed resource operations need a handler.
+    const resources = manifest.resources
+    if ((resources?.document || resources?.discover || resources?.inspect) && !instance.resource)
+      throw new DomainError('PLUGIN_INVALID')
     instance.actions.check()
     return instance
   } catch (error) {

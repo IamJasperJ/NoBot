@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { z } from 'zod'
 import type { PluginSetting, PluginValues } from '../../../shared/plugins.ts'
 import type { Chat } from '../api.ts'
@@ -69,12 +69,14 @@ export function CharacterFields({
 }
 
 export function TemplateFields({
+  render,
   label,
   fields,
   values,
   change,
 }: {
   label: string
+  render: (key: string) => ReactNode
   fields: PluginSetting[]
   values: PluginValues
   change: (patch: PluginValues) => void
@@ -98,14 +100,7 @@ export function TemplateFields({
           {t('恢复默认模板')}
         </button>
       </div>
-      <textarea
-        aria-label={item.label}
-        rows={6}
-        maxLength={4000}
-        required
-        value={text}
-        onChange={(e) => change({ [item.key]: e.target.value })}
-      />
+      {render(item.key)}
     </div>
   )
 }

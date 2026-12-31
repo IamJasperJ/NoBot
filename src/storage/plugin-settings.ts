@@ -1,8 +1,10 @@
+import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import type { DatabaseSync } from 'node:sqlite'
 import type { z } from 'zod'
+import { type ProfileWrite, profileSummary, savedProfile } from '../../shared/plugin-form.ts'
 import { pluginChange } from '../../shared/plugins.ts'
-import { Conflict } from '../i18n/index.ts'
+import { Conflict, DomainError } from '../i18n/index.ts'
 import type { Vault } from '../providers/credentials.ts'
 import { transaction } from './database.ts'
 
@@ -11,6 +13,10 @@ const settings = pluginChange.omit({ revision: true })
 export type PluginSettings = z.infer<typeof settings> & { revision: number }
 
 export type SecretUpdate = { name: string; secret: string | null; baseUrl?: string }
+
+function decodeProfile({ payload, ...row }: Record<string, unknown>) {
+  return savedProfile.parse({ ...row, values: JSON.parse(String(payload)) })
+}
 
 export class PluginSettingsStore {
   private readonly db: DatabaseSync
@@ -25,6 +31,68 @@ export class PluginSettingsStore {
     const row = this.db.prepare('SELECT revision, settings FROM plugin_settings WHERE id=?').get(id)
     if (!row) return { revision: 0, enabled: false, values: {} }
     return { revision: Number(row.revision), ...settings.parse(JSON.parse(String(row.settings))) }
+  }
+
+  profileSummaries(plugin: string) {
+    return this.db
+      .prepare('SELECT id,revision,name FROM plugin_profiles WHERE plugin=? ORDER BY name')
+      .all(plugin)
+      .map((row) => profileSummary.parse(row))
+  }
+
+  profile(plugin: string, by: 'id' | 'name', value: string) {
+    const row = this.db
+      .prepare(
+        `SELECT id,revision,name,payload FROM plugin_profiles WHERE plugin=? AND ${by === 'id' ? 'id' : 'name'}=?`,
+      )
+      .get(plugin, value)
+    return row ? decodeProfile(row) : null
+  }
+
+  profiles(plugin: string) {
+    return this.db
+      .prepare('SELECT id,revision,name,payload FROM plugin_profiles WHERE plugin=? ORDER BY name')
+      .all(plugin)
+      .map(decodeProfile)
+  }
+
+  updateProfile(plugin: string, write: ProfileWrite) {
+    transaction(this.db, () => {
+      if (write.op !== 'remove') {
+        // Bound aggregate size as well as count. The manager fetches this plugin's profiles together.
+        const other = this.db
+          .prepare(
+            'SELECT coalesce(sum(length(CAST(payload AS BLOB))),0) total FROM plugin_profiles WHERE plugin=? AND id<>?',
+          )
+          .get(plugin, write.op === 'create' ? '' : write.id)!
+        if (Number(other.total) + Buffer.byteLength(JSON.stringify(write.values)) > 2 * 1024 * 1024)
+          throw new DomainError('PLUGIN_PROFILE_LIMIT')
+        const existing = this.db
+          .prepare('SELECT id FROM plugin_profiles WHERE plugin=? AND name=?')
+          .get(plugin, write.name)
+        if (existing && (write.op === 'create' || existing.id !== write.id))
+          throw new Conflict('PLUGIN_PROFILE_CONFLICT')
+      }
+      if (write.op === 'create') {
+        const { n } = this.db.prepare('SELECT count(*) n FROM plugin_profiles WHERE plugin=?').get(plugin)!
+        if (Number(n) >= 100) throw new DomainError('PLUGIN_PROFILE_LIMIT')
+        this.db
+          .prepare('INSERT INTO plugin_profiles VALUES(?,?,1,?,?)')
+          .run(plugin, randomUUID(), write.name, JSON.stringify(write.values))
+        return
+      }
+      const result =
+        write.op === 'remove'
+          ? this.db
+              .prepare('DELETE FROM plugin_profiles WHERE plugin=? AND id=? AND revision=?')
+              .run(plugin, write.id, write.revision)
+          : this.db
+              .prepare(
+                'UPDATE plugin_profiles SET revision=revision+1,name=?,payload=? WHERE plugin=? AND id=? AND revision=?',
+              )
+              .run(write.name, JSON.stringify(write.values), plugin, write.id, write.revision)
+      if (!result.changes) throw new Conflict('PLUGIN_PROFILE_CONFLICT')
+    })
   }
 
   private secretRows(id: string, urls: Map<string, string | undefined>, includeValue: boolean) {

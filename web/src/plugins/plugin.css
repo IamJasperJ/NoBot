@@ -1,3 +1,16 @@
+.plugin-field-line > div,
+.plugin-inline > div,
+:where(.plugin-profiles) .row > .field,
+:where(.plugin-profiles) .row > input:not([hidden]) {
+  flex: 1 1 9rem;
+  min-width: 0;
+}
+.plugin-field-line .field,
+.plugin-profiles select,
+.plugin-inline input:not([type="checkbox"]) {
+  min-width: 0;
+  max-width: 100%;
+}
 .script-sources {
   padding: 5px 10px;
   border-bottom: 1px solid var(--divider);
@@ -488,4 +501,66 @@
 }
 .headless-plugin {
   display: none;
+}
+
+.plugin-field-line,
+.plugin-fields > div.plugin-inline:not([hidden]),
+.plugin-profiles .row,
+.plugin-segments {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.plugin-section > .spread {
+  margin-bottom: 6px;
+  flex-wrap: wrap;
+}
+.plugin-section > .spread small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 60%;
+}
+.plugin-profiles {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--divider);
+  margin-bottom: 10px;
+}
+.plugin-segments button[aria-pressed="true"] {
+  background: var(--quote);
+  color: var(--bg);
+}
+.plugin-combo {
+  position: relative;
+}
+.plugin-options:not(:empty) {
+  display: grid;
+  background: var(--panel);
+  border: 1px solid var(--divider);
+  border-radius: 6px;
+  padding: 4px;
+  max-height: min(30dvh, 240px);
+  overflow: auto;
+}
+.plugin-options [role="option"] {
+  padding: 5px 8px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.plugin-options [role="option"]:hover,
+.plugin-options [aria-selected="true"] {
+  background: color-mix(in srgb, var(--quote) 15%, transparent);
+}
+.plugin-fields [role="alert"],
+.plugin-profiles [role="alert"] {
+  color: var(--danger);
+}
+.plugin-fields .plugin-resources textarea {
+  height: auto;
+  max-height: 65dvh;
+}
+.plugin-fields .numeric-setting {
+  min-width: 0;
 }

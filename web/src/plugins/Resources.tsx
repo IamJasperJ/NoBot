@@ -1,15 +1,19 @@
+import { faDownload, faPen, faPlus, faRotate, faUpload } from '@fortawesome/free-solid-svg-icons'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import type { PluginValues, PluginView, ResourceRequest, ResourceResult } from '../../../shared/plugins.ts'
+import { storageKey } from '../accounts/session.ts'
 import { request } from '../api.ts'
 import { useConfirm } from '../Confirm.tsx'
+import { IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
-import { useDraft } from '../settings/controls.tsx'
+import { saveFile, useDraft } from '../settings/controls.tsx'
+import { Combo } from './Choices.tsx'
 
 type Props = {
   plugin: PluginView
   fieldValue: string
-  draftValues: PluginValues
+  draftValues?: PluginValues
   pick: (name: string) => void
 }
 
@@ -17,7 +21,7 @@ type Draft = { original?: string; version?: string; name: string; text: string; 
 
 const files = new Map<string, Draft>()
 
-export function useResource(pluginId: string) {
+function useResource(pluginId: string) {
   const t = useT()
   const pending = useRef<AbortController | null>(null)
   const [busy, wait] = useState(false)
@@ -56,8 +60,9 @@ export function Resources({ plugin, fieldValue, draftValues, pick }: Props) {
   const confirm = useConfirm()
   const cache = useQueryClient()
   const file = useRef<HTMLInputElement>(null)
+  const [large, enlarge] = useState(false)
   const [report, setReport] = useState('')
-  const [draft, edit] = useDraft(files, plugin.id)
+  const [draft, edit] = useDraft(files, storageKey(plugin.id))
   const { busy, status, error, setError, setStatus, send } = useResource(plugin.id)
 
   const controls = plugin.resources
@@ -76,7 +81,10 @@ export function Resources({ plugin, fieldValue, draftValues, pick }: Props) {
   if (!controls?.document) return null
   if (!plugin.active) return <small>{t('启用插件并保存后，可管理资源和读取服务选项。')}</small>
 
-  const names = listQuery.data ?? []
+  const label =
+    controls.file?.label ?? plugin.settings.find((f) => f.key === controls.document)?.label ?? controls.document
+  const extension = controls.file?.extension ?? '.json'
+  const accepts = (name: string) => !!name && (!controls.file || name.toLowerCase().endsWith(extension.toLowerCase()))
 
   async function replace() {
     return (
@@ -95,9 +103,14 @@ export function Resources({ plugin, fieldValue, draftValues, pick }: Props) {
 
   async function upload(input: File) {
     if (!(await replace())) return
+    if (!accepts(input.name)) return setError(t('文件类型不匹配。'))
     if (input.size > 8 * 1024 * 1024) return setError(t('文件不能超过 8 MB。'))
     try {
-      edit({ name: input.name.trim(), text: await input.text(), dirty: true })
+      edit({
+        name: input.name.trim(),
+        text: new TextDecoder('utf-8', { fatal: true }).decode(await input.arrayBuffer()),
+        dirty: true,
+      })
       setError('')
       setStatus('')
     } catch {
@@ -112,82 +125,52 @@ export function Resources({ plugin, fieldValue, draftValues, pick }: Props) {
 
   return (
     <div className="stack plugin-resources">
-      {names.length > 0 && (
-        <label className="field">
-          {t('切换工作流')}
-          <select
-            disabled={busy}
-            value={names.includes(trimmed) ? trimmed : ''}
-            onChange={(event) => pick(event.target.value)}
-          >
-            <option value="" disabled>
-              {t('请选择')}
-            </option>
-            {names.map((n) => (
-              <option value={n} key={n}>
-                {n}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-      {listQuery.isSuccess && names.length === 0 && (
-        <small>{t('当前目录还没有工作流文件，可点击下方「导入 JSON」或「新建文件」。')}</small>
-      )}
-      {listQuery.isSuccess && names.length > 0 && trimmed && !names.includes(trimmed) && (
-        <small role="alert">
-          {t('目录中未找到')} {trimmed}
-        </small>
-      )}
-      <div className="plugin-choices">
-        <button type="button" disabled={busy || listQuery.isFetching} onClick={() => void listQuery.refetch()}>
-          {t('列出工作流')}
-        </button>
-        <button type="button" disabled={busy} onClick={() => file.current?.click()}>
-          {t('导入 JSON')}
-        </button>
-        {controls.inspect && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void send({ op: 'inspect', values: draftValues }, (res) => setReport(res.text ?? ''))}
-          >
-            {controls.inspect}
-          </button>
-        )}
-        <button
-          type="button"
-          disabled={busy || !trimmed}
-          onClick={async () => {
-            if (await replace())
-              void send({ op: 'read', name: trimmed }, (result) =>
-                edit({
-                  original: trimmed,
-                  name: trimmed,
-                  version: result.version,
-                  text: result.text ?? '',
-                  dirty: false,
-                }),
-              )
-          }}
-        >
-          {t('编辑当前文件')}
-        </button>
-        <button
-          type="button"
+      <div className="plugin-field-line">
+        <Combo label={label} items={listQuery.data} value={fieldValue} change={pick} />
+        <IconButton
+          icon={faRotate}
+          label={t('刷新文件')}
+          disabled={busy || listQuery.isFetching}
+          onClick={() => void listQuery.refetch()}
+        />
+        <IconButton
+          icon={faPlus}
+          label={t('新建文件')}
           disabled={busy}
           onClick={async () => {
             if (await replace()) edit({ name: '', text: '', dirty: true })
           }}
-        >
-          {t('新建文件')}
-        </button>
+        />
+        <IconButton
+          icon={faPen}
+          label={t('编辑当前文件')}
+          disabled={busy || !accepts(trimmed)}
+          onClick={async () => {
+            if (await replace())
+              void send({ op: 'read', name: trimmed }, (r) => {
+                if (r.text === undefined || !r.version) return setError(t('缺少文件内容或版本。'))
+                edit({ original: trimmed, name: trimmed, version: r.version, text: r.text, dirty: false })
+              })
+          }}
+        />
+        <IconButton icon={faUpload} label={t('导入文件')} disabled={busy} onClick={() => file.current?.click()} />
+        <IconButton
+          icon={faDownload}
+          label={t('导出文件')}
+          disabled={busy || !accepts(trimmed)}
+          onClick={() =>
+            void send({ op: 'read', name: trimmed }, (r) => {
+              if (r.text === undefined) return setError(t('缺少文件内容或版本。'))
+              saveFile(trimmed, new Blob([r.text], { type: 'text/plain;charset=utf-8' }))
+            })
+          }
+        />
         <input
           ref={file}
           type="file"
-          accept=".json,application/json"
+          accept={extension}
           hidden
-          aria-label={t('选择工作流文件')}
+          aria-label={t('选择文件')}
           onChange={(event) => {
             const f = event.target.files?.[0]
             event.target.value = ''
@@ -195,33 +178,38 @@ export function Resources({ plugin, fieldValue, draftValues, pick }: Props) {
           }}
         />
       </div>
+      {listQuery.error && <small role="alert">{listQuery.error.message}</small>}
+      {controls.inspect && (
+        <button
+          type="button"
+          disabled={busy || !draftValues}
+          onClick={() => void send({ op: 'inspect', values: draftValues }, (r) => setReport(r.text ?? ''))}
+        >
+          {controls.inspect}
+        </button>
+      )}
       <small>{t('保存文件后请保存插件配置以应用选择。')}</small>
       {report && (
-        <div className="stack plugin-report">
-          <div className="spread">
-            <strong>{t('检查结果')}</strong>
-            <button type="button" onClick={() => setReport('')}>
-              {t('收起')}
-            </button>
-          </div>
+        <details className="plugin-report">
+          <summary>{t('检查结果')}</summary>
           <pre>{report}</pre>
-        </div>
+        </details>
       )}
       {draft && (
         <fieldset className="stack" disabled={busy}>
           <label className="field">
-            {t('JSON 文件名')}
+            {t('文件名')}
             <input
               maxLength={240}
               value={draft.name}
-              placeholder="workflow.json"
+              placeholder={extension}
               onChange={(e) => edit({ ...draft, name: e.target.value })}
             />
           </label>
           <label className="field">
             {t('文件内容')}
             <textarea
-              rows={11}
+              rows={large ? 26 : 11}
               spellCheck={false}
               value={draft.text}
               onChange={(e) => edit({ ...draft, text: e.target.value, dirty: true })}
@@ -229,37 +217,48 @@ export function Resources({ plugin, fieldValue, draftValues, pick }: Props) {
           </label>
           {controls.hint && <small className="plugin-hint">{controls.hint}</small>}
           <div className="plugin-choices">
+            <button type="button" onClick={() => enlarge(!large)}>
+              {t(large ? '收起' : '展开编辑')}
+            </button>
             <button
               type="button"
-              disabled={!name || !draft.text.trim()}
-              onClick={() =>
+              disabled={!accepts(name) || !draft.text.trim()}
+              onClick={async () => {
+                if (
+                  draft.version &&
+                  !rename &&
+                  !(await confirm({ title: t('覆盖文件'), message: name, confirmLabel: t('保存') }))
+                )
+                  return
                 void send({ op: 'write', name, text: draft.text, version: rename ? undefined : draft.version }, () =>
                   saved(name),
                 )
-              }
+              }}
             >
               {t(rename ? '另存为新文件' : '保存文件')}
             </button>
-            <button
-              type="button"
-              disabled={!draft.text.trim()}
-              onClick={() => {
-                try {
-                  const formatted = JSON.stringify(JSON.parse(draft.text), null, 2)
-                  edit({ ...draft, text: formatted, dirty: formatted !== draft.text || draft.dirty })
-                  setError('')
-                } catch {
-                  setError(t('当前内容不是有效的 JSON，无法格式化。'))
-                }
-              }}
-            >
-              {t('格式化 JSON')}
-            </button>
+            {extension === '.json' && (
+              <button
+                type="button"
+                disabled={!draft.text.trim()}
+                onClick={() => {
+                  try {
+                    const formatted = JSON.stringify(JSON.parse(draft.text), null, 2)
+                    edit({ ...draft, text: formatted, dirty: formatted !== draft.text || draft.dirty })
+                    setError('')
+                  } catch {
+                    setError(t('当前内容不是有效的 JSON，无法格式化。'))
+                  }
+                }}
+              >
+                {t('格式化 JSON')}
+              </button>
+            )}
             {previous && draft.version && (
               <>
                 <button
                   type="button"
-                  disabled={!rename || !name || draft.dirty}
+                  disabled={!rename || !accepts(name) || draft.dirty}
                   onClick={() =>
                     void send({ op: 'rename', name, previous, version: draft.version! }, () => saved(name, previous))
                   }
@@ -292,7 +291,7 @@ export function Resources({ plugin, fieldValue, draftValues, pick }: Props) {
             </button>
           </div>
           {previous === plugin.values[controls.document] && (
-            <small>{t('删除使用中的文件前，请先切换工作流并保存配置。')}</small>
+            <small>{t('删除使用中的文件前，请先切换文件并保存配置。')}</small>
           )}
         </fieldset>
       )}

@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { z } from 'zod'
+import { protectedFields } from '../../../shared/plugin-form.ts'
 import { type PluginValues, type PluginView, pluginValues, resolveValues } from '../../../shared/plugins.ts'
 import { sessionURL } from '../accounts/session.ts'
 import { contentRevision, type PanelProps, type PanelSession } from '../api.ts'
@@ -82,7 +83,8 @@ function PanelInstance({ plugin, panel, values, patch, props, session, restart }
       return
     }
     const result = pluginValues.safeParse(data.values)
-    const allowed = plugin.settings.filter((f) => panel.fields.includes(f.key))
+    const locked = protectedFields(plugin.settings, plugin.actions)
+    const allowed = plugin.settings.filter((f) => panel.fields.includes(f.key) && !locked.has(f.key))
     if (!patch || !result.success || !resolveValues(allowed, result.data)) {
       fail(t('插件界面请求修改未授权或无效的设置。'))
       return

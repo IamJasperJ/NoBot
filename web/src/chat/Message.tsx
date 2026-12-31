@@ -1,12 +1,4 @@
-import {
-  faBookmark,
-  faCheck,
-  faChevronLeft,
-  faChevronRight,
-  faGhost,
-  faTrashCan,
-  faXmark,
-} from '@fortawesome/free-solid-svg-icons'
+import { faBookmark, faCheck, faChevronLeft, faChevronRight, faGhost, faXmark } from '@fortawesome/free-solid-svg-icons'
 import { type ReactNode, useContext, useId, useLayoutEffect, useRef } from 'react'
 import { ruleSources } from '../../../shared/regex.ts'
 import type { VisibleMessage } from '../../../src/chats/timeline.ts'
@@ -18,6 +10,7 @@ import { line as glyph } from '../icons.ts'
 import type { Tag } from '../plugins/filters.ts'
 import { Face } from '../workspace/face.tsx'
 import { MessageImages } from './Images.tsx'
+import { Playback } from './Playback.tsx'
 import { Prose, StreamingText, TaggedText } from './Prose.tsx'
 import { type SwipeTarget, useSwipes } from './replies.ts'
 import type { LiveText } from './stream.ts'
@@ -263,7 +256,7 @@ export function Message({
         stream={stream}
       />
     )
-  const gallery = !line.excluded && !editing && !selection ? line.illustrations : undefined
+  const gallery = !editing && !selection ? line.illustrations : undefined
   return (
     <MessageRow
       line={line}
@@ -317,45 +310,14 @@ export function Message({
     >
       {!editing && !selection && generated}
       {gallery && (
-        <div className="stack">
-          <MessageImages images={[gallery.urls[gallery.index]!]} />
-          <div className="row">
-            {gallery.urls.length > 1 && (
-              <>
-                <IconButton
-                  icon={faChevronLeft}
-                  label={t('上一张配图')}
-                  disabled={busy || !gallery.index}
-                  onClick={() => illustrate(gallery.urls[gallery.index - 1]!)}
-                />
-                <small>
-                  {gallery.index + 1} / {gallery.urls.length}
-                </small>
-                <IconButton
-                  icon={faChevronRight}
-                  label={t('下一张配图')}
-                  disabled={busy || gallery.index + 1 >= gallery.urls.length}
-                  onClick={() => illustrate(gallery.urls[gallery.index + 1]!)}
-                />
-              </>
-            )}
-            <button type="button" onClick={() => background(gallery.urls[gallery.index]!)}>
-              {t('设为会话背景')}
-            </button>
-            <a href={gallery.urls[gallery.index]} download>
-              {t('下载图片')}
-            </a>
-            {removeIllustration && (
-              <IconButton
-                icon={faTrashCan}
-                size={14}
-                label={t('移除此配图')}
-                disabled={busy}
-                onClick={() => removeIllustration(gallery.urls[gallery.index]!)}
-              />
-            )}
-          </div>
-        </div>
+        <Playback
+          key={line.id}
+          gallery={gallery}
+          disabled={busy}
+          select={line.excluded ? undefined : illustrate}
+          remove={line.excluded ? undefined : removeIllustration}
+          background={background}
+        />
       )}
       {line.displayError && (
         <small role="alert">

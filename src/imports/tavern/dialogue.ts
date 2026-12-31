@@ -1,6 +1,5 @@
 import { z } from 'zod'
 import type { GroupProfiles } from '../../chats/group-profiles.ts'
-import { DomainError } from '../../i18n/index.ts'
 import { bookView } from '../../lore/book-view.ts'
 import { readChatFile } from '../../play/exchange.ts'
 import { noteSchema } from '../../prompt/preset.ts'
@@ -29,34 +28,67 @@ function migrateChat(
   warnings: string[],
   group?: Group,
   actor?: string,
+  orphan = false,
 ) {
   const { store, worldId } = ctx
   const actors = group?.actors ?? (actor ? [actor] : [])
-  if (!actors.length)
-    warnings.push(
-      ctx.t('没有对应的角色或群组，保留消息署名。', 'No matching character or group. Speaker names retained.'),
-    )
-  if (source.length > 10_000_000) throw new DomainError('CHAT_IMPORT_TOO_LARGE')
   let meta: z.output<typeof metadata> = {}
+  const actorsByName = new Map<string, string | undefined>()
+  if (group)
+    for (const { id, name } of ctx.characters.values()) {
+      if (group.actors.includes(id)) actorsByName.set(name, actorsByName.has(name) ? undefined : id)
+    }
   const {
     messages,
     title: original,
     report,
     state,
   } = readChatFile(source, true, {
+    check: ctx.check,
     header(input) {
       meta = header.parse(input).chat_metadata ?? {}
     },
     character(input) {
       if (actor) return actor
-      if (input && typeof input === 'object' && 'original_avatar' in input && typeof input.original_avatar === 'string')
+      if (!input || typeof input !== 'object') return
+      if ('original_avatar' in input && typeof input.original_avatar === 'string')
         return ctx.characters.get(input.original_avatar.normalize('NFC'))?.id
+      if ('name' in input && typeof input.name === 'string') return actorsByName.get(input.name)
     },
     attachments: attachmentReader(ctx, warnings),
   })
   const skipped = report.system + report.ambiguous
   if (skipped)
     warnings.push(`${ctx.t('跳过系统、工具或身份不明记录', 'System, tool or ambiguous rows skipped')} × ${skipped}`)
+  if (report.emptyMessages) warnings.push(`${ctx.t('跳过空消息', 'Empty messages skipped')} × ${report.emptyMessages}`)
+  if (report.emptySwipes) warnings.push(`${ctx.t('跳过空备选', 'Empty alternatives skipped')} × ${report.emptySwipes}`)
+  if (report.repairedSwipes)
+    warnings.push(`${ctx.t('已恢复备选选择', 'Swipe selections recovered')} × ${report.repairedSwipes}`)
+  if (!messages.length) {
+    warnings.push(
+      ctx.t('没有可保留的对话或媒体，未创建空会话。', 'No dialogue or media to retain. No empty chat was created.'),
+    )
+    return
+  }
+  // An unlisted group history can still identify a speaker through its original
+  // avatar key. Do not assign a group or infer membership from display names.
+  if (orphan) {
+    const speakers = new Set(messages.filter((m) => m.role === 'assistant' && !m.kind).map((m) => m.characterId))
+    const [speaker] = speakers
+    if (speakers.size === 1 && speaker) {
+      actors.push(speaker)
+      warnings.push(
+        ctx.t(
+          '群聊资料缺失，已按原头像关联唯一发言角色。',
+          'Missing group profile. Linked the only speaker by original avatar.',
+        ),
+      )
+    }
+  }
+  if (!actors.length)
+    warnings.push(
+      ctx.t('没有对应的角色或群组，保留消息署名。', 'No matching character or group. Speaker names retained.'),
+    )
   if (report.invalidDates) warnings.push(`${ctx.t('无法识别的时间戳', 'Invalid timestamps')} × ${report.invalidDates}`)
   if (report.injections) warnings.push(ctx.t('注入记录已保留，未启用。', 'Prompt injections retained but disabled.'))
 
@@ -73,6 +105,13 @@ function migrateChat(
       const matching = [...ctx.personas.values()].filter((p) => p.name === last.name)
       if (matching.length === 1) player = matching[0]!.id
     }
+  }
+  if (player) {
+    const sourceName = Array.from(ctx.personas.values()).find((p) => p.id === player)?.name
+    if (sourceName)
+      for (const message of messages) {
+        if (message.role === 'user' && message.name === sourceName) message.bindByRole = true
+      }
   }
   const promptPreset = ctx.defaultPreset ? ctx.presets.get(ctx.defaultPreset) : undefined
   if (ctx.defaultPreset && !promptPreset)
@@ -103,7 +142,7 @@ function migrateChat(
     },
     undefined,
     messages,
-    { ...state, profile: group?.id, select: false },
+    { ...state, profile: group?.id, select: false, check: ctx.check },
   )
   const books = new Set(ctx.globalBooks)
   if (meta.world_info) books.add(meta.world_info)
@@ -140,11 +179,18 @@ export function importDialogues(ctx: TavernContext) {
       const actor = solo ? (soloActors.get(solo[1]!) ?? undefined) : undefined
       const title = (solo?.[2] ?? group?.name ?? collective!).slice(0, 120)
       const file = ctx.text(path)
+      if (!file.trim()) return ctx.skip('chats', path, ctx.t('空聊天文件。', 'Empty chat file.'))
       const source = groupHistory(file, owner?.metadata)
-      ctx.add('chats', path, title, () => migrateChat(ctx, source, title, warnings, group, actor), {
-        warnings,
-        fingerprint: file === source ? undefined : source,
-      })
+      ctx.add(
+        'chats',
+        path,
+        title,
+        () => migrateChat(ctx, source, title, warnings, group, actor, !!collective && owner === undefined),
+        {
+          warnings,
+          fingerprint: file === source ? undefined : source,
+        },
+      )
     })
   }
 }

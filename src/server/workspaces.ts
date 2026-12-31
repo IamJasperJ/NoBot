@@ -105,6 +105,7 @@ export class Workspaces {
         'content-length',
         'transfer-encoding',
         'sec-fetch-dest',
+        'range',
         'x-nobot-run',
         'x-nobot-display',
         'if-none-match',

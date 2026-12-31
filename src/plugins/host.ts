@@ -103,6 +103,7 @@ export class PluginHost {
           presentation: panel.presentation,
           ...(panel.entry && { entry: panel.entry }),
           ...(entry.direct && { direct: true, start: panel.start }),
+          ...(panel.displaySources && { displaySources: panel.displaySources }),
           ...(panel.filters && { filters: panel.filters }),
           ...(panel.events && { events: panel.events }),
           ...(panel.permissions && { permissions: panel.permissions }),
@@ -350,6 +351,7 @@ export class PluginHost {
         )
       }
       if (this.closing.signal.aborted) throw new Conflict('PLUGIN_BUSY')
+      if (next?.panel?.displaySources && !entry.direct) throw new DomainError('PLUGIN_CAPABILITY_DENIED')
       if (
         entry.direct &&
         next?.panel?.start === 'preset' &&
@@ -372,6 +374,8 @@ export class PluginHost {
       }
       entry.instance = next
       entry.error = undefined
+      if (next?.panel?.displaySources)
+        this.store.timeline.bindDisplay(next.panel.displaySources, next.interaction.signal)
     } catch (e) {
       if (next) retire(next)
       if (e instanceof Conflict) throw e

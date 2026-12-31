@@ -155,6 +155,8 @@ function restoreState(
   }
   const illustration = db.prepare('INSERT INTO message_illustrations VALUES(?,?,?)')
   for (const [at, image, active] of state.illustrations) illustration.run(remap(at), image, active)
+  const clip = db.prepare('INSERT INTO message_clips VALUES(?,?,?,?)')
+  for (const [at, source, position, active] of state.clips) clip.run(remap(at), source, position, active)
   const picture = db.prepare('INSERT INTO generated_images VALUES(?,?,?,?,?,?,?,?,?)')
   for (const p of state.pictures) {
     const at = p.anchor === null ? null : remap(p.anchor)

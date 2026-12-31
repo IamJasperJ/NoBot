@@ -28,6 +28,8 @@ export const versionStateSql = `json_object(
   'illustrations',json((SELECT json_group_array(json_array(i.message_id,i.image_id,i.active) ORDER BY i.rowid)
     FROM message_illustrations i CROSS JOIN messages m ON m.id=i.message_id WHERE m.chat_id=c.id
     AND i.message_id BETWEEN (SELECT min(id) FROM messages WHERE chat_id=c.id) AND (SELECT max(id) FROM messages WHERE chat_id=c.id))),
+  'clips',json((SELECT json_group_array(json_array(i.message_id,i.clip_id,i.position,i.active))
+    FROM messages m CROSS JOIN message_clips i ON i.message_id=m.id WHERE m.chat_id=c.id)),
   'pictures',json((SELECT json_group_array(json_object('anchor',anchor_id,'attached',message_id IS NOT NULL,
     'plugin',plugin_id,'action',action_id,'time',created_at,'rounds',rounds,'selected',selected))
     FROM generated_images WHERE chat_id=c.id)),
@@ -61,6 +63,7 @@ const collections = {
   // A null summary masks older text on the branch. Earlier versions have no review flag.
   summaries: z.array(z.union([z.tuple([num, str.nullable(), num, flag]), z.tuple([num, str.nullable(), num])])),
   illustrations: z.array(z.tuple([num, id, flag])),
+  clips: z.array(z.tuple([num, id, num, flag])).default([]),
   pictures: z.array(
     z.object({ anchor: num.nullable(), attached: flag, plugin: id, action: id, time: num, rounds: str, selected: num }),
   ),

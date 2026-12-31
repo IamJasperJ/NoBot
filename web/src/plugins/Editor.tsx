@@ -112,6 +112,8 @@ export function Editor({ plugin, props, draft, change, back }: Props) {
           cache.setQueryData<PluginView[]>(['/plugins'], (list) =>
             list?.map((item) => (item.id === saved.id && item.revision <= saved.revision ? saved : item)),
           )
+          if (plugin.panel?.displaySources || saved.panel?.displaySources)
+            await props.refresh(['chat', 'messages']).catch(props.onError)
           return saved
         } finally {
           if (toggleOnly) setToggle(undefined)

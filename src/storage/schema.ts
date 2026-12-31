@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { assetSchema } from '../characters/asset-schema.ts'
 import { personaCandidateSchema } from '../characters/persona-candidates.ts'
+import { clipSchema } from '../chats/clips.ts'
 import { commandInputSchema } from '../chats/command-input.ts'
 import { generatedImageSchema } from '../chats/generated-images.ts'
 import { groupSchema } from '../chats/group-schema.ts'
@@ -88,6 +89,7 @@ const auxiliarySchema =
       PRIMARY KEY(plugin,id), UNIQUE(plugin,name)
   ) STRICT;
   CREATE INDEX IF NOT EXISTS plugin_profile_usage ON plugin_profiles(plugin,length(CAST(payload AS BLOB)),id);` +
+  clipSchema +
   importReceiptSchema +
   readIndexes +
   personaCandidateSchema +

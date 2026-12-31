@@ -39,11 +39,11 @@ import { WorldStore } from '../worlds/store.ts'
 import { worldRules } from '../worlds/world.ts'
 import { listAlternatives, requireAlternative } from './alternatives.ts'
 import { ancestors } from './branch-path.ts'
+import { ClipStore } from './clips.ts'
 import { GeneratedImages } from './generated-images.ts'
 import { type GreetingChoice, type GreetingMember, greetingsFor } from './greetings.ts'
 import type { ChatOptions, Roster } from './group.ts'
 import { GroupProfiles } from './group-profiles.ts'
-import { setIllustrations } from './illustrations.ts'
 import { attachments, imageColumn, imageRefs, type PlayerMessage } from './images.ts'
 import { type Reply, readSteps } from './message.ts'
 import { MessageWriter } from './message-writer.ts'
@@ -66,6 +66,14 @@ export interface ChatCursor {
   revision: number
 }
 
+type InitialHistory = {
+  variables?: Fields
+  injections?: Fields
+  profile?: string
+  select?: boolean
+  check?: () => void
+}
+
 export class ChatStore {
   private db: DatabaseSync
   readonly hooks: HookBus
@@ -83,6 +91,7 @@ export class ChatStore {
   readonly timeline: Timeline
   readonly generatedImages: GeneratedImages
   readonly images: ImageStore
+  readonly clips: ClipStore
   readonly atlas: AtlasStore
   readonly preferences: PreferenceStore
   readonly pluginSettings: PluginSettingsStore
@@ -119,6 +128,7 @@ export class ChatStore {
     this.timeline = new Timeline(db, this.hooks)
     this.generatedImages = new GeneratedImages(db)
     this.images = new ImageStore(db)
+    this.clips = new ClipStore(db)
     this.atlas = new AtlasStore(db, this.hooks)
     this.preferences = new PreferenceStore(db, this.hooks)
     this.pluginSettings = new PluginSettingsStore(db, catalog.vault)
@@ -260,7 +270,7 @@ export class ChatStore {
     options: Partial<ChatOptions> = {},
     greeting?: GreetingChoice,
     history?: ImportedMessage[],
-    state?: { variables?: Fields; injections?: Fields; profile?: string; select?: boolean },
+    state?: InitialHistory,
   ) {
     return this.transaction(() => this.openingChat(worldId, roster, options, { greeting, history, ...state }))
   }
@@ -327,13 +337,10 @@ export class ChatStore {
       select,
       variables,
       injections,
-    }: {
+      check,
+    }: InitialHistory & {
       greeting?: GreetingChoice
       history?: ImportedMessage[]
-      profile?: string
-      select?: boolean
-      variables?: Fields
-      injections?: Fields
     },
   ) {
     let chat = this.createChat(worldId, '新会话', select)
@@ -350,9 +357,7 @@ export class ChatStore {
     if (history) {
       if (variables) chat = this.variables.replace(chat, null, variables)
       if (injections) chat = this.metadata.replaceInjections(chat, injections)
-      leaf = importMessages(this.writer, chat, members, history, (id, urls) =>
-        setIllustrations(this.db, id, urls, true),
-      )
+      leaf = importMessages(this.writer, chat, members, history, check)
     } else {
       const lines = opening(greeting)
       for (const line of lines) leaf = saveOpening(this.db, this.writer, chat, leaf, line, lines.length > 1)

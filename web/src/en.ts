@@ -1,4 +1,11 @@
 export const en = {
+  上一个媒体文件: 'Previous media',
+  下一个媒体文件: 'Next media',
+  下载媒体: 'Download media',
+  移除媒体: 'Remove media',
+  正在上传备份: 'Uploading backup',
+  已处理: 'Processed',
+  同名资料另存为副本: 'Save same-name items as separate copies',
   数据管理: 'Data management',
   '从 SillyTavern 迁移': 'Migrate from SillyTavern',
   '备份 ZIP': 'Backup ZIP',

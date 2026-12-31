@@ -98,8 +98,11 @@ export class PlayStore {
       const ids = typeof target === 'number' ? [target] : locate(this.db, chat, target)
       const result = this.db
         .prepare(`UPDATE messages SET excluded=? WHERE chat_id=? AND kind<>'comment'
-          AND id IN (SELECT value FROM json_each(?))`)
-        .run(Number(excluded), chat.id, JSON.stringify(ids))
+          AND id IN (SELECT value FROM json_each(?))
+          AND (? OR content<>'' OR EXISTS (SELECT 1 FROM message_images i WHERE i.message_id=messages.id)
+            OR EXISTS (SELECT 1 FROM message_metadata x CROSS JOIN json_each(x.data,'$.nobot_files') f
+              WHERE x.message_id=messages.id AND coalesce(f.value->>'excluded',0)=0))`)
+        .run(Number(excluded), chat.id, JSON.stringify(ids), Number(excluded))
       if (Number(result.changes) !== ids.length) throw new DomainError('MESSAGE_UNAVAILABLE')
       return this.advance(chat, chat.leaf, 'visibility', ids.length === 1 ? ids[0] : undefined)
     })

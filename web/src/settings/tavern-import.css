@@ -43,3 +43,10 @@
     justify-content: start;
   }
 }
+.migration-progress progress {
+  width: 100%;
+  display: block;
+  margin-top: 4px;
+  height: 6px;
+  accent-color: var(--quote);
+}

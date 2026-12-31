@@ -7,7 +7,13 @@ import { DEFAULT_WORLD_ID } from '../../worlds/world.ts'
 import { fingerprint, type Resource, receipts } from './receipts.ts'
 
 type Person = { id: string; name: string }
-type Options = { matching?: () => string | undefined; warnings?: string[]; conflict?: boolean; fingerprint?: string }
+type Options = {
+  copyName?: string
+  matching?: () => string | undefined
+  warnings?: string[]
+  conflict?: boolean
+  fingerprint?: string
+}
 export type Selection = { kinds: TavernKind[]; preview: Map<string, TavernItem> }
 export function resourceKey(item: Pick<TavernItem, 'kind' | 'path'>) {
   return `${item.kind}/${item.path}`
@@ -37,7 +43,9 @@ export class TavernContext {
   private readonly ledger
   private readonly digests = new Map<string, string>()
   private readonly selection?: Selection
-  private readonly check: () => void
+  readonly check: () => void
+  readonly copyConflicts: boolean
+  private readonly progress?: (count: number, kind: Resource) => void
 
   constructor(
     db: DatabaseSync,
@@ -45,7 +53,11 @@ export class TavernContext {
     files: ReadonlyMap<string, () => Buffer>,
     check: () => void,
     selection?: Selection,
+    copyConflicts = false,
+    progress?: (count: number, kind: Resource) => void,
   ) {
+    this.copyConflicts = copyConflicts
+    this.progress = progress
     this.db = db
     this.store = store
     this.check = check
@@ -60,7 +72,7 @@ export class TavernContext {
         () => {
           check()
           const bytes = read()
-          if (!this.digests.has(path)) this.digests.set(path, fingerprint(bytes))
+          if (!path.startsWith('user/') && !this.digests.has(path)) this.digests.set(path, fingerprint(bytes))
           return bytes
         },
       ]),
@@ -89,6 +101,10 @@ export class TavernContext {
     return JSON.parse(this.text(path))
   }
 
+  skip(kind: Resource, path: string, reason: string) {
+    this.items.push({ kind, path, title: path.split('/').at(-1)!, status: 'skipped', warnings: [reason] })
+  }
+
   invalid(kind: Resource, path: string, reason: string) {
     this.items.push({ kind, path, title: path.split('/').at(-1)!, status: 'invalid', warnings: [reason] })
   }
@@ -98,7 +114,7 @@ export class TavernContext {
   attempt(kind: Resource, path: string, operation: () => void) {
     this.check()
     const planned = this.selection?.preview.get(resourceKey({ kind, path }))
-    if (planned?.status === 'invalid' || planned?.status === 'conflict') {
+    if (planned?.status === 'invalid' || planned?.status === 'conflict' || planned?.status === 'skipped') {
       this.items.push(planned)
       return
     }
@@ -110,6 +126,8 @@ export class TavernContext {
     this.db.exec('SAVEPOINT import_item')
     try {
       operation()
+      if (this.items.length === before + 1 && this.items[before]!.status === 'skipped')
+        this.db.exec('ROLLBACK TO import_item')
     } catch (error) {
       this.db.exec('ROLLBACK TO import_item')
       this.items.length = before
@@ -126,10 +144,11 @@ export class TavernContext {
       } else throw error
     } finally {
       this.db.exec('RELEASE import_item')
+      this.progress?.(this.items.length, kind)
     }
   }
 
-  add(kind: Resource, path: string, title: string, save: () => string | number, options: Options = {}) {
+  add(kind: Resource, path: string, title: string, save: () => string | number | undefined, options: Options = {}) {
     this.check()
     const item: TavernItem = { kind, path, title, status: 'skipped', warnings: options.warnings ?? [] }
     this.items.push(item)
@@ -145,7 +164,14 @@ export class TavernContext {
     }
     if (!this.has(kind)) return
     const planned = this.selection?.preview.get(resourceKey(item))
-    if (planned?.status === 'duplicate' || (planned?.status === 'ready' && options.conflict))
+    if (options.copyName && options.copyName !== title) {
+      item.title = options.copyName
+      item.warnings.push(this.t('同名资料另存为副本', 'Name in use. Saving a separate copy.'))
+    }
+    if (
+      planned?.status === 'duplicate' ||
+      (planned?.status === 'ready' && (options.conflict || planned.title !== item.title))
+    )
       throw new Conflict('BACKUP_EXPIRED')
     if (options.conflict) {
       item.status = 'conflict'
@@ -153,7 +179,9 @@ export class TavernContext {
       return
     }
     if (this.selection && planned?.status !== 'ready') throw new Conflict('BACKUP_EXPIRED')
-    const id = String(save())
+    const saved = save()
+    if (saved === undefined) return
+    const id = String(saved)
     this.ledger.record(kind, digest, id)
     item.status = this.selection ? 'imported' : 'ready'
     if (this.selection && kind === 'chats') item.chatId = Number(id)

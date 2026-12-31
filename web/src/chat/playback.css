@@ -1,0 +1,10 @@
+.message-playback > :is(audio, video) {
+  display: block;
+  max-width: 100%;
+  width: 100%;
+}
+.message-playback > video {
+  height: auto;
+  max-height: 75dvh;
+  object-fit: contain;
+}

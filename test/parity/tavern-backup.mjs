@@ -21,6 +21,16 @@ test('The official backup endpoint preserves a selected reply, its alternatives 
         { name: 'Guide', is_user: false, mes: 'A garden', swipes: ['A forest', 'A garden'], swipe_id: 1 },
       ],
     })
+    // ST can persist the active text before it appends its new swipe slot.
+    await app.saveChat({
+      chatName: 'Interrupted',
+      force: true,
+      chatData: [
+        { name: 'User', is_user: true, mes: 'What changed?' },
+        { name: 'Guide', is_user: false, mes: '', swipes: [''], swipe_id: 0, extra: { model: 'test' } },
+        { name: 'Guide', is_user: false, mes: 'Rain', swipes: ['Clear', 'Cloudy'], swipe_id: 2 },
+      ],
+    })
     return app.getRequestHeaders()
   })
   const zip = await page.request.post(new URL('/api/users/backup', page.url()).href, {
@@ -51,4 +61,19 @@ test('The official backup endpoint preserves a selected reply, its alternatives 
   assert.equal(replies[1].id, chat.cursor.leaf)
   const variables = await (await apiFetch(`${base}/variables`)).json()
   assert.deepEqual(variables.entries, [{ characterId: null, name: 'rain', value: 'yes' }])
+  const interrupted = result.items.find((r) => r.path === 'chats/Guide/Interrupted.jsonl')
+  assert.equal(interrupted?.status, 'imported')
+  assert.ok(interrupted.warnings.length >= 2)
+  const recovered = `${host.base}/api/worlds/1/chats/${interrupted.chatId}`
+  const restored = await (await apiFetch(recovered)).json()
+  assert.deepEqual(
+    restored.messages.map((row) => row.content),
+    ['What changed?', 'Rain'],
+  )
+  const choices = await (await apiFetch(`${recovered}/messages/${restored.cursor.leaf}/alternatives`)).json()
+  assert.deepEqual(
+    choices.map((row) => row.preview),
+    ['Clear', 'Cloudy', 'Rain'],
+  )
+  assert.equal(choices[2].id, restored.cursor.leaf)
 })

@@ -94,3 +94,40 @@ test('SillyTavern backup preview is disposable, selective and safe to repeat', {
   assert.ok(await panel.evaluate((node) => node.scrollWidth <= node.clientWidth))
   await click('取消迁移')
 })
+
+test('Larger backups upload in bounded slices and stream both preview and commit', { timeout: 70000 }, async (t) => {
+  const { page, base, post } = await fixture(t)
+  await post('/characters', { name: 'Guide', description: 'Existing character' })
+  const upload = backup()
+  upload.buffer = Buffer.from(
+    zipSync(
+      {
+        'characters/Guide.json': strToU8(JSON.stringify({ name: 'Guide', description: 'A new character' })),
+        'user/images/unused.jpg': new Uint8Array(5 * 1024 * 1024),
+      },
+      { level: 0 },
+    ),
+  )
+  const chunks = []
+  page.on('request', (req) => {
+    if (req.method() === 'PUT' && req.url().includes('/imports/tavern/uploads/'))
+      chunks.push(Number(new URL(req.url()).searchParams.get('offset')))
+  })
+  await page.goto(base)
+  await page.locator('nav').getByRole('button', { name: '用户设置' }).click()
+  await page.getByText('从 SillyTavern 迁移', { exact: true }).click()
+  const panel = page.locator('.tavern-import')
+  await panel.getByLabel('备份 ZIP').setInputFiles(upload)
+  await panel.getByLabel('同名资料另存为副本', { exact: true }).check()
+  await panel.getByRole('button', { name: '扫描备份' }).click()
+  const submit = panel.getByRole('button', { name: '迁移所选内容' })
+  await submit.waitFor()
+  assert.ok(await submit.isEnabled())
+  assert.deepEqual(chunks, [0, 4 * 1024 * 1024])
+  await submit.click()
+  await answer(page, '确认迁移到默认世界？', '确认迁移')
+  await panel.getByRole('button', { name: '选择其他备份' }).waitFor()
+  const names = (await (await apiFetch(`${base}/api/characters`)).json()).map((item) => item.name)
+  assert.equal(new Set(names).size, 2)
+  assert.ok(names.includes('Guide'))
+})

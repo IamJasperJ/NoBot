@@ -1,4 +1,8 @@
-export const maxBackupBytes = 128 * 1024 * 1024
+export const maxBackupBytes = 2 * 1024 ** 3
+export const uploadChunkBytes = 4 * 1024 ** 2
+export type UploadStatus = { ticket: string; offset: number }
+export type TavernProgress = { processed: number; kind?: TavernKind }
+export type TavernEvent = { progress: TavernProgress } | { report: TavernReport } | { error: string; status: number }
 export const tavernKinds = [
   'characters',
   'personas',

@@ -23,9 +23,17 @@ function parse(text: string) {
   }
 }
 
-function* jsonLines(first: Row, rest: string[]) {
+function* jsonLines(first: Row, text: string, start: number) {
   yield first
-  for (const line of rest) if (line.trim()) yield parse(line)
+  let remaining = 50000
+  while (start < text.length) {
+    if (remaining-- === 0) throw new DomainError('CHAT_IMPORT_TOO_LARGE')
+    const end = text.indexOf('\n', start)
+    const line = text.slice(start, end < 0 ? text.length : end).trim()
+    if (line) yield parse(line)
+    if (end < 0) break
+    start = end + 1
+  }
 }
 
 // Normalize only dialogue. Never copy foreign settings, IDs, tools or scripts into the chat.
@@ -94,9 +102,7 @@ export function conversations(source: string): Conversation[] {
       // A pretty-printed document has an incomplete first line. Validate the complete document below.
     }
     if (first !== undefined) {
-      const lines = text.slice(end + 1).split(/\r?\n/, 50001)
-      if (lines.length > 50000) throw new DomainError('CHAT_IMPORT_TOO_LARGE')
-      return [{ rows: jsonLines(object(first), lines) }]
+      return [{ rows: jsonLines(object(first), text, end + 1) }]
     }
   }
   const root = parse(text)

@@ -5,15 +5,16 @@ import {
   type TavernKind,
   type TavernReport,
   tavernKinds,
+  uploadChunkBytes,
 } from '../../../shared/tavern-import.ts'
 import { DEFAULT_WORLD_ID } from '../../../src/worlds/world.ts'
-import { ApiError, type PanelProps, request, sendRequest } from '../api.ts'
+import { ApiError, type PanelProps } from '../api.ts'
 import { useConfirm } from '../Confirm.tsx'
 import { useT } from '../i18n.ts'
+import { commitBackup, releaseBackup, scanBackup, type TransferProgress } from './backup-transfer.ts'
 import { Drawer, flip, Toggle } from './controls.tsx'
 import './tavern-import.css'
 
-const path = '/imports/tavern'
 const labels = {
   characters: '角色卡',
   personas: '玩家人设',
@@ -73,6 +74,28 @@ function Items({ items, visit }: { items: TavernItem[]; visit: (id: number) => v
 }
 
 type Batch = { file: string; report: TavernReport; done: boolean }
+function Progress({ value, size }: { value: TransferProgress; size: number }) {
+  const t = useT()
+  return (
+    <div role="status" className="migration-progress">
+      {'bytes' in value ? (
+        <>
+          <small>
+            {t('正在上传备份')} · {Math.floor((value.bytes / size) * 100)}%
+          </small>
+          <progress value={value.bytes} max={size} />
+        </>
+      ) : (
+        <>
+          <small>
+            {t('已处理')} {value.processed} {value.kind && ` · ${t(labels[value.kind])}`}
+          </small>
+          <progress />
+        </>
+      )}
+    </div>
+  )
+}
 
 function categories({ report, done }: Batch) {
   const groups = Object.groupBy(report.items, (item) => item.kind)
@@ -91,6 +114,9 @@ export function TavernImport({ busy, refresh, notify, onError, select }: PanelPr
   const [batch, show] = useState<Batch>()
   const groups = useMemo(() => (batch ? categories(batch) : []), [batch])
   const [selected, choose] = useState<TavernKind[]>([])
+  const [copyConflicts, copy] = useState(false)
+  const [progress, update] = useState<TransferProgress>()
+  const [size, setSize] = useState(0)
   const [pending, lock] = useState(false)
   const scan = useRef<AbortController>(null)
   const discard = useRef<() => void>(null)
@@ -108,10 +134,14 @@ export function TavernImport({ busy, refresh, notify, onError, select }: PanelPr
     if (file.size > maxBackupBytes) return onError(new Error(t('文件过大。')))
     const controller = new AbortController()
     scan.current = controller
+    setSize(file.size)
+    update(file.size > uploadChunkBytes ? { bytes: 0 } : undefined)
     lock(true)
     try {
-      const report = await request<TavernReport>(`${path}/preview`, 'POST', file, controller.signal)
-      discard.current = () => void sendRequest(`${path}/${report.ticket}`, 'DELETE').catch(onError)
+      const release = (ticket: string) => void releaseBackup(ticket).catch(onError)
+      const report = await scanBackup(file, copyConflicts, controller.signal, update, release)
+      if (controller.signal.aborted) return release(report.ticket)
+      discard.current = () => release(report.ticket)
       choose(tavernKinds.filter((k) => k !== 'regex' && k !== 'quickReplies'))
       show({ file: file.name, report, done: false })
     } catch (error) {
@@ -130,6 +160,8 @@ export function TavernImport({ busy, refresh, notify, onError, select }: PanelPr
           {t('备份 ZIP')} · ≤ {maxBackupBytes / 1024 / 1024} MiB
           <input name="backup" type="file" accept=".zip,application/zip" required disabled={pending} />
         </label>
+        <Toggle label={t('同名资料另存为副本')} disabled={pending} value={copyConflicts} change={copy} />
+        {pending && progress && <Progress value={progress} size={size} />}
         <div className="row">
           <button type="submit" className="primary" disabled={pending || busy}>
             {t(pending ? '正在扫描…' : '扫描备份')}
@@ -168,7 +200,8 @@ export function TavernImport({ busy, refresh, notify, onError, select }: PanelPr
     const release = discard.current
     discard.current = null
     try {
-      const result = await request<TavernReport>(`${path}/commit`, 'POST', { ticket: report.ticket, kinds })
+      update(undefined)
+      const result = await commitBackup(report.ticket, kinds, size > uploadChunkBytes, update)
       show({ file, report: result, done: true })
       notify(t('迁移完成'))
       await refresh().catch(onError)
@@ -189,6 +222,7 @@ export function TavernImport({ busy, refresh, notify, onError, select }: PanelPr
         </output>
         <small>{file}</small>
       </div>
+      {pending && progress && <Progress value={progress} size={size} />}
       {report.warnings.length > 0 && <p>{report.warnings.join(' · ')}</p>}
       {groups.map(({ kind, count, issues, rows }) => (
         <div key={kind} className="migration-category">

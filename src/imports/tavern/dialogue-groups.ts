@@ -3,6 +3,7 @@ import { inlineImage } from '../../characters/media.ts'
 import type { ReplyMode } from '../../chats/group.ts'
 import { type Fields, fields } from '../../chats/metadata.ts'
 import { DomainError } from '../../i18n/index.ts'
+import { catalogName } from './catalog-links.ts'
 import type { TavernContext } from './context.ts'
 
 const sourceId = z.union([z.string().min(1).max(255), z.number().int()]).transform(String)
@@ -46,12 +47,13 @@ export function importGroups(ctx: TavernContext) {
       const { chats, chat_id, chat_metadata, past_metadata, ...data } = profile.parse(ctx.json(path))
       const source = data.id ?? file
       const current = chat_id ?? source
-      const name = data.name || file
+      const original = data.name || file
+      const name = catalogName(ctx, names, original)
       const warnings: string[] = []
       const id = ctx.add(
         'groups',
         path,
-        name,
+        original,
         () => {
           const muted: string[] = []
           const actors = data.members.map((member) => {
@@ -66,7 +68,7 @@ export function importGroups(ctx: TavernContext) {
             warnings.push(ctx.t('部分群聊人设未关联。', 'Some group personas could not be linked.'))
           if (data.avatar_url && !data.avatar_url.startsWith('data:') && !data.avatar_url.startsWith('/img/'))
             warnings.push(ctx.t('群聊外部头像未下载。', 'The remote group avatar was not downloaded.'))
-          return ctx.store.groups.save(ctx.worldId, {
+          const saved = ctx.store.groups.save(ctx.worldId, {
             name,
             actors,
             muted,
@@ -83,11 +85,12 @@ export function importGroups(ctx: TavernContext) {
               autoDelay: data.auto_mode_delay,
             },
           }).id
+          names.add(name)
+          return saved
         },
         // Opening or adding chats changes the ST group file but not the group profile.
-        { warnings, conflict: names.has(name), fingerprint: JSON.stringify(data) },
+        { warnings, copyName: name, conflict: names.has(name), fingerprint: JSON.stringify(data) },
       )
-      if (id) names.add(name)
       for (const key of new Set([...(chats ?? []), current])) {
         const file = key.normalize('NFC')
         const metadata = key === current ? chat_metadata : past_metadata?.[key]

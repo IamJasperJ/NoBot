@@ -49,11 +49,12 @@ export function localReply(text: string, timestamp = Date.now()): AssistantMessa
 }
 
 // Expose usage and tool names in the message API. Keep reasoning, tool arguments, and raw responses local.
-export function packReply(steps: Message[]) {
+export function packReply(steps: Message[], localGallery = false) {
   const reply = steps.at(-1)
   if (reply?.role !== 'assistant') throw new DomainError('CHARACTER_REPLY_REQUIRED')
   const text = contentText(reply.content)
-  if (!text.trim()) throw new DomainError('EMPTY_MODEL_REPLY')
+  if (!text.trim() && !(localGallery && reply.provider === 'nobot' && steps.length === 1))
+    throw new DomainError('EMPTY_MODEL_REPLY')
   const info: ReplyInfo = {
     model: `${reply.provider}/${reply.model}`,
     input: 0,

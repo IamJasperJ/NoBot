@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { clipRef } from '../../../shared/clips.ts'
 import type { FileChange } from '../../../shared/text-files.ts'
 import type { VisibleMessage } from '../../../src/chats/timeline.ts'
 import { type Chat, chatPath, type PanelProps, request } from '../api.ts'
@@ -106,7 +107,7 @@ export function useTimeline(
     return save(async () => {
       await request(`${path}/messages/${message}/illustrations`, 'POST', { revision: expected, ...payload })
       refreshOlder(message)
-      if ('remove' in payload) notify(t('已移除消息配图'))
+      if ('remove' in payload) notify(t(clipRef(payload.remove) ? '已移除媒体' : '已移除消息配图'))
     })
   }
 

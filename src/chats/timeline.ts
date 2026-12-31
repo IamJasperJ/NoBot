@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { setImmediate as yieldToServer } from 'node:timers/promises'
 import { chatPageSize, historyOutlineLimit } from '../../shared/generation.ts'
 import { imagePrefix } from '../../shared/images.ts'
+import type { DisplaySource } from '../../shared/plugins.ts'
 import type { FileSummary } from '../../shared/text-files.ts'
 import type { HookBus } from '../hooks/bus.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
@@ -14,7 +15,8 @@ import { worldRules } from '../worlds/world.ts'
 import { sameSpeaker } from './alternatives.ts'
 import { ancestors, branchRanges, segments } from './branch-path.ts'
 import { commandColumn, textSource } from './command-input.ts'
-import { hydrateIllustrations, removeIllustration, setIllustrations } from './illustrations.ts'
+import { metadataDisplay } from './display.ts'
+import { hydrateIllustrations, type ImportedGallery, removeIllustration, setIllustrations } from './illustrations.ts'
 import { attachments, imageColumn } from './images.ts'
 import type { ReplyInfo } from './message.ts'
 import { decodeMetadata, type Fields, messageFields, publicReasoning, swipeFields } from './metadata.ts'
@@ -73,6 +75,7 @@ export interface VisibleMessage {
   content: string
   reasoning?: { text: string; edited: boolean; display?: string }
   displayContent?: string
+  metadataDisplay?: true
   displayRevision?: number | string
   displayError?: string
   displayRule?: Projected['error']
@@ -125,30 +128,62 @@ const swipeColumn = (metadata: boolean) => `CASE WHEN m.role='assistant' AND m.k
   THEN (SELECT json_group_array(json_object('id',s.id,'text',s.content,'original',o.original,'time',s.created_at${metadata ? ",'metadata',(SELECT data FROM message_metadata x WHERE x.message_id=s.id)" : ''}) ORDER BY s.id)
         FROM messages s LEFT JOIN message_sources o ON o.message_id=s.id WHERE ${sameVisibility}) END`
 
-function swipeData(raw: unknown, selected: number) {
-  if (typeof raw !== 'string') return
-  const rows = JSON.parse(raw) as {
-    id: number
-    text: string
-    original: string | null
-    time: number
-    metadata?: string
-  }[]
+type GalleryRow = { id: number; illustrations?: ImportedGallery }
+type ExportSwipe = GalleryRow & {
+  text: string
+  original: string | null
+  time: number
+  metadata?: string
+}
+type ExportFloor = GalleryRow & { row: Record<string, unknown>; choices?: ExportSwipe[] }
+
+function swipeData(rows: ExportSwipe[] | undefined, selected: number) {
+  if (!rows) return
   return {
     swipe_id: rows.findIndex((row) => row.id === selected),
     swipes: rows.map((row) => row.original ?? row.text),
     swipe_info: rows.map((row) => ({
       ...swipeFields(decodeMetadata(row.metadata)),
       send_date: new Date(row.time).toISOString(),
+      ...(row.illustrations && { nobot_gallery: row.illustrations }),
       ...(row.original !== null && { nobot_rendered: row.text }),
     })),
   }
+}
+
+// Resolve gallery IDs for a bounded window in two indexed reads. Never load
+// the underlying bytes or media belonging to a hidden sibling.
+function* exportPage(db: DatabaseSync, page: ExportFloor[], galleries: boolean) {
+  if (galleries)
+    hydrateIllustrations(
+      db,
+      page.flatMap<GalleryRow>((floor) => floor.choices ?? [floor]),
+    )
+  for (const { row, id, choices, illustrations } of page) {
+    const swipes = swipeData(choices, id)
+    const gallery = illustrations ?? swipes?.swipe_info[swipes.swipe_id]?.nobot_gallery
+    yield {
+      user: row.role === 'user',
+      excluded: Boolean(row.excluded),
+      narrator: row.kind === 'narrator',
+      name: stringOrNull(row.speaker_name),
+      ...attachments(row.image_ids),
+      ...(gallery && { gallery }),
+      text: String(row.original ?? row.content),
+      ...(row.original !== null && { rendered: String(row.content) }),
+      timestamp: Number(row.created_at),
+      metadata: messageFields(decodeMetadata(row.metadata)),
+      swipes,
+    }
+  }
+  page.length = 0
 }
 
 // List chats from leaf and participant summaries. Walk ancestors only when loading a page of messages.
 export class Timeline {
   private db: DatabaseSync
   private readonly hooks?: HookBus
+  private presentation = metadataDisplay()
 
   constructor(db: DatabaseSync, hooks?: HookBus) {
     this.db = db
@@ -243,7 +278,28 @@ export class Timeline {
     return page.filter((m) => !m.excluded)
   }
 
-  page(chat: ChatCursor, before?: number, limit = chatPageSize, display = projections(this.db, chat, 'display')) {
+  // The host permits one direct preset panel. Retiring an old instance after a
+  // successful settings swap must never remove its replacement's projection.
+  bindDisplay(sources: readonly DisplaySource[], lifetime: AbortSignal) {
+    const next = metadataDisplay(sources)
+    this.presentation = next
+    lifetime.addEventListener(
+      'abort',
+      () => {
+        if (this.presentation === next) this.presentation = metadataDisplay()
+      },
+      { once: true },
+    )
+  }
+
+  display(chat: ChatCursor) {
+    const rules = projections(this.db, chat, 'display')
+    const presentation = this.presentation
+    const revision = presentation.revision ? `${rules.revision}/${presentation.revision}` : rules.revision
+    return { ...rules, revision, presentation }
+  }
+
+  page(chat: ChatCursor, before?: number, limit = chatPageSize, display = this.display(chat)) {
     return finish(this.pageSteps(chat, before, limit, display))
   }
 
@@ -260,7 +316,7 @@ export class Timeline {
     return count
   }
 
-  *pageSteps(chat: ChatCursor, before?: number, limit = chatPageSize, display = projections(this.db, chat, 'display')) {
+  *pageSteps(chat: ChatCursor, before?: number, limit = chatPageSize, display = this.display(chat)) {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new DomainError('INVALID_PAGE_SIZE')
     let leaf = chat.leaf
     if (before !== undefined) {
@@ -274,17 +330,20 @@ export class Timeline {
     const rows = this.db
       .prepare(`${ancestors(limit)}
       SELECT m.*,s.info,o.original,${fileSummaryColumn},${imageColumn},${display.active.length ? commandColumn : '0 AS is_command'},
-        CASE WHEN m.role='assistant' AND m.excluded=0 THEN
-          (SELECT data FROM message_metadata x WHERE x.message_id=m.id) END AS metadata,
+        CASE WHEN m.role='assistant' THEN x.data END AS metadata,
+        ${display.presentation.column} AS display_source,
         (SELECT g.ensemble FROM message_greetings g WHERE g.message_id=m.id) AS ensemble
       FROM path CROSS JOIN messages m ON m.id=path.id
         LEFT JOIN reply_steps s ON s.message_id=m.id
         LEFT JOIN message_sources o ON o.message_id=m.id
+        LEFT JOIN message_metadata x ON x.message_id=m.id AND m.excluded=0 AND m.kind<>'comment'
       WHERE m.chat_id=$chat ORDER BY m.id
     `)
-      .all({ chat: chat.id, world: chat.worldId, leaf })
-    const messages = rows.map(
-      (row): VisibleMessage => ({
+      .all({ chat: chat.id, world: chat.worldId, leaf, ...display.presentation.paths })
+    const messages = rows.map((row): VisibleMessage => {
+      const content = String(row.original ?? row.content)
+      const projected = display.presentation.read(row.display_source, row.role, content)
+      return {
         id: Number(row.id),
         parentId: row.parent_id === null ? null : Number(row.parent_id),
         ...(row.ensemble !== null && {
@@ -295,17 +354,19 @@ export class Timeline {
         role: row.role === 'user' ? 'user' : 'assistant',
         speakerId: stringOrNull(row.speaker_id),
         speakerName: stringOrNull(row.speaker_name),
-        content: String(row.original ?? row.content),
+        content,
         ...(row.metadata !== null && { reasoning: publicReasoning(decodeMetadata(row.metadata)) }),
         ...(row.original !== null && { displayContent: String(row.content) }),
+        ...(projected !== undefined && { displayContent: projected, metadataDisplay: true }),
+        ...(display.presentation.revision && { displayRevision: display.revision }),
         ...attachments(row.image_ids),
         ...fileSummaries(row.file_info),
         createdAt: Number(row.created_at),
         editedAt: row.edited_at === null ? null : Number(row.edited_at),
         starred: Boolean(row.starred),
         info: row.info ? JSON.parse(String(row.info)) : null,
-      }),
-    )
+      }
+    })
     if (!messages.length) return messages
     hydrateIllustrations(this.db, messages)
     const { revision, active, depthLimit } = display
@@ -549,28 +610,35 @@ export class Timeline {
     return this.exportRows(chat, { swipes: includeSwipes })
   }
 
-  *exportRows(chat: ChatCursor, { swipes = false, excluded = false, metadata = false } = {}) {
+  *exportRows(chat: ChatCursor, { swipes = false, excluded = false, metadata = false, galleries = false } = {}) {
     // Stream each segment in primary key order so the first page never waits for a full path sort.
     const statement =
       this.db.prepare(`SELECT m.id,m.content,m.role,m.kind,m.excluded,m.speaker_name,m.created_at,o.original,${imageColumn},
       ${metadata ? '(SELECT data FROM message_metadata x WHERE x.message_id=m.id)' : 'NULL'} AS metadata,
       ${swipes ? swipeColumn(metadata) : 'NULL'} AS swipes FROM messages m LEFT JOIN message_sources o ON o.message_id=m.id
       WHERE m.chat_id=? AND m.id BETWEEN ? AND ? AND m.kind<>'comment' ${excluded ? '' : 'AND m.excluded=0'} ORDER BY m.id`)
+    const page: ExportFloor[] = []
+    let chars = 0
     for (const { first, last } of branchRanges(this.db, chat)) {
-      for (const row of statement.iterate(chat.id, first, last))
-        yield {
-          user: row.role === 'user',
-          excluded: Boolean(row.excluded),
-          narrator: row.kind === 'narrator',
-          name: stringOrNull(row.speaker_name),
-          ...attachments(row.image_ids),
-          text: String(row.original ?? row.content),
-          ...(row.original !== null && { rendered: String(row.content) }),
-          timestamp: Number(row.created_at),
-          metadata: messageFields(decodeMetadata(row.metadata)),
-          swipes: swipeData(row.swipes, Number(row.id)),
+      for (const row of statement.iterate(chat.id, first, last)) {
+        const choices: ExportSwipe[] | undefined = typeof row.swipes === 'string' ? JSON.parse(row.swipes) : undefined
+        page.push({ id: Number(row.id), row, choices })
+        if (!galleries) {
+          yield* exportPage(this.db, page, false)
+          continue
         }
+        chars +=
+          String(row.content).length +
+          String(row.original ?? '').length +
+          String(row.metadata ?? '').length +
+          String(row.swipes ?? '').length
+        if (page.length >= 64 || chars >= 65536) {
+          yield* exportPage(this.db, page, true)
+          chars = 0
+        }
+      }
     }
+    if (page.length) yield* exportPage(this.db, page, true)
   }
 
   searchWorld(worldId: number, query: ChatSearch, signal?: AbortSignal) {

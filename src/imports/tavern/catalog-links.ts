@@ -1,8 +1,43 @@
-import { type FilterItem, filterSources, mappings } from '../../../shared/lorebook.ts'
+import { type FilterItem, filterSources, type ImportIssue, mappings } from '../../../shared/lorebook.ts'
 import { DomainError } from '../../i18n/index.ts'
 import type { TavernContext } from './context.ts'
 
 type Actor = { id: string; main: string; extra: string[]; filters: FilterItem[] }
+
+// References continue to use their original keys. Only the saved display name changes.
+export function catalogName(
+  ctx: TavernContext,
+  names: ReadonlySet<string>,
+  name: string,
+  maxLength = 120,
+  key = (value: string) => value,
+) {
+  if (!ctx.copyConflicts || !names.has(key(name))) return name
+  for (let index = 2; ; index++) {
+    const suffix = ` (${index})`
+    let length = maxLength - suffix.length
+    if ((name.codePointAt(length - 1) ?? 0) > 0xffff) length--
+    const candidate = name.slice(0, length).trimEnd() + suffix
+    if (!names.has(key(candidate))) return candidate
+  }
+}
+
+function bookWarnings(ctx: TavernContext, issues: ImportIssue[]) {
+  const labels = {
+    unsupported: ctx.t('不支持的可见范围', 'Unsupported visibility'),
+    unmapped: ctx.t('未匹配可见范围', 'Unmapped visibility'),
+    empty: ctx.t('空正文', 'Empty content'),
+    regex: ctx.t('无效正则', 'Invalid regular expression'),
+    invalid: ctx.t('无效字段', 'Invalid fields'),
+  }
+  return [...Map.groupBy(issues, (issue) => issue.reason)].map(([reason, rows]) => {
+    const indices = rows
+      .slice(0, 5)
+      .map((row) => `#${row.index + 1}`)
+      .join(', ')
+    return `${labels[reason]} × ${rows.length} (${indices}${rows.length > 5 ? '…' : ''})`
+  })
+}
 
 export class CatalogLinks {
   // Only identities created by this run receive new bindings. Duplicates keep their local edits.
@@ -38,30 +73,30 @@ export class CatalogLinks {
         .map((row) => String(row.name)),
     )
     for (const path of ctx.files.keys()) {
-      const name = /^worlds\/([^/]+)\.json$/i.exec(path)?.[1]
-      if (!name) continue
+      const source = /^worlds\/([^/]+)\.json$/i.exec(path)?.[1]
+      if (!source) continue
       ctx.attempt('books', path, () => {
         const raw = ctx.json(path)
         const warnings: string[] = []
+        const name = catalogName(ctx, names, source)
         const id = ctx.add(
           'books',
           path,
-          name,
+          source,
           () => {
             const book = store.books.create(worldId, { name }, raw, resolve(filterSources(raw)))
-            if (book.skipped && !book.count) throw new DomainError('EMPTY_LOREBOOK')
-            if (book.skipped)
-              warnings.push(
-                `${ctx.t('已跳过无效或无法匹配可见范围的条目', 'Invalid or unmapped entries skipped')} × ${book.skipped}`,
-              )
+            if (book.issues) {
+              const label = ctx.t('已跳过条目', 'Entries skipped')
+              const details = bookWarnings(ctx, book.issues).join(' · ')
+              if (!book.count) throw new DomainError('EMPTY_LOREBOOK', {}, { label, name: details })
+              warnings.push(`${label} · ${details}`)
+            }
+            names.add(name)
             return book.id
           },
-          { conflict: names.has(name), warnings },
+          { conflict: names.has(name), warnings, copyName: name },
         )
-        if (id) {
-          names.add(name)
-          ctx.books.set(name, id)
-        }
+        if (id) ctx.books.set(source, id)
       })
     }
 

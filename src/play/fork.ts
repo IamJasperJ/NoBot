@@ -107,6 +107,9 @@ function copyStory(db: DatabaseSync, chat: ChatCursor, to: number, target: numbe
   db.prepare(`INSERT INTO message_illustrations(message_id,image_id,active)
     SELECT ?+f.ordinal,i.image_id,i.active FROM temp.fork_path f
     CROSS JOIN message_illustrations i ON i.message_id=f.source ORDER BY f.ordinal,i.rowid`).run(base)
+  db.prepare(`INSERT INTO message_clips(message_id,clip_id,position,active)
+    SELECT ?+f.ordinal,i.clip_id,i.position,i.active FROM temp.fork_path f
+    CROSS JOIN message_clips i ON i.message_id=f.source`).run(base)
   db.prepare(`INSERT INTO reply_steps(message_id,transcript,info)
     SELECT ?+f.ordinal,s.transcript,s.info FROM temp.fork_path f CROSS JOIN reply_steps s ON s.message_id=f.source`).run(
     base,

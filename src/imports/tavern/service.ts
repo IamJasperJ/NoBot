@@ -1,135 +1,148 @@
-import { randomUUID } from 'node:crypto'
 import { Worker } from 'node:worker_threads'
-import { maxBackupBytes, type TavernKind, type TavernReport } from '../../../shared/tavern-import.ts'
+import {
+  maxBackupBytes,
+  type TavernKind,
+  type TavernProgress,
+  type TavernReport,
+} from '../../../shared/tavern-import.ts'
 import { Conflict, DomainError } from '../../i18n/index.ts'
-import { type Selection, selectItems } from './context.ts'
+import { selectItems } from './context.ts'
+import { type BackupUpload, createUpload } from './upload.ts'
 import type { ImportJob, ImportResult } from './worker.ts'
 
+type Progress = (value: TavernProgress) => void
 const ttl = 10 * 60_000
-const maxRetained = 256 * 1024 * 1024
-let retained = 0
 let running = 0
 
-type Batch = { ticket: string; bytes: ArrayBuffer; size: number; report?: TavernReport; timer?: NodeJS.Timeout }
-
-// Transfer ownership in both directions so large ZIPs never get structured-cloned.
-// Workers own no HTTP sessions, credentials, remote downloaders or running plugins.
-async function processBatch(file: string, batch: Batch, signal: AbortSignal, selection?: Selection) {
-  const cancel = new Int32Array(new SharedArrayBuffer(4))
-  const pending = AbortSignal.any([signal, AbortSignal.timeout(120_000)])
-  const stop = () => Atomics.store(cancel, 0, 1)
+// A worker reads the sealed file by descriptor. Never accept a filesystem path
+// from the client or pass a whole archive through structured clone.
+async function processBatch(job: ImportJob, signal: AbortSignal, progress?: Progress) {
+  const pending = AbortSignal.any([signal, AbortSignal.timeout(10 * 60_000)])
   if (pending.aborted) throw new DomainError('REQUEST_CANCELLED')
-  const job: ImportJob = { file, bytes: batch.bytes, cancel, selection }
+  const stop = () => Atomics.store(job.cancel, 0, 1)
   const worker = new Worker(new URL('./worker.ts', import.meta.url), {
     workerData: job,
-    transferList: [batch.bytes],
     env: {},
     execArgv: [],
     resourceLimits: { maxOldGenerationSizeMb: 384 },
   })
   pending.addEventListener('abort', stop, { once: true })
   try {
-    const result = await new Promise<ImportResult>((resolve, reject) => {
-      worker.once('message', resolve)
+    return await new Promise<Omit<TavernReport, 'ticket'>>((resolve, reject) => {
+      worker.on('message', (result: ImportResult) => {
+        if ('progress' in result) progress?.(result.progress)
+        else if ('code' in result) reject(result.conflict ? new Conflict(result.code) : new DomainError(result.code))
+        else resolve(result.report)
+      })
       const failed = () => reject(new DomainError('BACKUP_FAILED'))
       worker.once('error', failed)
       worker.once('exit', failed)
     })
-    batch.bytes = result.bytes
-    if ('code' in result) throw result.conflict ? new Conflict(result.code) : new DomainError(result.code)
-    return { ticket: batch.ticket, ...result.report }
   } finally {
     pending.removeEventListener('abort', stop)
   }
 }
 
-// Reserve capacity before the first read. Chunked requests may omit Content-Length.
-// Keep a single transferable buffer even when an upstream proxy re-chunks a large upload.
-async function upload(request: Request, limit: number) {
-  if (!request.body) throw new DomainError('BACKUP_EMPTY')
-  const buffer = new ArrayBuffer(0, { maxByteLength: limit })
-  let size = 0
-  for await (const chunk of request.body) {
-    const next = size + chunk.byteLength
-    if (next > limit) throw new DomainError('BACKUP_LIMIT')
-    if (next > buffer.byteLength) buffer.resize(Math.min(limit, Math.max(buffer.byteLength * 2, 65536, next)))
-    new Uint8Array(buffer, size, chunk.byteLength).set(chunk)
-    size = next
-  }
-  return buffer.transferToFixedLength(size)
-}
+type Batch = { upload: BackupUpload; lifetime: AbortController; report?: TavernReport }
 
-// One private, expiring preview per account. Cap worker and archive memory across all accounts.
+// The upload and its preview form one account-scoped lease. Only one operation
+// can use it at a time. There is no running worker between HTTP requests.
 export function tavernImports(file: string | null) {
-  let batch: Batch | undefined
+  let current: Batch | undefined
+  let timer: NodeJS.Timeout | undefined
   let busy = false
-  function discard(ticket?: string) {
-    if (!batch || (ticket && ticket !== batch.ticket)) return
-    clearTimeout(batch.timer)
-    retained -= batch.size
-    batch = undefined
+  async function discard() {
+    clearTimeout(timer)
+    const entry = current
+    current = undefined
+    await entry?.upload.close()
   }
-  async function exclusive<T>(operation: (file: string) => Promise<T>) {
+  function lookup(ticket: string) {
+    if (!current || current.upload.ticket !== ticket) throw new DomainError('BACKUP_EXPIRED')
+    return current
+  }
+  async function exclusive<T>(operation: (db: string) => Promise<T>) {
     if (!file) throw new DomainError('BACKUP_FAILED')
     if (busy || running >= 2) throw new Conflict('BACKUP_BUSY')
     busy = true
     running++
+    clearTimeout(timer)
     try {
       return await operation(file)
+    } catch (error) {
+      if (error instanceof Conflict && error.code === 'BACKUP_EXPIRED') await discard()
+      if (error instanceof Error && 'code' in error && error.code === 'ENOSPC') throw new DomainError('BACKUP_DISK')
+      throw error
     } finally {
       busy = false
       running--
+      if (current?.lifetime.signal.aborted) await discard()
+      else if (current) timer = setTimeout(() => void discard(), ttl).unref()
     }
   }
+  async function start(db: string, size: number, copyConflicts: boolean) {
+    await discard()
+    current = { upload: await createUpload(db, size, copyConflicts), lifetime: new AbortController() }
+    return current
+  }
+  async function process(db: string, entry: Batch, signal: AbortSignal, kinds?: TavernKind[], progress?: Progress) {
+    const { upload, report } = entry
+    if (!!kinds !== !!report) throw new Conflict('BACKUP_OFFSET')
+    const job: ImportJob = {
+      file: db,
+      source: upload.source,
+      copyConflicts: upload.copyConflicts,
+      cancel: new Int32Array(new SharedArrayBuffer(4)),
+      selection: kinds && report ? selectItems(report, kinds) : undefined,
+    }
+    const pending = AbortSignal.any([signal, entry.lifetime.signal])
+    const result = { ticket: upload.ticket, ...(await processBatch(job, pending, progress)) }
+    if (kinds) await discard()
+    else {
+      if (pending.aborted) throw new DomainError('REQUEST_CANCELLED')
+      entry.report = result
+    }
+    return result
+  }
   return {
-    preview(request: Request) {
-      return exclusive(async (file) => {
-        const limit = Number(request.headers.get('content-length') ?? maxBackupBytes)
-        if (!Number.isSafeInteger(limit) || limit < 0 || limit > maxBackupBytes) throw new DomainError('BACKUP_LIMIT')
-        discard()
-        if (limit + retained > maxRetained) throw new Conflict('BACKUP_BUSY')
-        retained += limit
-        let bytes: ArrayBuffer
+    begin(size: number, copyConflicts = false) {
+      return exclusive(async (db) => (await start(db, size, copyConflicts)).upload.status)
+    },
+    append(ticket: string, offset: number, request: Request) {
+      return exclusive(() => lookup(ticket).upload.receive(request, offset))
+    },
+    scan(ticket: string, signal: AbortSignal, progress?: Progress) {
+      return exclusive(async (db) => {
+        const entry = lookup(ticket)
         try {
-          bytes = await upload(request, limit)
-        } finally {
-          retained -= limit
-        }
-        const entry: Batch = { ticket: randomUUID(), bytes, size: bytes.byteLength }
-        retained += entry.size
-        batch = entry
-        try {
-          const report = await processBatch(file, entry, request.signal)
-          if (request.signal.aborted) throw new DomainError('REQUEST_CANCELLED')
-          entry.report = report
-          entry.timer = setTimeout(() => discard(entry.ticket), ttl).unref()
-          return report
+          return await process(db, entry, signal, undefined, progress)
         } catch (error) {
-          discard()
+          if (signal.aborted || (error instanceof DomainError && !(error instanceof Conflict))) await discard()
           throw error
         }
       })
     },
-    commit(ticket: string, kinds: TavernKind[], signal: AbortSignal) {
-      return exclusive(async (file) => {
-        if (!batch?.report || batch.ticket !== ticket) throw new DomainError('BACKUP_EXPIRED')
-        const entry = batch
-        const selection = selectItems(batch.report, kinds)
-        clearTimeout(entry.timer)
+    preview(request: Request, copyConflicts = false) {
+      return exclusive(async (db) => {
+        const size = Number(request.headers.get('content-length') ?? maxBackupBytes)
+        const entry = await start(db, size, copyConflicts)
         try {
-          const result = await processBatch(file, entry, signal, selection)
-          discard()
-          return result
+          await entry.upload.receive(request)
+          return await process(db, entry, request.signal)
         } catch (error) {
-          if (!entry.bytes.byteLength || (error instanceof DomainError && error.code === 'BACKUP_EXPIRED')) discard()
-          else entry.timer = setTimeout(() => discard(ticket), ttl).unref()
+          await discard()
           throw error
         }
       })
     },
-    cancel(ticket: string) {
-      if (!busy) discard(ticket)
+    commit(ticket: string, kinds: TavernKind[], signal: AbortSignal, progress?: Progress) {
+      return exclusive((db) => process(db, lookup(ticket), signal, kinds, progress))
     },
-    close: () => discard(),
+    async cancel(ticket: string) {
+      if (current?.upload.ticket !== ticket) return
+      current.lifetime.abort()
+      if (!busy) await discard()
+    },
+    close: discard,
   }
 }

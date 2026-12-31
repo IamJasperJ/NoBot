@@ -1,5 +1,5 @@
+import { readSync } from 'node:fs'
 import { crc32, inflateRawSync } from 'node:zlib'
-import { unzipSync } from 'fflate'
 import type { ErrorCode } from '../i18n/en.ts'
 import { DomainError } from '../i18n/index.ts'
 
@@ -25,90 +25,129 @@ export function isArchive(input: Buffer) {
   )
 }
 
+// The upload owner keeps the descriptor open throughout each worker's lifetime.
+// Positional reads never share a mutable cursor with another reader.
+export type ZipSource = Buffer | { fd: number; length: number }
+type Limits = { files: number; bytes: number; invalid: ErrorCode; limit: ErrorCode }
 export interface ZipMember {
   size: number
   read(): Buffer
 }
 
-// Account for every member up front. Inflate only requested entries and never extract a path to disk.
-export function zipIndex(
-  input: Buffer,
-  limits: { files: number; bytes: number; invalid: ErrorCode; limit: ErrorCode },
-) {
-  function invalidArchive(): never {
+function slice(input: ZipSource, offset: number, size: number) {
+  if (offset < 0 || size < 0 || offset + size > input.length) throw new RangeError('ZIP read out of range')
+  if (Buffer.isBuffer(input)) return input.subarray(offset, offset + size)
+  const result = Buffer.allocUnsafe(size)
+  let pos = 0
+  while (pos < size) {
+    const n = readSync(input.fd, result, pos, size - pos, offset + pos)
+    if (!n) throw new RangeError('Short ZIP read')
+    pos += n
+  }
+  return result
+}
+
+// Read the bounded directory once. Only inflate a member on demand and never extract a name to disk.
+export function zipIndex(input: ZipSource, limits: Limits) {
+  function invalid(): never {
     throw new DomainError(limits.invalid)
   }
+  function limit(): never {
+    throw new DomainError(limits.limit)
+  }
   try {
-    const end = input.lastIndexOf(directoryEnd)
-    if (end < 0 || end + 22 + input.readUInt16LE(end + 20) !== input.length || input.readUInt32LE(end + 4) !== 0)
-      invalidArchive()
-    const count = input.readUInt16LE(end + 10)
-    if (count > limits.files) throw new DomainError(limits.limit)
-    if (!count || input.readUInt16LE(end + 8) !== count) invalidArchive()
-    const start = end - input.readUInt32LE(end + 12) - input.readUInt32LE(end + 16)
-    if (start < 0) invalidArchive()
-    const zip = input.subarray(start)
-    const central = zip.readUInt32LE(end - start + 16)
-    let cursor = central,
-      total = 0
+    const length = Math.min(input.length, 65535 + 22)
+    const tail = slice(input, input.length - length, length)
+    const end = tail.lastIndexOf(directoryEnd)
+    if (end < 0 || end + 22 + tail.readUInt16LE(end + 20) !== length || tail.readUInt32LE(end + 4) !== 0) invalid()
+    const count = tail.readUInt16LE(end + 10)
+    const directorySize = tail.readUInt32LE(end + 12)
+    if (count > limits.files || directorySize > 32 * 1024 * 1024) limit()
+    if (!count || tail.readUInt16LE(end + 8) !== count) invalid()
+    const directoryOffset = input.length - length + end - directorySize
+    const base = directoryOffset - tail.readUInt32LE(end + 16)
+    if (base < 0) invalid()
+    const directory = slice(input, directoryOffset, directorySize)
     const seen = new Set<string>()
     const files = new Map<string, ZipMember>()
-    // Use fflate for ZIP directory metadata, then native DEFLATE with a hard output cap.
-    // A fixed output array alone silently truncates a stream with a forged declared size.
-    unzipSync(zip, {
-      filter({ name, size, originalSize, attrs, compression }) {
-        if (zip.readUInt32LE(cursor) !== 0x02014b50) invalidArchive()
-        const folder = name.endsWith('/')
-        const path = zipPath(folder ? name.slice(0, -1) : name, invalidArchive)
-        const key = path.toLowerCase()
-        const kind = attrs >>> 28
-        if (seen.has(key) || (kind !== 0 && kind !== (folder ? 4 : 8)) || attrs & 0x400) invalidArchive()
-        seen.add(key)
-        total += originalSize
-        if (!Number.isSafeInteger(total) || originalSize < 0 || total > limits.bytes || seen.size > limits.files)
-          throw new DomainError(limits.limit)
-        const offset = zip.readUInt32LE(cursor + 42)
-        const flags = zip.readUInt16LE(cursor + 8)
-        const crc = zip.readUInt32LE(cursor + 16)
-        const length = zip.readUInt16LE(cursor + 28)
-        const data = offset + 30 + length + zip.readUInt16LE(offset + 28)
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+    let cursor = 0,
+      total = 0
+    for (let i = 0; i < count; i++) {
+      if (directory.readUInt32LE(cursor) !== 0x02014b50 || directory.readUInt16LE(cursor + 34) !== 0) invalid()
+      const flags = directory.readUInt16LE(cursor + 8)
+      const method = directory.readUInt16LE(cursor + 10)
+      const crc = directory.readUInt32LE(cursor + 16)
+      const compressed = directory.readUInt32LE(cursor + 20)
+      const size = directory.readUInt32LE(cursor + 24)
+      const n = directory.readUInt16LE(cursor + 28)
+      const attrs = directory.readUInt32LE(cursor + 38)
+      const offset = base + directory.readUInt32LE(cursor + 42)
+      const raw = directory.subarray(cursor + 46, cursor + 46 + n)
+      cursor += 46 + n + directory.readUInt16LE(cursor + 30) + directory.readUInt16LE(cursor + 32)
+      if (cursor > directorySize || n > 4096 || !n) invalid()
+      const name = decoder.decode(raw)
+      const folder = name.endsWith('/')
+      const path = zipPath(folder ? name.slice(0, -1) : name, invalid)
+      const key = path.toLowerCase()
+      const kind = attrs >>> 28
+      if (seen.has(key) || (kind !== 0 && kind !== (folder ? 4 : 8)) || attrs & 0x400) invalid()
+      seen.add(key)
+      total += size
+      if (total > limits.bytes || size === 0xffffffff || compressed === 0xffffffff) limit()
+      if (flags & 0x2041 || (method !== 0 && method !== 8) || (folder && size)) invalid()
+      if (method === 0 && size !== compressed) invalid()
+      // Deflate can expand incompressible input slightly. Bound compressed reads too.
+      if (compressed > size * 2 + 65536) invalid()
+      const header = slice(input, offset, 30 + n)
+      const data = offset + header.length + header.readUInt16LE(28)
+      const localFlags = header.readUInt16LE(6)
+      const descriptor = (localFlags & 8) !== 0
+      if (
+        header.readUInt32LE(0) !== 0x04034b50 ||
+        (localFlags & ~8) !== (flags & ~8) ||
+        (!descriptor && (flags & 8) !== 0) ||
+        header.readUInt16LE(8) !== method ||
+        header.readUInt16LE(26) !== n ||
+        !header.subarray(30).equals(raw) ||
+        data + compressed > directoryOffset ||
+        (!descriptor &&
+          (header.readUInt32LE(14) !== crc ||
+            header.readUInt32LE(18) !== compressed ||
+            header.readUInt32LE(22) !== size))
+      )
+        invalid()
+      // Streaming writers may omit the descriptor flag in the central directory.
+      // Trust the local layout only when all three values match the directory.
+      if (descriptor) {
+        const after = data + compressed
+        const record = slice(input, after, 16)
+        const pos = record.readUInt32LE(0) === 0x08074b50 ? 4 : 0
         if (
-          flags & 1 ||
-          ![0, 8].includes(compression) ||
-          (compression === 0 && size !== originalSize) ||
-          zip.readUInt32LE(offset) !== 0x04034b50 ||
-          zip.readUInt16LE(offset + 6) !== flags ||
-          zip.readUInt16LE(offset + 8) !== compression ||
-          zip.readUInt16LE(offset + 26) !== length ||
-          !zip.subarray(offset + 30, offset + 30 + length).equals(zip.subarray(cursor + 46, cursor + 46 + length)) ||
-          data + size > central ||
-          (!(flags & 8) && zip.readUInt32LE(offset + 14) !== crc)
+          after + pos + 12 > directoryOffset ||
+          record.readUInt32LE(pos) !== crc ||
+          record.readUInt32LE(pos + 4) !== compressed ||
+          record.readUInt32LE(pos + 8) !== size
         )
-          invalidArchive()
-        cursor += 46 + length + zip.readUInt16LE(cursor + 30) + zip.readUInt16LE(cursor + 32)
-        if (folder && originalSize) invalidArchive()
-        const read = () => {
-          try {
-            const compressed = zip.subarray(data, data + size)
-            const bytes =
-              compression === 0
-                ? compressed
-                : inflateRawSync(compressed, { maxOutputLength: Math.max(originalSize, 1) })
-            if (bytes.length !== originalSize || crc32(bytes) !== crc) invalidArchive()
-            return bytes
-          } catch {
-            return invalidArchive()
-          }
+          invalid()
+      }
+      const read = () => {
+        try {
+          const payload = slice(input, data, compressed)
+          const bytes = method === 0 ? payload : inflateRawSync(payload, { maxOutputLength: Math.max(size, 1) })
+          if (bytes.length !== size || crc32(bytes) !== crc) invalid()
+          return bytes
+        } catch {
+          return invalid()
         }
-        if (folder) read()
-        else files.set(path, { size: originalSize, read })
-        return false
-      },
-    })
-    if (cursor !== end - start || seen.size !== count) invalidArchive()
+      }
+      if (folder) read()
+      else files.set(path, { size, read })
+    }
+    if (cursor !== directorySize) invalid()
     return files
   } catch (error) {
     if (error instanceof DomainError) throw error
-    return invalidArchive()
+    return invalid()
   }
 }

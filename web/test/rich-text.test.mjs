@@ -34,7 +34,6 @@ test('Mixed card prose renders passive markup and loads HTTPS images lazily outs
       ),
     }),
   )
-  const load = page.waitForRequest('https://media.invalid/map.png')
   await page.goto(base)
   const prose = page.locator('article .rich-message')
   await prose.locator('summary').click()
@@ -57,10 +56,12 @@ test('Mixed card prose renders passive markup and loads HTTPS images lazily outs
   )
   assert.equal(await prose.getByText('Safe', { exact: true }).evaluate((el) => el.style.backgroundImage), '')
   assert.equal(await page.evaluate(() => window.executed), undefined)
-  assert.ok(!(await load).headers().referer)
+  await prose.locator('iframe[title="Map"]').scrollIntoViewIfNeeded()
   const image = prose.frameLocator('iframe[title="Map"]').locator('img')
   await image.evaluate((el) => el.decode())
   assert.equal(await image.evaluate((el) => el.naturalWidth), 1)
+  assert.equal(seen.find((request) => request.url() === 'https://media.invalid/map.png')?.headers().referer, undefined)
+  await prose.locator('iframe[title="media.invalid"]').scrollIntoViewIfNeeded()
   await prose
     .frameLocator('iframe[title="media.invalid"]')
     .locator('img')
@@ -106,4 +107,58 @@ test('Saved HTML messages run automatically in a separate document with a draft 
   await page.goto(`${base}/?safe=1`)
   await page.locator('article pre').waitFor()
   assert.equal(await source.count(), 0)
+})
+
+test('Remote portraits and landscapes follow the prose measure and their intrinsic aspect ratio', async (t) => {
+  const { page, post, base } = await fixture(t)
+  const dimensions = { portrait: [120, 240], landscape: [360, 120] }
+  for (const [id, [width, height]] of Object.entries(dimensions)) {
+    const data = await page.evaluate(
+      ([w, h]) => {
+        const canvas = document.createElement('canvas')
+        canvas.width = w
+        canvas.height = h
+        const paint = canvas.getContext('2d')
+        paint.fillStyle = '#386977'
+        paint.fillRect(0, 0, w, h)
+        return canvas.toDataURL().split(',')[1]
+      },
+      [width, height],
+    )
+    await page.route(`https://media.invalid/${id}`, (route) =>
+      route.fulfill({ contentType: 'image/png', body: Buffer.from(data, 'base64') }),
+    )
+  }
+  const actor = await post('/characters', {
+    name: 'Guide',
+    greeting: '![portrait](https://media.invalid/portrait)\n\n![landscape](https://media.invalid/landscape)',
+  })
+  await post('/worlds/1/chats', { roster: { actors: [actor.id], muted: [] }, options: {} })
+  await page.goto(base)
+  for (const width of [1440, 375]) {
+    await page.setViewportSize({ width, height: 880 })
+    for (const [id, [w, h]] of Object.entries(dimensions)) {
+      const frame = page.locator(`article .external-picture iframe[title="${id}"]`)
+      await frame.scrollIntoViewIfNeeded()
+      await page.waitForFunction(
+        (name) =>
+          document
+            .querySelector(`article .external-picture iframe[title="${name}"]`)
+            ?.style.getPropertyValue('--image-ratio'),
+        id,
+      )
+      const [fw, fh, measure] = await frame.evaluate((el) => [
+        el.clientWidth,
+        el.clientHeight,
+        el.closest('p').clientWidth,
+      ])
+      assert.ok(fw > 150 && Math.abs(fw - measure) <= 1, JSON.stringify({ fw, measure }))
+      assert.ok(Math.abs(fh - (fw * h) / w) <= 2, JSON.stringify({ fw, fh, w, h }))
+      const [renderedW, renderedH] = await page
+        .frameLocator(`article .external-picture iframe[title="${id}"]`)
+        .locator('img')
+        .evaluate((el) => [el.clientWidth, el.clientHeight])
+      assert.ok(Math.abs(renderedW - fw) <= 1 && Math.abs(renderedH - fh) <= 2)
+    }
+  }
 })

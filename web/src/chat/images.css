@@ -12,6 +12,18 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+.external-picture,
+.external-picture > span,
+.external-picture button {
+  display: block;
+  width: 100%;
+}
+.external-picture button {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: zoom-in;
+}
 .chat-images {
   display: inline-flex;
   flex-wrap: wrap;
@@ -42,7 +54,7 @@
 .chat-images > span:only-child > button:first-child {
   width: min(17rem, 62vw);
 }
-.chat-images :is(img, iframe) {
+.chat-images img {
   display: block;
   width: 100%;
   height: 100%;
@@ -90,14 +102,21 @@
 .image-viewer::backdrop {
   background: #000c;
 }
-.chat-images iframe,
+.external-picture iframe,
 .image-viewer iframe {
+  display: block;
   border: 0;
   pointer-events: none;
+  width: 100%;
+  height: auto;
+  aspect-ratio: var(--image-ratio, 1.5);
+}
+.external-picture iframe[data-failed] {
+  height: 2em;
 }
 .image-viewer iframe {
-  width: 96vw;
-  height: calc(96dvh - 44px);
+  width: min(96vw, calc((96dvh - 44px) * var(--image-ratio, 1.5)));
+  margin-inline: auto;
 }
 .image-viewer > img {
   display: block;

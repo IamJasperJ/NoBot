@@ -46,7 +46,7 @@ export function limitBody(area: keyof typeof limits, localize?: Translator): Mid
   }
 }
 
-function status(error: DomainError) {
+export function errorStatus(error: DomainError) {
   if (error.code === 'BACKUP_LIMIT') return 413
   if (error.code === 'BACKUP_EXPIRED') return 410
   if (error.code === 'AUTH_THROTTLED') return 429
@@ -65,7 +65,7 @@ export function reportErrors<E extends Env>(
     if (error instanceof HTTPException) return c.json({ error: t('请求无效。') }, error.status)
     if (error instanceof DomainError) {
       const message = redactKeys(t(error)).slice(0, 500)
-      return c.json({ error: message }, status(error))
+      return c.json({ error: message }, errorStatus(error))
     }
     // Record the route template only. Query strings and path parameters may identify a user.
     logFailure({ event: 'http.request_failed', method: c.req.method, route: routePath(c), status: 500 }, error)

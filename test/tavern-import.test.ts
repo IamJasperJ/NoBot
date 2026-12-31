@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
-import { zipSync } from 'fflate'
-import { maxBackupBytes, type TavernReport, tavernKinds } from '../shared/tavern-import.ts'
+import { Zip, ZipPassThrough, zipSync } from 'fflate'
+import { maxBackupBytes, type TavernReport, tavernKinds, uploadChunkBytes } from '../shared/tavern-import.ts'
 import { ChatStore } from '../src/chats/store.ts'
 import { backupFiles } from '../src/imports/tavern/archive.ts'
 import { runImport, selectItems } from '../src/imports/tavern/run.ts'
@@ -39,7 +39,7 @@ test('Backup ZIP is root-scoped, bounded and validates checksums before acceptin
     code: 'BACKUP_EMPTY',
   })
   const forged = Buffer.from(zip)
-  forged.writeUInt32LE(500 * 1024 * 1024, forged.indexOf('PK\x01\x02') + 24)
+  forged.writeUInt32LE(0xffffffff, forged.indexOf('PK\x01\x02') + 24)
   assert.throws(() => backupFiles(forged), { code: 'BACKUP_LIMIT' })
   const changed = Buffer.from(zip)
   changed[changed.indexOf(card)] = 0
@@ -145,4 +145,51 @@ test('An identical manually imported card can own a later chat without being rep
   assert.equal(store.participants.list(chat, true)[0]?.characterId, actor.id)
   assert.equal(store.characters.list().length, 1)
   assert.deepEqual(store.characters.get(actor.id), actor)
+})
+
+test('A staged archive enforces account, length and position and cannot be extended after validation', async (t) => {
+  const { admin, member, service } = await accountsFixture(t)
+  try {
+    const bytes = file({ [first]: card, 'user/images/unreferenced.jpg': Buffer.alloc(5 * 1024 * 1024) })
+    const { ticket } = await admin.api(`${base}/uploads`, 'POST', { size: bytes.length }, 201)
+    const path = `${base}/uploads/${ticket}`
+    const start = bytes.subarray(0, uploadChunkBytes)
+    await member.api(`${path}?offset=0`, 'PUT', start, 410)
+    await admin.api(`${path}?offset=0`, 'PUT', start.subarray(1), 409)
+    await admin.api(`${path}?offset=0`, 'PUT', bytes.subarray(0, uploadChunkBytes + 1), 413)
+    const ack = await admin.api(`${path}?offset=0`, 'PUT', start)
+    assert.equal(ack.offset, start.length)
+    await admin.api(`${path}?offset=0`, 'PUT', start, 409)
+    await admin.api(`${path}/preview`, 'POST', undefined, 409)
+    const end = await admin.api(`${path}?offset=${ack.offset}`, 'PUT', bytes.subarray(start.length))
+    assert.equal(end.offset, bytes.length)
+    const preview = await admin.api(`${path}/preview`, 'POST')
+    assert.equal(preview.items.length, 1)
+    await admin.api(`${path}?offset=${bytes.length}`, 'PUT', start, 409)
+    await admin.api(`${path}/preview`, 'POST', undefined, 409)
+    assert.equal((await admin.api('/characters')).length, 0)
+    const result = await admin.api(`${base}/commit`, 'POST', { ticket, kinds: ['characters'] })
+    assert.equal(result.items[0].status, 'imported')
+    assert.equal((await admin.api('/characters')).length, 1)
+  } finally {
+    await service.close()
+  }
+})
+
+test('Streamed ZIP descriptors are checked against both the directory and the decoded member', () => {
+  const chunks: Buffer[] = []
+  const zip = new Zip((error, chunk) => {
+    if (error) throw error
+    chunks.push(Buffer.from(chunk))
+  })
+  const member = new ZipPassThrough(first)
+  zip.add(member)
+  member.push(card, true)
+  zip.end()
+  const bytes = Buffer.concat(chunks)
+  assert.deepEqual(backupFiles(bytes).files.get(first)!(), card)
+  const descriptor = bytes.indexOf(Buffer.from('504b0708', 'hex'))
+  assert.ok(descriptor > 0)
+  bytes.writeUInt32LE(0, descriptor + 8)
+  assert.throws(() => backupFiles(bytes), { code: 'BACKUP_INVALID' })
 })

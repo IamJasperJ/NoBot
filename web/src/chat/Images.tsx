@@ -26,10 +26,47 @@ import './images.css'
 
 type GalleryItem = string | { frame: string }
 
+// Only the opaque frame which owns an image may report its intrinsic dimensions.
+function ExternalImage({ frame, alt }: { frame: string; alt: string }) {
+  const ref = useRef<HTMLIFrameElement>(null)
+  useLayoutEffect(() => {
+    const iframe = ref.current!
+    function measure(event: MessageEvent) {
+      if (
+        event.origin !== 'null' ||
+        !event.source ||
+        event.source !== iframe.contentWindow ||
+        event.data?.type !== 'nobot:image-size'
+      )
+        return
+      const { width, height } = event.data
+      if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 0 || height < 0) return
+      if (!width || !height) iframe.dataset.failed = 'true'
+      else iframe.style.setProperty('--image-ratio', String(width / height))
+      window.removeEventListener('message', measure)
+    }
+    window.addEventListener('message', measure)
+    return () => window.removeEventListener('message', measure)
+  }, [])
+  return (
+    <iframe
+      ref={ref}
+      loading="lazy"
+      sandbox="allow-scripts"
+      title={alt}
+      tabIndex={-1}
+      src={frame}
+      referrerPolicy="no-referrer"
+    />
+  )
+}
+
 function ImageContent({ src, alt }: { src: GalleryItem; alt: string }) {
-  if (typeof src !== 'string')
-    return <iframe loading="lazy" sandbox="" title={alt} tabIndex={-1} src={src.frame} referrerPolicy="no-referrer" />
-  return <img src={src} loading="lazy" decoding="async" alt={alt} />
+  return typeof src === 'string' ? (
+    <img src={src} loading="lazy" decoding="async" alt={alt} />
+  ) : (
+    <ExternalImage key={src.frame} frame={src.frame} alt={alt} />
+  )
 }
 
 function Viewer({ images, index, select }: { images: GalleryItem[]; index: number; select: (index?: number) => void }) {
@@ -75,7 +112,7 @@ function Gallery({ images, alt, remove }: { images: GalleryItem[]; alt?: string;
   const t = useT()
   const [selected, select] = useState<number>()
   return (
-    <span className="chat-images">
+    <span className={typeof images[0] === 'object' ? 'external-picture' : 'chat-images'}>
       {images.map((url, i) => (
         <span key={`${typeof url === 'string' ? url : url.frame}-${i}`}>
           <button

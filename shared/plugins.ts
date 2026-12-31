@@ -318,6 +318,18 @@ export const panelAccess = z
   .refine((list) => new Set(list).size === list.length)
 export const panelPresentation = z.enum(['panel', 'floating', 'headless'])
 export type PanelPresentation = z.infer<typeof panelPresentation>
+// A trusted panel can describe a public metadata record that substitutes presentation
+// text only when its stored source still matches the exact message on this branch.
+const displaySource = z.strictObject({
+  role: z.enum(['user', 'assistant']),
+  field: key,
+  text: key,
+  matches: key,
+  version: z.number().int().positive(),
+  indexes: z.array(key).max(4).optional(),
+  optionalIndexes: z.array(key).max(4).optional(),
+})
+export type DisplaySource = z.infer<typeof displaySource>
 export const pluginPanel = z
   .strictObject({
     presentation: panelPresentation.optional(),
@@ -344,12 +356,14 @@ export const pluginPanel = z
       .max(5)
       .optional(),
     permissions: panelAccess.optional(),
+    displaySources: z.array(displaySource).min(1).max(4).optional(),
     start: z.literal('preset').optional(),
     events: z.array(z.enum(frontendEvents)).max(frontendEvents.length).optional(),
   })
   .refine((p) => (p.html === undefined ? !!p.entry : !!p.html.trim()))
   .refine((p) => p.floating === undefined || !p.presentation || p.presentation === (p.floating ? 'floating' : 'panel'))
   .refine((p) => !p.start || p.permissions?.includes('preset.read'))
+  .refine((p) => !p.displaySources || (p.start === 'preset' && p.filters?.includes('display')))
   .refine(
     (p) =>
       !p.filters?.includes('prompt') ||

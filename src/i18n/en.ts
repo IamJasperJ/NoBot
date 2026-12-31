@@ -23,6 +23,8 @@ export const errors = {
     '外部导入的域名或虚拟 DNS 地址池配置无效。',
     'Invalid import domain list or virtual DNS address pool.',
   ],
+  BACKUP_DISK: ['存储空间不足，无法保存备份。', 'Not enough disk space to store the backup.'],
+  BACKUP_OFFSET: ['分块大小或顺序有误，请重新上传。', 'Invalid upload chunk size or offset. Upload the backup again.'],
   BACKUP_MEMBER_LIMIT: ['单个备份文件不能超过 32 MiB。', 'Individual backup files cannot exceed 32 MiB.'],
   BACKUP_LIMIT: [
     '备份超过处理上限，请按资料类型拆分 ZIP。',

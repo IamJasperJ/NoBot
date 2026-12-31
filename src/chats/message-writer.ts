@@ -2,6 +2,7 @@ import type { DatabaseSync, StatementSync } from 'node:sqlite'
 import type { HookBus } from '../hooks/bus.ts'
 import type { MessageKind } from '../play/schema.ts'
 import type { PromptStore } from '../prompt/store.ts'
+import { galleryWriter, type ImportedGallery } from './illustrations.ts'
 import { MessageImages } from './images.ts'
 import { packReply, type Reply } from './message.ts'
 import type { MessageMetadata } from './metadata.ts'
@@ -14,6 +15,7 @@ type Line = {
   name?: string
   kind?: MessageKind
   imported?: boolean
+  gallery?: ImportedGallery
   metadata?: MessageMetadata
   excluded?: boolean
   original?: string
@@ -25,6 +27,7 @@ type Line = {
 // Manual messages, greetings and model replies share the same persistence and notification boundary.
 export class MessageWriter {
   readonly images: MessageImages
+  private readonly saveGallery
   private readonly insert: StatementSync
   private readonly steps: StatementSync
   private readonly setSource: StatementSync
@@ -35,6 +38,7 @@ export class MessageWriter {
   private readonly prompts: PromptStore
 
   constructor(db: DatabaseSync, hooks: HookBus, prompts: PromptStore) {
+    this.saveGallery = galleryWriter(db)
     this.images = new MessageImages(db)
     this.insert = db.prepare(`INSERT INTO messages
       (chat_id,parent_id,role,content,created_at,speaker_id,speaker_name,kind,excluded)
@@ -56,25 +60,32 @@ export class MessageWriter {
 
   save(chat: ChatCursor, parentId: number | null, line: Line) {
     const { speaker, kind = 'dialogue', role } = line
-    const packed = line.role === 'assistant' ? packReply(line.steps) : line
+    const gallery = line.imported && line.gallery?.urls.length ? line.gallery : undefined
+    const packed = line.role === 'assistant' ? packReply(line.steps, !!gallery) : line
     const { text, time } = packed
+    // Display-only media has no model transcript until a caption is written and unhidden.
+    const presentationOnly =
+      !!gallery &&
+      !text.trim() &&
+      !(line.role === 'user' && (line.images?.length || line.metadata?.nobot_files?.some((f) => !f.excluded)))
     const name = line.name ?? speaker?.data.name ?? null
     const row = this.insert.run(
       chat.id,
       parentId,
       role,
-      text,
+      presentationOnly ? '' : text,
       time,
       speaker?.id ?? null,
       name,
       kind,
-      Number(kind === 'comment' || line.excluded === true),
+      Number(kind === 'comment' || line.excluded === true || presentationOnly),
     )
     const messageId = Number(row.lastInsertRowid)
     if (line.original !== undefined && line.original !== text) this.updateSource(messageId, line.original)
     if (line.metadata) this.metadata.run(messageId, JSON.stringify(line.metadata))
     const images = line.role === 'user' ? line.images : undefined
     if (images) this.images.save(messageId, images)
+    if (gallery) this.saveGallery(messageId, gallery)
     if ('transcript' in packed) this.steps.run(messageId, packed.transcript, packed.info)
     if (line.role === 'assistant' && line.loreEffects) this.prompts.record(messageId, line.loreEffects)
     // Do not replay imported history or expose private comments to message observers.

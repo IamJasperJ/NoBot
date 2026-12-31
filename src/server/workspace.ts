@@ -96,7 +96,7 @@ export function createWorkspace(store: ChatStore, downloader = createDownloader(
       stopImages()
       panels.close()
       await Promise.all([jobs.close(), auth.stop(), store.files.drain()])
-      closeImports()
+      await closeImports()
       cardImports.close()
       await plugins.close()
       store.close()

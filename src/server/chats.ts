@@ -1,8 +1,9 @@
 import type { Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import { z } from 'zod'
+import { galleryUrl } from '../../shared/clips.ts'
 import { browserContext, chatPageSize } from '../../shared/generation.ts'
-import { imageUrl, messageImages } from '../../shared/images.ts'
+import { messageImages } from '../../shared/images.ts'
 import { removalRequest } from '../../shared/removal.ts'
 import { fileChange, maxTextFiles } from '../../shared/text-files.ts'
 import type { ChatCursor } from '../chats/store.ts'
@@ -35,7 +36,7 @@ export async function chatView(
   chat: ChatCursor,
   signal: AbortSignal,
   limit?: number,
-  display = store.regex.display(chat),
+  display = store.timeline.display(chat),
 ) {
   return {
     location: chat.worldId === 1 ? null : store.atlas.get(chat.worldId, chat.id),
@@ -61,10 +62,13 @@ export async function resumeView(services: Services, signal: AbortSignal, runId?
   if (selected === null) return { worldId, chat: null }
   const cursor = store.cursor(selected, worldId)
   const delta = runId && !jobs.current(cursor) ? jobs.find(cursor, runId)?.changes(cursor) : undefined
-  const display = store.regex.display(cursor)
+  const display = store.timeline.display(cursor)
   // Only an append moves earlier messages across depth boundaries. Reproject a
   // bounded suffix; scripts depending on macro state need a fresh page instead.
-  const sameRules = display.active.length ? String(display.revision) === displayVersion : !displayVersion
+  const sameRules =
+    display.active.length || display.presentation.revision
+      ? String(display.revision) === displayVersion
+      : !displayVersion
   if (delta && sameRules && !display.dynamic) {
     const refresh = delta.replace && delta.count === 1 ? 0 : display.depthLimit
     const window = store.timeline.displayWindow(cursor, delta.count, refresh)
@@ -187,8 +191,8 @@ export function chatRoutes(app: Hono, services: Services) {
       c,
       z.union([
         z.strictObject({ revision: rev, images: messageImages }),
-        z.strictObject({ revision: rev, select: imageUrl }),
-        z.strictObject({ revision: rev, remove: imageUrl }),
+        z.strictObject({ revision: rev, select: galleryUrl }),
+        z.strictObject({ revision: rev, remove: galleryUrl }),
       ]),
     )
     const chat = cursor(c, services, data.revision)

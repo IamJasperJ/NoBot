@@ -7,6 +7,7 @@ import { quickReplies } from '../../play/schema.ts'
 import { preparePresetImport } from '../../prompt/import.ts'
 import { parseImportedRules } from '../../regex/card.ts'
 import { globalPatch } from '../../regex/global.ts'
+import { catalogName } from './catalog-links.ts'
 import type { TavernContext } from './context.ts'
 
 export function importPresets(ctx: TavernContext, scanning: unknown) {
@@ -35,14 +36,19 @@ export function importPresets(ctx: TavernContext, scanning: unknown) {
         )
       if (report.regex && report.regex.count > report.regex.available)
         warnings.push(ctx.t('部分预设正则不可用', 'Some preset regexes are unavailable'))
-      const id = ctx.add('presets', path, preset.name, () => ctx.store.prompts.create(preset, { scripts }).id, {
-        conflict: names.has(preset.name),
-        warnings,
-      })
-      if (id) {
-        names.add(preset.name)
-        ctx.presets.set(name, id)
-      }
+      const display = catalogName(ctx, names, preset.name)
+      const id = ctx.add(
+        'presets',
+        path,
+        preset.name,
+        () => {
+          const saved = ctx.store.prompts.create({ ...preset, name: display }, { scripts })
+          names.add(display)
+          return saved.id
+        },
+        { conflict: names.has(display), copyName: display, warnings },
+      )
+      if (id) ctx.presets.set(name, id)
     })
   }
 }
@@ -63,7 +69,8 @@ const reply = z.object({
 })
 
 export function importReplies(ctx: TavernContext) {
-  const names = new Set(ctx.store.quickReplies.list().map(({ name }) => name.toLowerCase()))
+  const key = (name: string) => name.toLowerCase()
+  const names = new Set(ctx.store.quickReplies.list().map(({ name }) => key(name)))
   for (const path of ctx.files.keys()) {
     const filename = /^QuickReplies\/([^/]+)\.json$/i.exec(path)?.[1]
     if (!filename) continue
@@ -92,8 +99,14 @@ export function importReplies(ctx: TavernContext) {
         labels.add(data.label)
         replies.push(data)
       }
+      if (!replies.length) {
+        const reason = rows.length
+          ? ctx.t('没有可用的快捷回复', 'No usable quick replies')
+          : ctx.t('空快捷回复集', 'Empty quick reply set')
+        return ctx.skip('quickReplies', path, reason)
+      }
       const input = replySetInput.parse({ name: raw.name || filename, replies })
-      const name = input.name.toLowerCase()
+      const name = catalogName(ctx, names, input.name, 80, key)
       const warnings = [
         ctx.t('仅保存为手动模板，不迁移自动触发器', 'Manual templates only. Auto-execution is not imported'),
       ]
@@ -101,11 +114,17 @@ export function importReplies(ctx: TavernContext) {
         warnings.push(
           `${ctx.t('已跳过空白、重名或超限的回复', 'Empty, duplicate or oversized replies skipped')} × ${rows.length - replies.length}`,
         )
-      const id = ctx.add('quickReplies', path, input.name, () => ctx.store.quickReplies.save(input).id, {
-        conflict: names.has(name),
-        warnings,
-      })
-      if (id) names.add(name)
+      ctx.add(
+        'quickReplies',
+        path,
+        input.name,
+        () => {
+          const saved = ctx.store.quickReplies.save({ ...input, name })
+          names.add(key(name))
+          return saved.id
+        },
+        { conflict: names.has(key(name)), copyName: name, warnings },
+      )
     })
   }
 }

@@ -1,7 +1,7 @@
 import { maxCardBytes } from '../../../shared/imports.ts'
 import { maxBackupBytes } from '../../../shared/tavern-import.ts'
 import { DomainError } from '../../i18n/index.ts'
-import { zipIndex } from '../zip.ts'
+import { type ZipSource, zipIndex } from '../zip.ts'
 
 const directories = [
   'characters',
@@ -15,16 +15,17 @@ const directories = [
   'user',
 ]
 const supported = new Map(directories.map((name) => [name.toLowerCase(), name]))
-const maxInflated = 384 * 1024 * 1024
+const maxInflated = 4 * 1024 ** 3
+const mediaFolders = new Set(['images', 'files', 'videos', 'audio'])
 const metadata = new Set(['__MACOSX', '.DS_Store'])
 const known = (part: string) => supported.has(part.toLowerCase()) || part === 'settings.json'
 
 // SillyTavern archives a single account at the root. Accept a common enclosing folder,
 // but never treat another user's nested folders as part of the same account.
-export function backupFiles(bytes: Buffer) {
+export function backupFiles(bytes: ZipSource) {
   if (bytes.length > maxBackupBytes) throw new DomainError('BACKUP_LIMIT')
   const archive = zipIndex(bytes, {
-    files: 8192,
+    files: 32768,
     bytes: maxInflated,
     invalid: 'BACKUP_INVALID',
     limit: 'BACKUP_LIMIT',
@@ -33,7 +34,7 @@ export function backupFiles(bytes: Buffer) {
   const first = paths[0]?.split('/') ?? []
   let prefix = ''
   for (const [i, part] of first.entries()) {
-    if (i === 3 || (known(part) && (part !== 'user' || ['files', 'images'].includes(first[i + 1] ?? '')))) break
+    if (i === 3 || (known(part) && (part !== 'user' || mediaFolders.has(first[i + 1] ?? '')))) break
     const next = `${prefix + part}/`
     if (!paths.every((path) => path.startsWith(next))) break
     prefix = next
@@ -46,7 +47,7 @@ export function backupFiles(bytes: Buffer) {
     const root = parts.shift()!
     const folder = supported.get(root.toLowerCase())
     const file = root === 'settings.json' && !parts.length
-    if (!file && (!folder || !parts.length || (folder === 'user' && !['images', 'files'].includes(parts[0]!)))) {
+    if (!file && (!folder || !parts.length || (folder === 'user' && !mediaFolders.has(parts[0]!)))) {
       if (!['extensions', 'thumbnails', 'backups', 'assets', 'user'].includes(root) && parts.some(known))
         throw new DomainError('BACKUP_MULTIPLE')
       ignored.add(root)

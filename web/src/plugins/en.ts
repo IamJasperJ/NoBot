@@ -169,6 +169,7 @@ export const pluginsEn = {
   选为配图: 'Attach this image',
   移除此配图: 'Remove this illustration',
   已移除消息配图: 'Illustration removed',
+  已移除媒体: 'Media removed',
   预设名称: 'Preset name',
   保存当前风格: 'Save current style',
   删除所选风格: 'Remove selected style',

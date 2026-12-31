@@ -87,15 +87,18 @@ export function TaggedText({
   insert: (text: string) => void
   busy: boolean
 }) {
-  const { content, displayContent } = line
+  const { content, displayContent, metadataDisplay } = line
   const parts = useMemo(() => {
     const text = displayContent ?? content
+    // Metadata supplies presentation text only. Do not execute documents or restore
+    // tagged sections from the underlying model transcript into this view.
+    if (metadataDisplay) return [{ text, tag: undefined, interactive: false }]
     const fragments = tags?.length ? segments(text, content, tags) : [{ text, tag: undefined }]
     return fragments.flatMap(({ text, tag }) => {
       const docs = safeMode || tag ? [{ text, interactive: false }] : messageDocuments(text)
       return docs.map((doc) => ({ ...doc, tag }))
     })
-  }, [displayContent, content, tags])
+  }, [displayContent, content, tags, metadataDisplay])
   return parts.map(({ text: body, tag, interactive }, i) => {
     if (interactive) return <MessageFrame key={`${i}/${body}`} html={body} insert={insert} busy={busy} />
     if (!tag) return <Prose key={i} text={body} />

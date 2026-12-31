@@ -75,12 +75,16 @@ export function useChatMenus({
         size={18}
         hint={info ? `${model} · ${t('输入')} ${info.input} · ${t('输出')} ${info.output}` : undefined}
         actions={() => [
-          item.kind !== 'comment' && {
-            label: item.excluded ? t('恢复上下文') : t('从上下文排除'),
-            icon: item.excluded ? faEyeSlash : faEye,
-            disabled,
-            run: () => void timeline.change(item.id, { excluded: !item.excluded }),
-          },
+          item.kind !== 'comment' &&
+            (!item.excluded ||
+              !!item.content.trim() ||
+              !!item.images?.length ||
+              !!item.files?.some((f) => !f.excluded)) && {
+              label: item.excluded ? t('恢复上下文') : t('从上下文排除'),
+              icon: item.excluded ? faEyeSlash : faEye,
+              disabled,
+              run: () => void timeline.change(item.id, { excluded: !item.excluded }),
+            },
           item.role === 'assistant' &&
             !!item.info &&
             !item.excluded && {

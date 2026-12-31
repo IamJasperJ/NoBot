@@ -44,6 +44,9 @@ export function ImportChat(props: PanelProps) {
           system,
           ambiguous,
           invalidDates,
+          emptyMessages,
+          emptySwipes,
+          repairedSwipes,
           variables,
           injections,
           metadata,
@@ -61,8 +64,14 @@ export function ImportChat(props: PanelProps) {
         if (excluded) details.push(`${t('保留已排除的消息')} ${excluded}`)
         if (system) details.push(`${t('跳过系统、工具和批注记录')} ${system}`)
         if (ambiguous) details.push(`${t('跳过身份不明的隐藏记录')} ${ambiguous}`)
+        if (emptyMessages) details.push(`${t('跳过空消息')} ${emptyMessages}`)
+        if (emptySwipes) details.push(`${t('跳过空备选')} ${emptySwipes}`)
+        if (repairedSwipes) details.push(`${t('已恢复备选选择')} ${repairedSwipes}`)
         if (invalidDates) details.push(`${t('无法识别的时间，已使用备选、消息或导入时间')} ${invalidDates}`)
-        props.notify(details.join(' · '), system || ambiguous || invalidDates ? 'warning' : 'success')
+        props.notify(
+          details.join(' · '),
+          system || ambiguous || invalidDates || emptyMessages || emptySwipes || repairedSwipes ? 'warning' : 'success',
+        )
       },
     )
   }
@@ -70,7 +79,7 @@ export function ImportChat(props: PanelProps) {
     <form onSubmit={submit}>
       <fieldset className="stack" disabled={pending || busy}>
         <strong>{world.world.name}</strong>
-        <small>{t('导入在当前世界创建独立会话。原聊天保持不变，图片引用需要本地已有对应图片。')}</small>
+        <small>{t('导入在当前世界创建独立会话。原聊天保持不变，媒体引用需要当前账号已有对应文件。')}</small>
         <small>
           {t('支持 JSONL、Chub、Ooba、Agnai、Kobold Lite、RisuAI 和 CAI Tools。多段历史将分别创建会话，最多 32 场。')}
         </small>

@@ -21,13 +21,16 @@ export const libraryEn = {
   导入为新会话: 'Import as a new chat',
   导入会话: 'Import chat',
   导入后的标题: 'New chat title',
-  '导入在当前世界创建独立会话。原聊天保持不变，图片引用需要本地已有对应图片。':
-    'Create a new chat in this world without replacing existing chats. Referenced images must already be in the local library.',
+  '导入在当前世界创建独立会话。原聊天保持不变，媒体引用需要当前账号已有对应文件。':
+    'Create a new chat in this world without replacing existing chats. Referenced media must already exist in the current account.',
   '按姓名和身份匹配选中的成员。未匹配的消息保留原署名，不会自动创建角色卡。':
     'Selected members are matched by role and name. Unmatched lines retain their bylines without creating cards.',
   '自建世界只导入选中的剧情。': 'Custom worlds import only the selected story path.',
   已导入为独立会话: 'Imported as an independent chat',
   保留已排除的消息: 'Excluded messages retained',
+  跳过空消息: 'Empty messages skipped',
+  跳过空备选: 'Empty alternatives skipped',
+  已恢复备选选择: 'Swipe selections recovered',
   '跳过系统、工具和批注记录': 'System, tool and comment records skipped',
   跳过身份不明的隐藏记录: 'Unidentified hidden records skipped',
   '无法识别的时间，已使用备选、消息或导入时间': 'Unrecognized dates replaced by swipe, message or import time',

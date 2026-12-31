@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
+import { zipSync } from 'fflate'
+import { tavernKinds } from '../shared/tavern-import.ts'
 import { ChatStore } from '../src/chats/store.ts'
 import { importCatalog } from '../src/imports/tavern/catalog.ts'
 import { TavernContext } from '../src/imports/tavern/context.ts'
+import { runImport, selectItems } from '../src/imports/tavern/run.ts'
 
 function fixture(t: TestContext) {
   const db = new DatabaseSync(':memory:')
@@ -19,7 +22,7 @@ function fixture(t: TestContext) {
     store.transaction(() => importCatalog(ctx))
     return ctx
   }
-  return { store, load }
+  return { store, load, db }
 }
 
 const image = Buffer.from(
@@ -164,5 +167,87 @@ test('World Info filters bind by avatar keys and tag IDs, never by an unrelated 
     store.books.entry(1, id, entries[0]!.id).entry.visibility?.map((r) => r.name),
     [result.characters.get('NPC.json')!.id, result.personas.get('hero.png')!.id, 'Party'],
   )
-  assert.ok(result.items.find((x) => x.kind === 'books')?.warnings.length)
+  const skipped = result.items.find((x) => x.kind === 'books')?.warnings.join(' ')
+  assert.match(skipped ?? '', /未匹配可见范围 × 1 \(#2\)/)
+})
+
+test('Active personas take precedence over stale avatar records and damaged portraits do not discard text', (t) => {
+  const { store, load } = fixture(t)
+  const result = load({
+    'settings.json': {
+      user_avatar: 'active.png',
+      power_user: {
+        personas: { 'gone.png': 'Traveller', 'active.png': 'Traveller', 'bad.png': 'Archivist' },
+        persona_descriptions: {
+          'active.png': { description: 'Live', connections: [{ type: 'character', id: 'guide.json' }] },
+          'bad.png': { description: 'Recovered' },
+        },
+      },
+    },
+    'User Avatars/active.png': image,
+    'User Avatars/bad.png': Buffer.from('invalid image'),
+    'characters/guide.json': { name: 'Guide' },
+    'QuickReplies/Empty.json': { qrList: [] },
+  })
+  const active = result.personas.get('active.png')!.id
+  const actor = result.characters.get('guide.json')!.id
+  assert.equal(result.defaultPersona, 'active.png')
+  assert.equal(store.personas.get(1, actor).player, active)
+  assert.ok(store.characters.get(active).avatar)
+  assert.equal(store.characters.get(result.personas.get('bad.png')!.id).description, 'Recovered')
+  assert.ok(result.items.find((i) => i.path.endsWith('bad.png'))?.warnings.length)
+  assert.equal(result.items.find((i) => i.path.endsWith('gone.png'))?.status, 'skipped')
+  assert.equal(result.items.find((i) => i.kind === 'quickReplies')?.status, 'skipped')
+  assert.equal(store.quickReplies.list().length, 0)
+})
+
+test('A conflict copy reserves distinct names and retains the original source keys for imported chat bindings', (t) => {
+  const { db, store } = fixture(t)
+  const existing = store.characters.create({ name: 'Guide', description: 'Local' })
+  store.characters.create({ name: 'Player' })
+  store.characters.create({ name: 'Guide (2)' })
+  const local = store.books.create(1, { name: 'Places' }, book)
+  const preset = store.prompts.create({ ...store.prompts.get('tavern').preset, name: 'Scene' })
+  const existingReplies = store.quickReplies.save({ name: 'Lines', replies: [{ label: 'Original', text: 'Local' }] })
+  const json = (input: unknown) => Buffer.from(JSON.stringify(input))
+  const guide = json({ name: 'Guide', description: 'Imported', extensions: { world: 'Places' } })
+  const input = Buffer.from(
+    zipSync({
+      'characters/blue.json': guide,
+      'characters/duplicate.json': guide,
+      'settings.json': json({
+        user_avatar: 'p.png',
+        power_user: {
+          personas: { 'p.png': 'Player' },
+          persona_descriptions: { 'p.png': { description: 'From archive' } },
+        },
+        oai_settings: { preset_settings_openai: 'Scene' },
+      }),
+      'worlds/Places.json': json(book),
+      'OpenAI Settings/Scene.json': json({ main_prompt: 'Continue', temperature: 0.7 }),
+      'QuickReplies/lines.json': json({ qrList: [{ label: 'Imported', message: 'Hello' }] }),
+      'chats/duplicate/Road.jsonl': json({ name: 'Guide', is_user: false, mes: 'Cross the bridge.' }),
+    }),
+  )
+  const normal = runImport(db, store, input)
+  assert.equal(normal.items.filter((i) => i.status === 'conflict').length, 6)
+  const options = { copyConflicts: true }
+  const preview = runImport(db, store, input, undefined, undefined, options)
+  assert.equal(preview.items.filter((i) => i.status === 'ready').length, 6)
+  assert.equal(preview.items.find((i) => i.path === 'characters/duplicate.json')?.status, 'duplicate')
+  assert.equal(preview.items.find((i) => i.kind === 'characters')!.title, 'Guide (3)')
+  const result = runImport(db, store, input, selectItems(preview, tavernKinds), undefined, options)
+  const cursor = store.cursor(result.items.find((i) => i.kind === 'chats')!.chatId!)
+  const members = store.participants.list(cursor, true)
+  const actor = members.find((m) => m.controller === 'ai')!
+  assert.equal(actor.data.name, 'Guide (3)')
+  assert.equal(members.find((m) => m.controller === 'human')?.data.name, 'Player (2)')
+  assert.equal(store.prompts.get(store.options(cursor).promptPreset!).preset.name, 'Scene (2)')
+  assert.equal(store.prompts.get(preset.id).preset.name, 'Scene')
+  assert.deepEqual(store.books.list(1).find((b) => b.name === 'Places (2)')?.actors, [actor.characterId])
+  assert.deepEqual(store.books.list(1).find((b) => b.id === local.id)?.actors, [])
+  assert.equal(store.characters.get(existing.id).description, 'Local')
+  assert.equal(store.quickReplies.get(existingReplies.id).replies[0]?.text, 'Local')
+  assert.equal(store.quickReplies.list().length, 2)
+  assert.ok(runImport(db, store, input, undefined, undefined, options).items.every((i) => i.status === 'duplicate'))
 })

@@ -169,13 +169,20 @@ export class PlayStore {
   // Anchor each summary to the message where the player accepted it to avoid revealing future events.
   summary(chat: ChatCursor) {
     const row = this.db
-      .prepare(`${segments} SELECT message_id,text,updated_at FROM story_summaries s
+      .prepare(`${segments} SELECT message_id,text,updated_at,
+        EXISTS(SELECT 1 FROM summary_reviews WHERE message_id=s.message_id) AS pending
+        FROM story_summaries s
       WHERE chat_id=$chat AND message_id<=$leaf AND EXISTS(
         SELECT 1 FROM selected WHERE s.message_id BETWEEN first_id AND last_id)
       ORDER BY message_id DESC LIMIT 1`)
       .get({ world: chat.worldId, chat: chat.id, leaf: chat.leaf })
     return row?.text
-      ? { messageId: Number(row.message_id), text: String(row.text), updatedAt: Number(row.updated_at) }
+      ? {
+          messageId: Number(row.message_id),
+          text: String(row.text),
+          updatedAt: Number(row.updated_at),
+          ...(row.pending === 1 && { needsReview: true }),
+        }
       : null
   }
 
@@ -188,6 +195,7 @@ export class PlayStore {
         .prepare(`INSERT INTO story_summaries VALUES(?,?,?,?)
         ON CONFLICT(message_id) DO UPDATE SET text=excluded.text,updated_at=excluded.updated_at`)
         .run(chat.id, chat.leaf, value, Date.now())
+      this.db.prepare('DELETE FROM summary_reviews WHERE message_id=?').run(chat.leaf)
       return next
     })
   }

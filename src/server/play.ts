@@ -1,7 +1,7 @@
 import type { Hono } from 'hono'
 import { z } from 'zod'
 import { savedPrompts } from '../chats/metadata.ts'
-import { DomainError } from '../i18n/index.ts'
+import { Conflict, DomainError } from '../i18n/index.ts'
 import { parseCommand } from '../play/commands.ts'
 import { promptList } from '../play/injection-exchange.ts'
 import { executeProgram } from '../play/program.ts'
@@ -49,7 +49,14 @@ export function playRoutes(app: Hono, services: Services) {
     return c.json(store.chooseGreeting(cursor(c, services, data.revision), data.index, data.target))
   })
   const moves = `${root}/checkpoints`
-  app.get(`${root}/summary`, (c) => c.json(play.summary(cursor(c, services))))
+  app.get(`${root}/summary`, (c) => {
+    const chat = cursor(c, services)
+    const revision = c.req.query('revision')
+    if (revision !== undefined && chat.revision !== rev.parse(Number(revision)))
+      throw new Conflict('CHAT_REVISION_CONFLICT')
+    c.header('Cache-Control', 'no-store')
+    return c.json(play.summary(chat))
+  })
   app.put(`${root}/summary`, async (c) => {
     const data = await input(c, z.strictObject({ revision: rev, text: summaryText }))
     return c.json(play.saveSummary(cursor(c, services, data.revision), data.text))

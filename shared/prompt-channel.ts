@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { stopSequences } from './stops.ts'
 import { isJsonValue, type JsonValue } from './variables.ts'
 
 // 消息身份留在服务端。窗口外只传位置，不传存档 ID、原文、附件或工具内容。
@@ -49,7 +50,7 @@ const controls = z
     frequency_penalty: z.number().min(-2).max(2),
     presence_penalty: z.number().min(-2).max(2),
     seed: z.number().int().min(0).max(2147483647),
-    stop: z.array(z.string().min(1).max(512)).max(4),
+    stop: stopSequences,
   })
   .partial()
 

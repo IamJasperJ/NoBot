@@ -283,7 +283,7 @@ export function prepareRequest(
     ...(mode && base.structured && { format: { mode, ...names } }),
   }
   function describe({ messages, changedEnding }: { messages: OutgoingMessage[]; changedEnding: boolean }) {
-    const sent = describeRequest(model, params ?? {}, messages.at(-1))
+    const sent = describeRequest(model, params ?? plan.stops.native({}), messages.at(-1))
     const adjustments = [...controls]
     if (changedEnding) adjustments.push({ field: 'lastRole', from: 'assistant', to: 'user' })
     return { sent, adjustments }
@@ -297,7 +297,8 @@ export function prepareRequest(
       Object.keys(values).some((key) => !(key in current) || Object.hasOwn(model.requestFields?.body ?? {}, key))
     )
       throw new DomainError('PLUGIN_PROMPT_FAILED')
-    const { temperature, ...sampling } = values
+    const { temperature, stop, ...sampling } = values
+    if (stop) plan.stops.replace(stop)
     if (temperature !== undefined) plan.options.temperature = temperature
     if (Object.keys(sampling).length) plan.options.samplingParams = { ...plan.options.samplingParams, ...sampling }
     controls.length = plan.adjustments.length

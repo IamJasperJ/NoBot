@@ -3,6 +3,7 @@ import type { AgentEvent } from '@earendil-works/pi-agent-core'
 import { type AssistantMessage, contentText, type Message, type UserMessage } from '@earendil-works/pi-ai'
 import type { GenerationContext, Operation } from '../../shared/generation.ts'
 import { hasContent } from '../../shared/images.ts'
+import { maxStopLength } from '../../shared/stops.ts'
 import type { PlayerMessage } from '../chats/images.ts'
 import { localReply, type Reply } from '../chats/message.ts'
 import { type ParticipantChange, withSpeaker } from '../chats/participant.ts'
@@ -24,7 +25,6 @@ import { finish, type Result, runSteps } from '../prompt/work.ts'
 import { macroHistory } from '../prompt/world-info.ts'
 import { worldRules } from '../worlds/world.ts'
 import { connectModel, createChatAgent, generationStream, readReply } from './agent.ts'
-
 import { GenerationTrace } from './diagnostics.ts'
 import { imageInput } from './image-input.ts'
 import { checkModelReply, ReplyStream } from './model-output.ts'
@@ -503,16 +503,19 @@ export class ChatSession {
         if (!hasContent({ text, images: input.images, files: input.files })) throw new DomainError('EMPTY_MESSAGE')
         if (text !== input.text) originalQuestion = input.text
       }
-      const { completion, options } = generation
+      const { completion, stops } = generation
       const pair = plan.speakers[index]!
-      const stops =
-        settings.stop?.map((value) => {
-          const token =
-            completion.expandStops === false ? value : renderer.message(value, 'assistant', context.participantId)
-          if (!token || token.length > 512) throw new DomainError('INVALID_STOP_SEQUENCE')
-          return token
-        }) ?? []
-      if (options.samplingParams?.stop) options.samplingParams.stop = stops
+      if (stops.local.length && completion.expandStops !== false) {
+        stops.replace(
+          stops.local
+            .map((value) => {
+              const token = renderer.message(value, 'assistant', context.participantId)
+              if (token.length > maxStopLength) throw new DomainError('INVALID_STOP_SEQUENCE')
+              return token
+            })
+            .filter(Boolean),
+        )
+      }
       const prompt = yield* compilePrompt(round, index, {
         state: renderer.state,
         injections: browser?.injections,
@@ -548,7 +551,7 @@ export class ChatSession {
       const prepareOutput = () =>
         outputPolicy(
           input.type === 'quiet' || input.type === 'summarize' ? {} : completion,
-          Array.isArray(options.samplingParams?.stop) ? options.samplingParams.stop : stops,
+          stops.local,
           pair.user?.data.name ?? 'User',
           pair.assistant?.data.name ?? 'NoBot',
           round.actors.map((actor) => actor.data.name),

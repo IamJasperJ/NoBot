@@ -17,12 +17,21 @@ if (mode === 'save' || mode === 'restore') {
     if (mode === 'save') {
       const actor = store.characters.create({ name: 'Guide', greeting: 'Welcome' })
       const chat = store.start(1, { actors: [actor.id], muted: [] }, {})
-      store.saveVersion(store.variables.update(chat, { characterId: null, name: 'coins', value: '9' }))
+      const withFile = store.play.append(chat, {
+        kind: 'player',
+        text: 'Story',
+        files: [{ name: 'scene.txt', text: 'Island' }],
+      }).cursor
+      const accepted = store.play.saveSummary(withFile, 'A day on the island')
+      const changed = store.editFile(accepted, withFile.leaf, { action: 'exclude', index: 0 })
+      store.saveVersion(store.variables.update(changed, { characterId: null, name: 'coins', value: '9' }))
     } else {
-      const version = Number(db.prepare('SELECT id FROM chat_versions').get().id)
+      const version = Number(db.prepare('SELECT max(id) AS id FROM chat_versions').get().id)
       const copy = await store.files.restore({ world: 1, version, title: 'Restored' })
       assert.equal(store.timeline.page(copy)[0].content, 'Welcome')
       assert.equal(store.variables.values(copy, null).coins, '9')
+      assert.equal(store.play.summary(copy)?.needsReview, true)
+      assert.equal(store.metadata.file(copy, copy.leaf, 0).excluded, true)
       assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
     }
   } finally {

@@ -92,7 +92,8 @@ test('Provider-specific controls stay out of incompatible payloads and are repor
   )
   assert.deepEqual(other.options, { temperature: 0, maxTokens: 450 })
   assert.ok(other.unsupported.includes('seed'))
-  assert.ok(other.unsupported.includes('stop'))
+  assert.ok(!other.unsupported.includes('stop'))
+  assert.deepEqual(other.stops.native({}), { stop_sequences: ['<end>'] })
   const constrained = planGeneration(
     { ...model, windowSource: 'model', outputSource: 'model', maxTokens: 256, contextWindow: 2048 },
     defaultPreferences,

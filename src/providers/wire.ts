@@ -34,7 +34,12 @@ export function describeRequest(
     role: role.unwrap().safeParse(speaker === 'model' ? 'assistant' : speaker === 'toolResult' ? 'tool' : speaker).data,
     output: outputLimit(payload),
     prefix: (tail?.prefix ?? last?.prefix) === true,
-    controls: controlNames.filter((k) => payload[k] !== undefined || config?.[k] !== undefined),
+    controls: controlNames.filter(
+      (k) =>
+        payload[k] !== undefined ||
+        config?.[k] !== undefined ||
+        (k === 'stop' && (payload.stop_sequences !== undefined || config?.stopSequences !== undefined)),
+    ),
   }
 }
 

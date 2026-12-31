@@ -272,6 +272,7 @@ export const errors = {
     '模型服务拦截了这次回复，请调整输入内容。',
     'The model provider filtered this reply. Adjust your input.',
   ],
+  STOP_SEQUENCE_LIMIT: ['最多可设置 {limit} 个非空停止字符串。', 'Use at most {limit} non-empty stopping strings.'],
   INVALID_STOP_SEQUENCE: [
     '停止字符串展开后须为 1 至 512 个字符。',
     'Expanded stop strings must contain 1 to 512 characters.',

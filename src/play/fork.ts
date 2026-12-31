@@ -115,6 +115,8 @@ function copyStory(db: DatabaseSync, chat: ChatCursor, to: number, target: numbe
   db.prepare(`INSERT INTO story_summaries(chat_id,message_id,text,updated_at)
     SELECT ?,?+f.ordinal,s.text,s.updated_at FROM story_summaries s JOIN temp.fork_path f ON f.source=s.message_id
     WHERE s.chat_id=?`).run(to, base, chat.id)
+  db.prepare(`INSERT INTO summary_reviews(message_id)
+    SELECT ?+f.ordinal FROM temp.fork_path f CROSS JOIN summary_reviews r ON r.message_id=f.source`).run(base)
   const checkpoints = db
     .prepare(`SELECT f.ordinal,c.name,c.updated_at FROM checkpoints c
     JOIN temp.fork_path f ON f.source=c.message_id WHERE c.chat_id=?`)

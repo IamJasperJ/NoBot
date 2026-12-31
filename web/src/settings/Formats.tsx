@@ -1,5 +1,6 @@
 import { faTriangleExclamation } from '@fortawesome/free-solid-svg-icons'
 import type { ReactNode } from 'react'
+import { maxStopLength, maxStopSequences } from '../../../shared/stops.ts'
 import type { Preset } from '../../../src/prompt/preset.ts'
 import { Icon } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
@@ -148,12 +149,13 @@ export function StopSequences({ preset: { generation, completion }, update }: Ed
         />
       ))}
       <small>{t('仅按行首的名称和英文冒号识别发言。停止字符串在本地也生效，模型仍可能继续计费。')}</small>
-      {[0, 1, 2, 3].map((i) => (
+      <small>{t('最多 64 个非空停止字符串，留空删除。预览可查看实际发送数量。')}</small>
+      {Array.from({ length: Math.min(maxStopSequences, Math.max(4, (generation?.stop?.length ?? 0) + 1)) }, (_, i) => (
         <textarea
           key={i}
           aria-label={`${t('停止序列')} ${i + 1}`}
           rows={1}
-          maxLength={512}
+          maxLength={maxStopLength}
           value={generation?.stop?.[i] ?? ''}
           onChange={(e) => {
             const stop = [...(generation?.stop ?? [])]

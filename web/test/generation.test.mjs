@@ -37,6 +37,7 @@ test('Sampler values, prompt blocks and lore scanning survive drawer changes and
   await panel.getByLabel('保留角色名称前缀').uncheck()
   await panel.getByLabel('允许模型代替用户发言').uncheck()
   await panel.getByLabel('停止序列 2').fill('\nNext:')
+  for (let i = 3; i <= 6; i++) await panel.getByLabel(`停止序列 ${i}`, { exact: true }).fill(`<${i}>`)
   await panel.getByText('角色与群聊', { exact: true }).click()
   await panel.getByLabel('优先保留对话示例').check()
   await panel.getByText('格式与模板', { exact: true }).click()
@@ -72,7 +73,7 @@ test('Sampler values, prompt blocks and lore scanning survive drawer changes and
     presencePenalty: 0.7,
     repetitionPenalty: 1.05,
     seed: 0,
-    stop: ['\nNext:'],
+    stop: ['\nNext:', '<3>', '<4>', '<5>', '<6>'],
   })
   assert.equal(preset.samplingMode, 'extended')
   assert.equal(preset.pinExamples, true)
@@ -88,6 +89,8 @@ test('Sampler values, prompt blocks and lore scanning survive drawer changes and
     operation: { type: 'ask', text: 'Hello' },
   })
   assert.deepEqual(preview.unsupportedGeneration, [])
+  assert.deepEqual(preview.stopUsage, { local: 5, sent: 4 })
+  assert.deepEqual(preview.requestParams.stop, preset.generation.stop.slice(0, 4))
   assert.equal(preview.budget.window, 24576)
   assert.equal(preview.budget.output, 1024)
   assert.match(JSON.stringify(preview.messages), /A short prelude\./)

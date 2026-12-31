@@ -3,9 +3,9 @@ import { useQuery } from '@tanstack/react-query'
 import { type ReactNode, useState } from 'react'
 import { z } from 'zod'
 import { variableName } from '../../../shared/variables.ts'
-import type { PlayStore } from '../../../src/play/store.ts'
 import type { VariableView } from '../../../src/variables/schema.ts'
-import { type Chat, chatPath, contentRevision, type PanelProps, request, useData } from '../api.ts'
+import { type Chat, chatPath, contentRevision, type PanelProps, request } from '../api.ts'
+import { useStorySummary } from '../chat/summary.ts'
 import { type Glyph, Icon, IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
 import { line } from '../icons.ts'
@@ -18,10 +18,11 @@ type GroupProps = {
   count?: number
   action?: { label: string; run: () => void }
   children: ReactNode
-  collapsed?: boolean
+  disclosure?: [boolean, (expanded: boolean) => void]
 }
-function TrackerGroup({ title, icon, count, action, children, collapsed = false }: GroupProps) {
-  const [expanded, toggle] = useState(!collapsed)
+function TrackerGroup({ title, icon, count, action, children, disclosure }: GroupProps) {
+  const local = useState(true)
+  const [expanded, toggle] = disclosure ?? local
   return (
     <section className="tracker-group">
       <header>
@@ -134,10 +135,28 @@ function Watch({ chat, refresh }: Pick<PanelProps, 'refresh'> & { chat: Chat }) 
 
 function StoryNote({ chat }: { chat: Chat }) {
   const t = useT()
-  const query = useData<ReturnType<PlayStore['summary']>>(`${chatPath(chat)}/summary?revision=${chat.cursor.revision}`)
-  if (query.error) return <p role="alert">{query.error.message}</p>
-  if (query.isPending) return <small>{t('加载中…')}</small>
-  return <p>{query.data?.text ?? t('暂无摘要。可在会话菜单中生成或填写。')}</p>
+  const disclosure = useState(false)
+  const { data, error, isPending } = useStorySummary(chat, chat.cursor.revision, disclosure[0])
+  return (
+    <TrackerGroup
+      title={t(data?.needsReview ? '待复核的摘要' : '已采纳的摘要')}
+      icon={line.book}
+      disclosure={disclosure}
+    >
+      {error ? (
+        <p role="alert">{error.message}</p>
+      ) : isPending ? (
+        <small>{t('加载中…')}</small>
+      ) : (
+        <>
+          {data?.needsReview && (
+            <p role="status">{t('附件已变更，旧摘要已暂停发送给模型。请在会话菜单的「剧情摘要」中复核。')}</p>
+          )}
+          <p>{data?.text ?? t('暂无摘要。可在会话菜单中生成或填写。')}</p>
+        </>
+      )}
+    </TrackerGroup>
+  )
 }
 
 export function Tracker({ chat, world, app, open, refresh }: PanelProps) {
@@ -204,11 +223,7 @@ export function Tracker({ chat, world, app, open, refresh }: PanelProps) {
           <Watch key={chat.cursor.id} chat={chat} refresh={refresh} />
         </TrackerGroup>
       )}
-      {chat?.cursor.leaf != null && (
-        <TrackerGroup key={chat.cursor.id} title={t('已采纳的摘要')} icon={line.book} collapsed>
-          <StoryNote chat={chat} />
-        </TrackerGroup>
-      )}
+      {chat?.cursor.leaf != null && <StoryNote key={chat.cursor.id} chat={chat} />}
       {info && (
         <TrackerGroup title={t('最近回复')} icon={faChartSimple}>
           <dl>

@@ -159,7 +159,7 @@ export class ChatMetadata {
     })
   }
   // Only writable, visible nodes on the current path may be patched. Never rerun their text macros.
-  private update(chat: ChatCursor, id: number, write: (data: MessageMetadata, role: string) => void) {
+  private update<T>(chat: ChatCursor, id: number, write: (data: MessageMetadata, role: string) => T) {
     const row = this.db
       .prepare(`${segments} SELECT x.data,m.role FROM messages m LEFT JOIN message_metadata x ON x.message_id=m.id
        WHERE m.chat_id=$chat AND m.id=$id AND m.excluded=0 AND m.kind<>'comment'
@@ -167,11 +167,12 @@ export class ChatMetadata {
       .get({ world: chat.worldId, chat: chat.id, leaf: chat.leaf, id })
     if (!row) throw new DomainError('MESSAGE_NOT_FOUND')
     const data = decodeMetadata(row.data) ?? {}
-    write(data, String(row.role))
+    const result = write(data, String(row.role))
     this.db.prepare(archive('?')).run(id)
     this.db
       .prepare('INSERT INTO message_metadata VALUES(?,?) ON CONFLICT(message_id) DO UPDATE SET data=excluded.data')
       .run(id, JSON.stringify(data))
+    return result
   }
 
   file(chat: ChatCursor, id: number, index: number) {
@@ -186,10 +187,11 @@ export class ChatMetadata {
   }
 
   editFile(chat: ChatCursor, id: number, { index, action }: FileChange) {
-    this.update(chat, id, (data, role) => {
+    return this.update(chat, id, (data, role) => {
       const files = data.nobot_files
       const file = files?.[index]
       if (role !== 'user' || !files || !file) throw new DomainError('TEXT_FILE_NOT_FOUND')
+      const included = !file.excluded
       if (action === 'remove') files.splice(index, 1)
       else file.excluded = action === 'exclude'
       if (!files.length) delete data.nobot_files
@@ -202,6 +204,7 @@ export class ChatMetadata {
           .get(id)
       )
         throw new DomainError('TEXT_FILE_REQUIRED')
+      return included !== (action === 'include')
     })
   }
 

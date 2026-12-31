@@ -141,6 +141,11 @@ export function Diagnostics({ report }: { report: PromptReport }) {
           {usage.reasoningTokens !== undefined && ` · ${t('推理 Token')} ${usage.reasoningTokens}`}
         </small>
       )}
+      {report.stopUsage && (
+        <small>
+          {t('停止字符串')} · {t('本地匹配')} {report.stopUsage.local} · {t('发送给模型')} {report.stopUsage.sent}
+        </small>
+      )}
       <Coverage report={report} />
       <WireDetails sent={report.sent} received={report.received} />
       <Adjustments values={report.adjustments} />

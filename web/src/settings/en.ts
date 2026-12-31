@@ -1,4 +1,9 @@
 export const settingsEn = {
+  '最多 64 个非空停止字符串，留空删除。预览可查看实际发送数量。':
+    'Up to 64 nonempty stop strings. Clear to remove. Preview shows the number sent.',
+  停止字符串: 'Stop strings',
+  本地匹配: 'Matched locally',
+  发送给模型: 'Sent to model',
   允许模型代替用户发言: 'Allow user lines in model replies',
   保留角色名称前缀: 'Keep character name prefixes',
   允许同一回复包含其他群成员的台词: 'Allow lines from other group members',

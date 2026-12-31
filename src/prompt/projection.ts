@@ -1,6 +1,7 @@
 import { contentText, type Message } from '@earendil-works/pi-ai'
 import { effortLevels } from '../../shared/endpoints.ts'
 import type { PromptFilter, PromptRow } from '../../shared/prompt-channel.ts'
+import { stopSequences } from '../../shared/stops.ts'
 import { imageRefs } from '../chats/images.ts'
 import type { HistorySource } from '../chats/transcript.ts'
 import { DomainError } from '../i18n/index.ts'
@@ -52,12 +53,7 @@ function settings(params: FilterInput['request']['params']) {
   if (typeof params.stream === 'boolean') controls.stream = params.stream
   if (typeof params.include_reasoning === 'boolean') controls.include_reasoning = params.include_reasoning
   if (effortLevels.some((e) => e === params.reasoning_effort)) controls.reasoning_effort = params.reasoning_effort
-  if (
-    Array.isArray(params.stop) &&
-    params.stop.length <= 4 &&
-    params.stop.every((v) => typeof v === 'string' && v.length <= 512)
-  )
-    controls.stop = params.stop
+  if (params.stop !== undefined && stopSequences.safeParse(params.stop).success) controls.stop = params.stop
   return controls
 }
 

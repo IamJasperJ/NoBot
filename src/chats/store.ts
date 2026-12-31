@@ -52,6 +52,7 @@ import type { ChatParticipant, ParticipantChange } from './participant.ts'
 import { ParticipantStore } from './participant-store.ts'
 import { applyRemoval, publishRemoval, type RemovalTarget, removalPreview } from './removal.ts'
 import { advanceChat, selectChat, selectWorld } from './selection.ts'
+import { invalidateFileInput } from './text-files.ts'
 import { Timeline } from './timeline.ts'
 import { finish, type HistoryWindow, transcriptPages } from './transcript.ts'
 import { forgetVersions, listVersions, previewVersion, saveVersion } from './versions.ts'
@@ -757,7 +758,7 @@ export class ChatStore {
   editFile(chat: ChatCursor, id: number, change: FileChange) {
     return this.transaction(() => {
       this.beforeEdit(chat, id)
-      this.metadata.editFile(chat, id, change)
+      if (this.metadata.editFile(chat, id, change)) invalidateFileInput(this.db, chat.id, id)
       return this.advance(chat, chat.leaf, 'edited', id)
     })
   }

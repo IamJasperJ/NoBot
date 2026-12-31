@@ -101,6 +101,22 @@ function stringOrNull(value: unknown) {
   return typeof value === 'string' ? value : null
 }
 
+// History and swipes expose only text and extra. Keep attachment bodies, imported
+// transcripts and other metadata outside the JS heap and both transfer budgets.
+const publicContent = (alias: 'm' | 's') =>
+  `${alias}.content, (SELECT x.data -> '$.extra' FROM message_metadata x WHERE x.message_id=${alias}.id) AS extra`
+
+function publicWindow() {
+  let remaining = 512000
+  return (row: Record<string, unknown>) => {
+    const text = String(row.content)
+    const json = stringOrNull(row.extra)
+    remaining -= text.length + (json?.length ?? 0)
+    if (remaining < 0) return
+    return { text, extra: json ? (JSON.parse(json) as Fields) : undefined }
+  }
+}
+
 // One JSONL floor has one visibility flag for all swipes. A public row must never include hidden siblings.
 const sibling = `${sameSpeaker} AND s.excluded=0`
 const sameVisibility = `${sameSpeaker} AND s.excluded=m.excluded`
@@ -436,7 +452,7 @@ export class Timeline {
     return { ...chat, leaf }
   }
 
-  // 窗口大小按可读正文计，序号按所有可寻址楼层计。批注不产生楼层，隐藏行只通过计数留下空位。
+  // Hidden lines still occupy a floor. Private comments do not.
   pluginHistory(
     chat: ChatCursor,
     limit: number,
@@ -450,27 +466,25 @@ export class Timeline {
       "SELECT count(*) AS n FROM messages WHERE chat_id=? AND id BETWEEN ? AND ? AND kind<>'comment'",
     )
     const read = this.db.prepare(
-      `SELECT m.id,m.role,m.kind,m.speaker_name,m.content,m.created_at,(SELECT data FROM message_metadata WHERE message_id=m.id) AS metadata,
+      `SELECT m.id,m.role,m.kind,m.speaker_name,m.created_at,${publicContent('m')},
         CASE WHEN m.role='assistant' AND m.kind IN ('dialogue','character')
           THEN (SELECT count(*) FROM messages s WHERE ${sibling} AND s.id<m.id) END AS swipe
         FROM messages m WHERE m.chat_id=? AND m.id BETWEEN ? AND ? AND m.excluded=0 AND m.kind<>'comment'
         ORDER BY m.id DESC LIMIT ?`,
     )
     let total = 0
-    let size = 0
+    const take = publicWindow()
     let full = false
     for (const range of ranges.reverse()) {
       let end = range.last
       if (!full) {
         for (const row of read.iterate(chat.id, range.first, range.last, limit - list.length + 1)) {
-          const text = String(row.content)
-          const weight = text.length + (typeof row.metadata === 'string' ? row.metadata.length : 0)
-          if (list.length === limit || size + weight > 512000) {
+          const payload = list.length < limit && take(row)
+          if (!payload) {
             full = true
             break
           }
-          size += weight
-          const extra = decodeMetadata(row.metadata)?.extra
+          const { text, extra } = payload
           const id = Number(row.id)
           if (end > id) total += Number(count.get(chat.id, id + 1, end)!.n)
           end = id - 1
@@ -501,20 +515,18 @@ export class Timeline {
     const selected = new Map(rows.filter((m) => m.swipe !== undefined).map((m) => [m.id, m]))
     if (!selected.size) return
     // Stream a single indexed join. An oversized set fails explicitly instead of renumbering swipes.
-    const scan =
-      this.db.prepare(`SELECT m.id,s.content,(SELECT data FROM message_metadata x WHERE x.message_id=s.id) AS metadata FROM messages m CROSS JOIN messages s
+    const scan = this.db.prepare(`SELECT m.id,${publicContent('s')} FROM messages m CROSS JOIN messages s
       WHERE m.id IN (SELECT value FROM json_each(?)) AND ${sibling} AND s.id<>m.id ORDER BY m.id,s.id`)
-    let remaining = 512000
+    const take = publicWindow()
     let count = 0
     for (const row of scan.iterate(JSON.stringify([...selected.keys()]))) {
       const message = selected.get(Number(row.id))!
-      const text = String(row.content)
-      remaining -= text.length + (typeof row.metadata === 'string' ? row.metadata.length : 0)
-      if (remaining < 0 || ++count > 4096) throw new DomainError('PLUGIN_HISTORY_LIMIT')
+      const payload = take(row)
+      if (!payload || ++count > 4096) throw new DomainError('PLUGIN_HISTORY_LIMIT')
       message.swipes ??= []
-      message.swipes.push(text)
+      message.swipes.push(payload.text)
       message.swipeExtras ??= []
-      message.swipeExtras.push(decodeMetadata(row.metadata)?.extra ?? {})
+      message.swipeExtras.push(payload.extra ?? {})
     }
     for (const row of selected.values()) {
       row.swipes?.splice(row.swipe!, 0, row.text)

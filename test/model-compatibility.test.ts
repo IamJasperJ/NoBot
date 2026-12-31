@@ -178,9 +178,10 @@ test('Native adapters keep per-message effort metadata separate from the final u
   const store = new ChatStore(new DatabaseSync(':memory:'))
   t.after(() => store.close())
   const { preset } = store.prompts.get('tavern')
+  const stops = ['one', 'x'.repeat(17), 'three', 'four', 'five', 'six']
   const prompt = store.prompts.create({
     ...preset,
-    generation: { temperature: 1.3, topP: 1 },
+    generation: { temperature: 1.3, topP: 1, stop: stops },
     completion: { prefill: 'Tail', reasoningEffort: 'none' },
   })
   const chat = store.start(1, { actors: [], muted: [] }, { promptPreset: prompt.id })
@@ -213,6 +214,12 @@ test('Native adapters keep per-message effort metadata separate from the final u
     assert.equal(last.role, 'user')
     assert.equal((last.parts ?? last.content)?.at(-1)?.text, 'Tail')
     const controls = (body.generationConfig ?? body) as Record<string, unknown>
+    const expected = provider === 'anthropic' ? stops : ['one', 'three', 'four', 'five']
+    assert.deepEqual(controls[provider === 'anthropic' ? 'stop_sequences' : 'stopSequences'], expected)
+    assert.equal(controls.stop, undefined)
+    const preview = session.preview(name, ask)
+    assert.deepEqual(preview.stopUsage, { local: stops.length, sent: expected.length })
+    assert.ok(preview.sent.controls.includes('stop'))
     assert.equal(controls.temperature, undefined)
     assert.equal(controls.topP ?? controls.top_p, undefined)
     if (provider === 'anthropic') {

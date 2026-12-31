@@ -16,7 +16,8 @@ export const versionStateSql = `json_object(
     'patch',overrides,'position',position,'muted',muted) ORDER BY rowid) FROM chat_participants WHERE chat_id=c.id)),
   'retired',json((SELECT json_group_array(id) FROM retired_speakers WHERE chat_id=c.id)),
   'marks',json((SELECT json_group_array(json_array(message_id,name,updated_at)) FROM checkpoints WHERE chat_id=c.id)),
-  'summaries',json((SELECT json_group_array(json_array(message_id,text,updated_at)) FROM story_summaries WHERE chat_id=c.id)),
+  'summaries',json((SELECT json_group_array(json_array(s.message_id,s.text,s.updated_at,r.message_id IS NOT NULL))
+    FROM story_summaries s LEFT JOIN summary_reviews r ON r.message_id=s.message_id WHERE s.chat_id=c.id)),
   'variables',json((SELECT json_group_array(json_array(v.message_id,v.character_id,v.name,v.value,v.generated,j.name IS NOT NULL))
     FROM variable_changes v LEFT JOIN variable_json j ON j.chat_id=v.chat_id AND j.anchor=coalesce(v.message_id,0)
     AND j.actor=coalesce(v.character_id,'') AND j.name=v.name WHERE v.chat_id=c.id)),
@@ -57,7 +58,8 @@ const collections = {
   variables: z.array(z.tuple([num.nullable(), id.nullable(), str, str.nullable(), flag, flag])),
   documents: z.array(z.tuple([num, num, str])),
   marks: z.array(z.tuple([num, str, num])),
-  summaries: z.array(z.tuple([num, str, num])),
+  // A null summary masks older text on the branch. Earlier versions have no review flag.
+  summaries: z.array(z.union([z.tuple([num, str.nullable(), num, flag]), z.tuple([num, str.nullable(), num])])),
   illustrations: z.array(z.tuple([num, id, flag])),
   pictures: z.array(
     z.object({ anchor: num.nullable(), attached: flag, plugin: id, action: id, time: num, rounds: str, selected: num }),

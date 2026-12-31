@@ -147,7 +147,12 @@ function restoreState(
   const mark = db.prepare('INSERT INTO checkpoints VALUES(?,?,?,?,?)')
   for (const [at, name, time] of state.marks) mark.run(randomUUID(), chat, remap(at), name, time)
   const summary = db.prepare('INSERT INTO story_summaries VALUES(?,?,?,?)')
-  for (const [at, text, time] of state.summaries) summary.run(chat, remap(at), text, time)
+  const review = db.prepare('INSERT INTO summary_reviews(message_id) VALUES(?)')
+  for (const [at, text, time, pending] of state.summaries) {
+    const target = remap(at)
+    summary.run(chat, target, text, time)
+    if (pending) review.run(target)
+  }
   const illustration = db.prepare('INSERT INTO message_illustrations VALUES(?,?,?)')
   for (const [at, image, active] of state.illustrations) illustration.run(remap(at), image, active)
   const picture = db.prepare('INSERT INTO generated_images VALUES(?,?,?,?,?,?,?,?,?)')

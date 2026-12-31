@@ -78,6 +78,9 @@ const greetingSchema = `
 
 // 快照副本只补充可重建的索引和独立附表。已有表的定义仍须与新库逐一匹配。
 const auxiliarySchema =
+  `CREATE TABLE IF NOT EXISTS summary_reviews (
+    message_id INTEGER PRIMARY KEY REFERENCES story_summaries(message_id) ON DELETE CASCADE
+  ) STRICT;` +
   `CREATE TABLE IF NOT EXISTS plugin_profiles(
       plugin TEXT NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>0),
       name TEXT COLLATE NOCASE NOT NULL, payload TEXT NOT NULL CHECK(json_valid(payload)),

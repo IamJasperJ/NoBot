@@ -35,6 +35,12 @@ export const storyEn = {
   摘要正文: 'Summary text',
   待确认的摘要: 'Review draft',
   已采纳的摘要: 'Saved summary',
+  待复核的摘要: 'Summary needs review',
+  确认并重新使用原摘要: 'Confirm and reuse summary',
+  '附件已变更，旧摘要已暂停发送给模型。请核对后确认原文、编辑保存或重新生成摘要。':
+    'Attachments changed. The previous summary is excluded from model requests. Confirm it as written, edit and save it, or generate a new draft.',
+  '附件已变更，旧摘要已暂停发送给模型。请在会话菜单的「剧情摘要」中复核。':
+    'Attachments changed. The previous summary is excluded from model requests. Review it under Story summary in the chat menu.',
   已保存至消息: 'Saved at message',
   生成摘要草稿: 'Generate a summary draft',
   '任务未进入模型请求阶段，暂无提示词记录。': 'No prompt report is available for this job.',

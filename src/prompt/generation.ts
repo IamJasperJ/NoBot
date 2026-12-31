@@ -1,17 +1,17 @@
 import {
-  type Api,
   clampThinkingLevel,
   getSupportedThinkingLevels,
-  type Model,
   type ModelThinkingLevel,
   type SimpleStreamOptions,
 } from '@earendil-works/pi-ai'
 import { z } from 'zod'
 import { effortLevels, type RequestAdjustment } from '../../shared/endpoints.ts'
 import { generationKeys } from '../../shared/prompt-exchange.ts'
+import { maxStopSequences, stopSequences } from '../../shared/stops.ts'
 import { DomainError } from '../i18n/index.ts'
 import { applyControls, modelCompatibility, usesCompletionControls } from '../providers/compatibility.ts'
 import type { ResolvedModel } from '../providers/models.ts'
+import { stopPlan, supportsStops } from '../providers/stops.ts'
 import type { Preferences } from '../storage/preferences.ts'
 import { limits } from './budget.ts'
 import { completionCounter } from './encoding.ts'
@@ -30,7 +30,7 @@ export const generationSchema = z
     topP: probability,
     frequencyPenalty: penalty,
     presencePenalty: penalty,
-    stop: z.array(z.string().min(1).max(512)).max(4),
+    stop: stopSequences,
     seed: z.number().int().nonnegative().max(2147483647),
     topK: z.number().int().min(0).max(100000),
     topA: probability,
@@ -92,7 +92,11 @@ export function importGeneration(source: unknown) {
   for (const [field, key] of Object.entries(generationKeys)) {
     const value = raw[key]
     if (value == null || (field === 'seed' && value === -1)) continue
-    values[field] = value
+    if (field === 'stop' && Array.isArray(value)) {
+      const stops = value.filter((v) => v !== '' && v != null)
+      if (stops.length > maxStopSequences) throw new DomainError('STOP_SEQUENCE_LIMIT', { limit: maxStopSequences })
+      values[field] = stops
+    } else values[field] = value
   }
   return generationSchema.parse(values)
 }
@@ -100,12 +104,13 @@ export function importGeneration(source: unknown) {
 type SamplingMode = 'standard' | 'extended'
 const extendedFields = new Set<keyof typeof samplingFields>(['topK', 'topA', 'minP', 'repetitionPenalty'])
 
-function accepts(model: Model<Api>, field: keyof typeof samplingFields, mode: SamplingMode) {
+function accepts(model: ResolvedModel, field: keyof typeof samplingFields, mode: SamplingMode) {
+  if (field === 'stop') return supportsStops(model)
   if (model.api === 'openai-responses' || model.api === 'azure-openai-responses')
     return field === 'topP' && !model.reasoning
   if (model.api !== 'openai-completions') return false
   if (model.provider === 'compatible') return mode === 'extended' || !extendedFields.has(field)
-  return field === 'topP' || field === 'frequencyPenalty' || field === 'presencePenalty' || field === 'stop'
+  return field === 'topP' || field === 'frequencyPenalty' || field === 'presencePenalty'
 }
 
 // Pi maps native levels. Compatible endpoints apply their own declared levels to the final payload.
@@ -194,6 +199,8 @@ export function* generationSteps(
   )
   if (budget.available <= 0) throw new DomainError('INVALID_GENERATION_BUDGET')
   const options: Pick<SimpleStreamOptions, 'temperature' | 'maxTokens' | 'samplingParams'> = {}
+  const stops = stopPlan(model, options)
+  stops.replace(settings.stop ?? [])
   const temperature = settings.temperature ?? preferences.temperature
   if (temperature != null) options.temperature = temperature
   if (output != null || settings.contextWindow != null) options.maxTokens = budget.output
@@ -214,6 +221,7 @@ export function* generationSteps(
       unsupported.push(field)
       continue
     }
+    if (field === 'stop') continue
     options.samplingParams ??= {}
     options.samplingParams[samplingFields[field]] = value
   }
@@ -257,6 +265,7 @@ export function* generationSteps(
   return {
     budget,
     options,
+    stops,
     unsupported,
     adjustments,
     completion: { ...completion },

@@ -268,6 +268,7 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
         excluded,
         unsupportedMacros: [...new Set([...(input.unresolved ?? []), ...result.unsupported])],
         unsupportedGeneration: unsupported,
+        ...(generation.stops.usage && { stopUsage: generation.stops.usage }),
         ...(adjustments.length && { adjustments }),
       },
     }

@@ -1,16 +1,15 @@
 import { useMutation } from '@tanstack/react-query'
 import { useState } from 'react'
 import type { Operation } from '../../../shared/generation.ts'
-import type { PlayStore } from '../../../src/play/store.ts'
-import { type Chat, chatPath, request, useData } from '../api.ts'
+import { type Chat, chatPath, request } from '../api.ts'
 import { useConfirm } from '../Confirm.tsx'
 import { useT } from '../i18n.ts'
 import type { DraftBuffer } from './drafts.ts'
+import { useStorySummary } from './summary.ts'
 
 type Generate = (op: Operation) => void
 type Actions = { task: DialogTask; chat: Chat; close: () => void; refresh: () => Promise<void> }
 export type SummaryDraft = { text: string; revision: number }
-type StoredSummary = ReturnType<PlayStore['summary']>
 
 export type DialogTask = ReturnType<typeof useDialogTask>
 export function useDialogTask() {
@@ -37,7 +36,7 @@ export function SummaryEditor({
   const [revision] = useState(draft?.revision ?? chat.cursor.revision)
   const [text, edit] = useState(draft?.text)
   const path = `${chatPath(chat)}/summary`
-  const { data, error, isFetchedAfterMount } = useData<StoredSummary>(`${path}?revision=${revision}`)
+  const { data, error, isFetchedAfterMount } = useStorySummary(chat, revision)
   const { pending, submit, problem } = task
   if (text === undefined) {
     if (error) return <small role="alert">{error.message}</small>
@@ -45,6 +44,7 @@ export function SummaryEditor({
   }
   const value = text ?? data?.text ?? ''
   const stale = revision !== chat.cursor.revision
+  const unchanged = data?.needsReview && !draft && value.trim() === data.text
   const locked = stale || busy || pending || !!error || !isFetchedAfterMount
   function save(next: string | null) {
     submit(async () => {
@@ -60,6 +60,12 @@ export function SummaryEditor({
         <small>
           {t('已保存至消息')} #{data.messageId}
         </small>
+      )}
+      {data?.needsReview && !stale && (
+        <div role="status">
+          <strong>{t('待复核的摘要')}</strong>
+          <p>{t('附件已变更，旧摘要已暂停发送给模型。请核对后确认原文、编辑保存或重新生成摘要。')}</p>
+        </div>
       )}
       {draft && <strong>{t('待确认的摘要')}</strong>}
       <label className="field">
@@ -116,7 +122,7 @@ export function SummaryEditor({
           disabled={locked || !value.trim() || value.length > 12000}
           onClick={() => save(value.trim())}
         >
-          {t('保存摘要')}
+          {t(unchanged ? '确认并重新使用原摘要' : '保存摘要')}
         </button>
       </div>
     </>

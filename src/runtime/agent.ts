@@ -59,7 +59,9 @@ export function generationStream(
     }
     request.onPayload = async (payload, model) => {
       if (policy.structured) applyMessageNames(payload, context.messages)
-      const result = (await options?.onPayload?.(payload, model)) ?? payload
+      const native = adapter ? undefined : record(payload)
+      const prepared = native ? plan.stops.native(native) : payload
+      const result = (await options?.onPayload?.(prepared, model)) ?? prepared
       if (!adapter) trace.sent(describeRequest(model, record(result) ?? {}, context.messages.at(-1)))
       return adapter?.onPayload?.(result) ?? result
     }

@@ -84,7 +84,7 @@ function* sample(store: ChatStore, model: ResolvedModel, input: Probe) {
       plan.adjustments.push({ field: 'n', from: plan.completion.n!, to: 1 })
       plan.completion.n = 1
     }
-    if (plan.options.samplingParams?.stop) plan.options.samplingParams.stop = ['<end-of-test>']
+    if (plan.stops.local.length) plan.stops.replace(['<end-of-test>'])
   }
   const system: SystemMessage = { role: 'system', content: '', timestamp: 0 }
   const request = prepareRequest(model, plan, system, policy, { user: 'User', assistant: 'Assistant', members: [] })

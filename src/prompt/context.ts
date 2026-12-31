@@ -113,6 +113,7 @@ function* readRound(
       }
     }
   }
+  const summary = chat ? store.play.summary(chat) : null
   return {
     shared,
     counter,
@@ -124,7 +125,7 @@ function* readRound(
     location,
     scene: options?.scene,
     regex: chat ? store.regex.context(chat, draftPreset) : [],
-    summary: chat ? store.play.summary(chat) : null,
+    summary: summary?.needsReview ? null : summary,
     authorNote: options?.authorNote,
     selected,
     storyTime: chat?.syncWorldTime === false ? null : world?.worldTime,

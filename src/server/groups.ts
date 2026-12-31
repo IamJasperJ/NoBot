@@ -32,8 +32,14 @@ export function groupRoutes(app: Hono, services: Services) {
     return c.json({ ok: true })
   })
   app.post(`${path}/chats`, async (c) => {
-    const { revision, title } = await input(c, version.extend({ title: groupInput.shape.name.optional() }))
-    return c.json(store.startGroup(worldId(c), uuid(c), revision, title), 201)
+    const { revision, title, player } = await input(
+      c,
+      version.extend({
+        title: groupInput.shape.name.optional(),
+        player: key.nullable().optional(),
+      }),
+    )
+    return c.json(store.startGroup(worldId(c), uuid(c), revision, title, player), 201)
   })
   app.post('/api/worlds/:world/chats/:chat/group', async (c) => {
     const { revision } = await input(c, z.strictObject({ revision: rev }))

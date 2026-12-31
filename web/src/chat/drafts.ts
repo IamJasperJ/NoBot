@@ -63,14 +63,14 @@ function createDraft(id: number) {
   function visible() {
     return value === outgoing ? empty : value
   }
-  function write(text: string, mode: Mode = 'ask', images = visible().images) {
-    value = { text, mode, images: images?.length ? images : undefined }
-    if (text || mode !== 'ask' || value.images) drafts.set(id, value)
+  function write(text: string, mode: Mode = 'ask', images = visible().images, files = visible().files) {
+    value = { text, mode, images: images?.length ? images : undefined, files: files?.length ? files : undefined }
+    if (text || mode !== 'ask' || value.images || value.files) drafts.set(id, value)
     else drafts.delete(id)
     emit()
   }
   function clear(expected: Draft) {
-    if (value === expected && drafts.get(id) === expected) write('', 'ask', [])
+    if (value === expected && drafts.get(id) === expected) write('', 'ask', [], [])
   }
   return {
     subscribe(listener: () => void) {
@@ -103,5 +103,6 @@ export function useDraftBuffer(id: number) {
   const [buffer] = useState(() => createDraft(id))
   const mode = useSyncExternalStore(buffer.subscribe, () => buffer.visible().mode)
   const images = useSyncExternalStore(buffer.subscribe, () => buffer.visible().images)
-  return { buffer, mode, images }
+  const files = useSyncExternalStore(buffer.subscribe, () => buffer.visible().files)
+  return { buffer, mode, images, files }
 }

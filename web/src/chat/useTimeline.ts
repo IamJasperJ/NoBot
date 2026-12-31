@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import type { FileChange } from '../../../shared/text-files.ts'
 import type { VisibleMessage } from '../../../src/chats/timeline.ts'
 import { type Chat, chatPath, type PanelProps, request } from '../api.ts'
 import { useT } from '../i18n.ts'
@@ -7,7 +8,12 @@ import { type MessageRemoval, useRemoval } from './removal.ts'
 import type { SwipeTarget } from './replies.ts'
 
 export type TimelineWrite = () => Promise<undefined | false>
-type Edit = { text: string } | { text?: string; reasoning: string } | { excluded: boolean } | { starred: boolean }
+type Edit =
+  | { file: FileChange }
+  | { text: string }
+  | { text?: string; reasoning: string }
+  | { excluded: boolean }
+  | { starred: boolean }
 type Destination = SwipeTarget | { target: string; index: number }
 
 export function useTimeline(
@@ -82,11 +88,11 @@ export function useTimeline(
     } else navigate('greetings', target, back ?? leaf)
   }
   function writeLine(draft: Draft) {
-    const { text, mode, images } = draft
+    const { text, mode, images, files } = draft
     void save(async () => {
       await request(`${path}/messages`, 'POST', {
         revision,
-        line: { kind: mode === 'ask' ? 'player' : mode, text, images },
+        line: { kind: mode === 'ask' ? 'player' : mode, text, images, files },
       })
       buffer.clear(draft)
     })

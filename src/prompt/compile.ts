@@ -2,8 +2,10 @@ import { contentText, type Message, type SystemMessage } from '@earendil-works/p
 import type { DraftRequest } from '../../shared/drafts.ts'
 import type { PromptInjection, WireResponse } from '../../shared/generation.ts'
 import type { PromptFilter } from '../../shared/prompt-channel.ts'
+import type { TextFile } from '../../shared/text-files.ts'
 import { imageRefs, type PlayerMessage } from '../chats/images.ts'
 import type { ChatParticipant } from '../chats/participant.ts'
+import { withFiles } from '../chats/text-files.ts'
 import { DomainError } from '../i18n/index.ts'
 import type { MacroState } from '../macros/engine.ts'
 import type { ResolvedModel } from '../providers/models.ts'
@@ -34,6 +36,7 @@ export interface PromptInput extends HistoryInput {
   system: SystemMessage
   retryMode?: 'swipe' | 'regenerate'
   images?: string[]
+  files?: TextFile[]
   operation: Trigger
   draft?: DraftRequest
   hint?: string
@@ -56,7 +59,8 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
   const system: SystemMessage = task ? { role: 'system', content: '', timestamp: 0 } : input.system
   const injections = input.injections?.length ? [...round.injections, ...input.injections] : round.injections
   const { speakers, cooling } = round.participants[index]!
-  const { messages, text, scan, removed } = yield* input.dialogue.resolve(input)
+  const { messages, text: projected, scan, removed } = yield* input.dialogue.resolve(input)
+  const text = projected === undefined ? undefined : withFiles(projected, input.files)
   const preset = round.selected.preset
   const { generation, meter } = input
   const { names, format } = input.dialogue
@@ -88,7 +92,7 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
     randomSeed: input.seed,
     locale: input.locale,
     fields: {
-      input: text ?? '',
+      input: projected ?? '',
       model: model.id,
       ...budgetFields(budget),
     },

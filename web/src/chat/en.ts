@@ -1,4 +1,12 @@
 export const chatEn = {
+  添加文本附件: 'Attach text file',
+  下载附件: 'Download attachment',
+  移除附件: 'Remove attachment',
+  从上下文排除附件: 'Exclude file from context',
+  恢复附件到上下文: 'Include file in context',
+  '所有共用这条消息的分支都会受到影响。': 'This affects all branches sharing this message.',
+  '请选择非空 UTF-8 TXT 或 Markdown 文件，每条消息最多 4 份，合计不超过 128 KiB。':
+    'Select nonempty UTF-8 TXT or Markdown files. Up to 4 files and 128 KiB total per message.',
   已解析正文片段: 'Parsed text chunks',
   已解析推理片段: 'Parsed reasoning chunks',
   插件保留最近的历史发言: 'Most recent history kept by plugins',

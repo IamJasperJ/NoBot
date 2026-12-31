@@ -10,6 +10,7 @@ import { useT } from '../i18n.ts'
 import { selection } from '../queries/resources.ts'
 import { Avatar, ChatPreview, type Face, Listing } from './controls.tsx'
 import { GroupMembers, type GroupPlan } from './GroupMembers.tsx'
+import { PersonaCandidates } from './PersonaCandidates.tsx'
 import { Portrait, Tags } from './ProfileFields.tsx'
 
 type Summary = ReturnType<GroupProfiles['list']>[number]
@@ -59,6 +60,9 @@ function GroupEditor({ props, path, show, profile }: Props & { profile?: Profile
     allowSelfReplies: profile?.allowSelfReplies ?? false,
   }))
   const [player, bind] = useState(profile?.player)
+  const [choices, setChoices] = useState(profile?.candidates ?? [])
+  const available = props.world.cast.filter((p) => !plan.actors.includes(p.id) && p.id !== player)
+  const candidates = choices.filter((id) => !plan.actors.includes(id) && id !== player)
   const cast = useMemo(() => new Map(props.world.cast.map((p) => [p.id, p])), [props.world.cast])
   const missing = !!player && !cast.has(player)
   const unavailable = profile?.unavailable.filter((item) => plan.actors.includes(item.id)) ?? []
@@ -78,6 +82,7 @@ function GroupEditor({ props, path, show, profile }: Props & { profile?: Profile
         name: form.get('name'),
         description: form.get('description'),
         player,
+        candidates,
         avatar,
         tags: form.getAll('tags'),
         scene: form.get('scene'),
@@ -140,6 +145,12 @@ function GroupEditor({ props, path, show, profile }: Props & { profile?: Profile
             ))}
         </select>
       </label>
+      <PersonaCandidates
+        available={available}
+        value={candidates}
+        change={setChoices}
+        disabled={props.busy || pending}
+      />
       <GroupMembers
         value={plan}
         change={setPlan}
@@ -260,13 +271,30 @@ function GroupDetail({ props, path, show, page }: Props & { page: Extract<Page, 
               className="stack"
               onSubmit={(e) => {
                 e.preventDefault()
-                const title = String(new FormData(e.currentTarget).get('title')).trim() || undefined
+                const form = new FormData(e.currentTarget)
+                const title = String(form.get('title')).trim() || undefined
+                const choice = form.get('player')
+                const player = choice === 'none' ? null : choice || undefined
                 run(async () => {
-                  await request(`${root}/chats`, 'POST', { title, revision: group.revision })
+                  await request(`${root}/chats`, 'POST', { title, player, revision: group.revision })
                   props.open(null)
                 })
               }}
             >
+              {group.candidates.length > 0 && (
+                <label className="field">
+                  {t('本次对话的人设')}
+                  <select key={group.revision} name="player" defaultValue="">
+                    <option value="">{t('群组默认人设')}</option>
+                    {group.candidates.map((id) => (
+                      <option key={id} value={id}>
+                        {cast.get(id)?.name ?? t('人设不可用')}
+                      </option>
+                    ))}
+                    <option value="none">{t('不使用人设')}</option>
+                  </select>
+                </label>
+              )}
               <input name="title" aria-label={t('新会话标题')} placeholder={t('新会话标题')} maxLength={120} />
               <button type="submit" className="primary" disabled={locked}>
                 {t('在此群组新开会话')}

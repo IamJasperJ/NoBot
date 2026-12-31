@@ -118,6 +118,7 @@ export default function ChatDialog(props: Props) {
           allowBranches={allowBranches}
           text={buffer.visible().text}
           images={buffer.visible().images}
+          files={buffer.visible().files}
         />,
       )
     case 'fork':

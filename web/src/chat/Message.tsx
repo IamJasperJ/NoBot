@@ -284,7 +284,7 @@ export function Message({
             id={editorId}
             text={line.content}
             reasoning={line.role === 'assistant' && !line.excluded ? (line.reasoning?.text ?? '') : undefined}
-            allowEmpty={line.role === 'user' && !!line.images?.length}
+            allowEmpty={line.role === 'user' && (!!line.images?.length || !!line.files?.some((f) => !f.excluded))}
             busy={busy}
             close={() => edit(false)}
             save={save}

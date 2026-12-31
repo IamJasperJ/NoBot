@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useId, useState } from 'react'
 import type { Operation } from '../../../shared/generation.ts'
 import { shouldWriteOnly } from '../../../shared/group.ts'
+import type { TextFile } from '../../../shared/text-files.ts'
 import type { ChatStore } from '../../../src/chats/store.ts'
 import type { VisibleMessage } from '../../../src/chats/timeline.ts'
 import type { ChatSession } from '../../../src/runtime/session.ts'
@@ -323,17 +324,20 @@ export function Preview({
   chat,
   text,
   images,
+  files,
   allowBranches,
 }: {
   chat: Chat
   text: string
   images?: string[]
+  files?: TextFile[]
   allowBranches: boolean
 }) {
   const t = useT()
   const { last, actors, autoBlocked, canContinue } = useReplyOptions(chat)
   const modes: { label: string; operation: Operation }[] = []
-  if (text.trim() || images?.length) modes.push({ label: t('发送'), operation: { type: 'ask', text, images } })
+  if (text.trim() || images?.length || files?.length)
+    modes.push({ label: t('发送'), operation: { type: 'ask', text, images, files } })
   if (last) {
     modes.push({ label: t('让角色接话'), operation: { type: 'follow' } })
     if (canContinue) {
@@ -355,7 +359,7 @@ export function Preview({
   const needsActor =
     actors.length > 1 &&
     (mode.operation.type === 'ask'
-      ? shouldWriteOnly(chat.options.mode, actors, text, images)
+      ? shouldWriteOnly(chat.options.mode, actors, text, images, files)
       : mode.operation.type === 'follow' && actors.every((m) => m.muted))
   const operation = selectable && target ? { ...mode.operation, target } : mode.operation
   return (

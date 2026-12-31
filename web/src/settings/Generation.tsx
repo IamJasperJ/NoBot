@@ -22,6 +22,7 @@ import type { Look } from '../appearance.ts'
 import { IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
 import { presetPath as path, usePreset } from '../queries/presets.ts'
+import { AutoSwipeSettings } from './AutoSwipe.tsx'
 import { Completion, Reasoning } from './Completion.tsx'
 import { Amount, Choice, Drawer, Toggle, useDraft } from './controls.tsx'
 import { CharacterFields, FormatGrid, MessageFields, QuickPrompts, StopSequences, Templates } from './Formats.tsx'
@@ -394,6 +395,7 @@ function PresetEditor({
                 {t('关闭后，回复将在完成后一次显示。')}
               </small>
             </div>
+            <AutoSwipeSettings look={look} />
             {(['temperature', 'frequencyPenalty', 'presencePenalty', 'topP'] as const).map(slider)}
             <Drawer title={t('快速提示词编辑')}>
               <QuickPrompts {...editor} />

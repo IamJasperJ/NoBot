@@ -169,6 +169,8 @@ export class Generation {
       } else await session.generate(state.model, op, state.id, flow)
       state.saved = !isDraft(op)
       if (state.saved) this.committed = session.currentChat
+      const target = session.status?.swipeTarget
+      if (target) state.swipeTarget = target
       state.phase = 'completed'
     } catch (error) {
       // Reconnects may only replay drafts for auto-replies already committed before the failure.

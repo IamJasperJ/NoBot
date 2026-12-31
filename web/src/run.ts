@@ -1,5 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from 'react'
+import { type AutoSwipe, filtersReply } from '../../shared/auto-swipe.ts'
 import { isDraftType, progress as job, type Operation, type Progress, update } from '../../shared/generation.ts'
 import { sessionURL } from './accounts/session.ts'
 import { type Chat, chatPath, type PanelProps, request } from './api.ts'
@@ -10,7 +11,13 @@ import { useT } from './i18n.ts'
 import { prepareGeneration } from './macro-view.ts'
 import { type Resume, syncRun } from './queries/resume.ts'
 
-type Submission = { operation: Operation; revision: number; draft?: Draft; command?: { source?: Draft } }
+type Submission = {
+  operation: Operation
+  revision: number
+  draft?: Draft
+  command?: { source?: Draft }
+  swipe?: { index: number; settings: AutoSwipe }
+}
 export type RunFailure = Pick<Progress, 'id' | 'model' | 'operation' | 'error' | 'diagnostic' | 'completedReplies'> & {
   submission?: Submission
 }
@@ -23,12 +30,13 @@ type Run =
 
 interface Options extends Pick<PanelProps, 'onError'> {
   chat: Chat
+  autoSwipe?: AutoSwipe
   buffer: DraftBuffer
   onSettled: (saved: boolean) => void
   onDraft: (kind: 'impersonate' | 'summarize' | 'quiet', text: string, revision: number) => void
 }
 
-export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
+export function useRun({ chat, autoSwipe, buffer, onSettled, onDraft, onError }: Options) {
   const cache = useQueryClient()
   const t = useT()
   const base = `${chatPath(chat)}/runs`
@@ -60,10 +68,9 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
   }, [chat.run, busy])
 
   async function settle(result?: Progress, error?: unknown, sent = true) {
-    const cancelled = turn.current?.controller.signal.aborted === true
+    const task = turn.current
+    const cancelled = task?.controller.signal.aborted === true
     lifecycle.current?.seal(result)
-    turn.current?.controller.abort()
-    turn.current = null
     const attempt = submitted.current
     const op = attempt?.operation
     finished.current = result?.id ?? id
@@ -93,10 +100,37 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
       if (attempt?.command?.source) buffer.clear(attempt.command.source)
     }
     if (op?.type === 'ask' && !result?.saved) onSettled(false)
-    await synchronize(result?.saved ? result : null, sent)
-    const cursor = cache.getQueryData<Resume>(['/resume'])?.chat?.cursor
-    lifecycle.current?.finish(result, cancelled, cursor?.id === chatId ? cursor.revision : undefined)
+    const synced = await synchronize(result?.saved ? result : null, sent)
+    const next = cache.getQueryData<Resume>(['/resume'])?.chat
+    lifecycle.current?.finish(result, cancelled, next?.cursor.id === chatId ? next.cursor.revision : undefined)
     lifecycle.current = undefined
+    const active = task && !task.controller.signal.aborted
+    task?.controller.abort()
+    turn.current = null
+    // A recovered job, another tab, a changed branch or a failed refresh must never initiate a paid request.
+    const swipe = attempt?.swipe
+    const target = result?.swipeTarget
+    if (
+      synced &&
+      active &&
+      swipe &&
+      autoSwipe?.enabled &&
+      swipe.index < Math.min(swipe.settings.limit, autoSwipe.limit) &&
+      result?.phase === 'completed' &&
+      result.saved &&
+      target &&
+      next?.cursor.id === chatId &&
+      next.cursor.worldId === worldId &&
+      next.cursor.revision === target.revision &&
+      next.cursor.leaf === target.id &&
+      !next.run &&
+      filtersReply(result.drafts[0]?.text ?? '', swipe.settings)
+    ) {
+      await submit(next, { type: 'retry', mode: 'swipe', id: target.id }, result.model, undefined, {
+        ...swipe,
+        index: swipe.index + 1,
+      })
+    }
   }
 
   // A completed turn is durable. Reading it again must never start another model request.
@@ -114,14 +148,28 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
     if (saved && submitted.current?.operation?.type === 'ask') onSettled(true)
     submitted.current = null
     setRun(null)
+    return true
   }
   const finish = useEffectEvent(settle)
 
   async function start(op: Operation, expectedModel?: string, command?: Submission['command']) {
     if (busy || submitted.current) return
+    const swipe = autoSwipe?.enabled && !command ? { index: 0, settings: autoSwipe } : undefined
+    return submit(chat, op, expectedModel, command, swipe)
+  }
+
+  async function submit(
+    current: Chat,
+    op: Operation,
+    expectedModel?: string,
+    command?: Submission['command'],
+    swipe?: Submission['swipe'],
+  ): Promise<void> {
+    const { revision } = current.cursor
     setFailure(undefined)
     submitted.current = {
       operation: op,
+      swipe,
       revision,
       command,
       draft: op.type === 'ask' && !command ? buffer.current() : undefined,
@@ -132,8 +180,8 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
     const { signal } = task.controller
     try {
       // A failed browser projection cannot have started a run. Restore the draft without fetching history.
-      const { browser, accepted } = await prepareGeneration(chat, op, signal, false, () => {
-        lifecycle.current = generationEvents(chat, op, false)
+      const { browser, accepted } = await prepareGeneration(current, op, signal, false, () => {
+        lifecycle.current = generationEvents(current, op, false, !!swipe?.index)
       })
       signal.throwIfAborted()
       task.posted = true
@@ -142,7 +190,7 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
       accepted?.()
       setRun({ stage: 'active', progress: next })
     } catch (error) {
-      lifecycle.current ??= generationEvents(chat, op, false)
+      lifecycle.current ??= generationEvents(current, op, false, !!swipe?.index)
       await settle(undefined, signal.aborted ? undefined : error, task.posted)
     }
   }
@@ -233,6 +281,7 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
   const replay = attempt?.revision === revision && original ? attempt.operation : undefined
   return {
     failure,
+    autoIndex: submitted.current?.swipe?.index,
     dismissFailure: () => setFailure(undefined),
     replay,
     stream: run?.stage === 'active' ? run.stream : undefined,
@@ -247,7 +296,7 @@ export function useRun({ chat, buffer, onSettled, onDraft, onError }: Options) {
     draftOnly: !!operation && isDraftType(operation.type),
     stop: () => {
       // A submitted run must return its ID so the server can cancel the right job.
-      if (turn.current && !turn.current.posted) turn.current.controller.abort()
+      turn.current?.controller.abort()
       if (id || run?.stage === 'starting') stop(true)
     },
   }

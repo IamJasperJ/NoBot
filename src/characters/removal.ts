@@ -40,9 +40,15 @@ export function cardImpact(db: DatabaseSync, id: string) {
     .prepare(`SELECT world_id,actor_id,player_id,revision FROM persona_links WHERE actor_id=? OR player_id=?
     ORDER BY world_id,actor_id`)
     .all(id, id)
+  const candidates = db
+    .prepare(`SELECT world_id,actor_id,group_id,player_id FROM persona_candidates WHERE actor_id=? OR player_id=?
+      ORDER BY world_id,actor_id,group_id,position`)
+    .all(id, id)
   const isDefault = new PreferenceStore(db).read().defaultPersona === id
   // Confirm against a digest of the roster, chat revisions and persona links without disclosing private chat data.
-  const token = createHash('sha256').update(JSON.stringify({ id, card, chats, worlds, links, isDefault })).digest('hex')
+  const token = createHash('sha256')
+    .update(JSON.stringify({ id, card, chats, worlds, links, candidates, isDefault }))
+    .digest('hex')
   return {
     preview: {
       name: String(card.name),

@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { Message, UserMessage } from '@earendil-works/pi-ai'
 import { imagePrefix, type MessagePart, maxImageBytes, messageImages } from '../../shared/images.ts'
+import type { TextFile } from '../../shared/text-files.ts'
 import { DomainError } from '../i18n/index.ts'
 
 // Fetch only attachment IDs on the selected path. Keep image bytes out of history, searches and prompt previews.
@@ -13,7 +14,7 @@ export function attachments(raw: unknown): { images?: string[] } {
   return { images: (JSON.parse(raw) as string[]).map((id) => imagePrefix + id) }
 }
 
-export type PlayerMessage = UserMessage & { images?: string[]; ordered?: MessagePart[] }
+export type PlayerMessage = UserMessage & { files?: TextFile[]; images?: string[]; ordered?: MessagePart[] }
 
 export function imageRefs(message: Message) {
   return message.role === 'user' ? (message as PlayerMessage).images : undefined

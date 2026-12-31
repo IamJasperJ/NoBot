@@ -9,6 +9,7 @@ import { attachments, imageColumn } from './images.ts'
 import { localReply, readSteps } from './message.ts'
 import { withSpeaker } from './participant.ts'
 import type { ChatCursor } from './store.ts'
+import { fileColumn } from './text-files.ts'
 
 export type HistoryRow = { id: number; visible: Message }
 export interface HistoryWindow {
@@ -60,7 +61,7 @@ export function* transcriptPages(
   const query = db.prepare(`${ancestors(historyPageSize)}
     SELECT m.id,m.parent_id,m.excluded,m.role,m.edited_at,${window ? commandColumn : '0 AS is_command'},
       CASE WHEN m.excluded=0 THEN m.content END AS content,
-      m.created_at,m.speaker_id,m.speaker_name,${imageColumn} ${full ? ',s.transcript' : ''}
+      m.created_at,m.speaker_id,m.speaker_name,${window ? fileColumn : 'NULL AS text_files'},${imageColumn} ${full ? ',s.transcript' : ''}
     FROM path CROSS JOIN messages m ON m.id=path.id
     ${full ? 'LEFT JOIN reply_steps s ON s.message_id=m.id AND m.excluded=0' : ''}
     WHERE m.chat_id=$chat LIMIT $size`)
@@ -93,7 +94,13 @@ export function* transcriptPages(
       const timestamp = Number(row.created_at)
       const visible = withSpeaker(
         row.role === 'user'
-          ? { role: 'user', content, timestamp, ...attachments(row.image_ids) }
+          ? {
+              role: 'user',
+              content,
+              timestamp,
+              ...attachments(row.image_ids),
+              ...(row.text_files && { files: JSON.parse(String(row.text_files)) }),
+            }
           : localReply(content, timestamp),
         name,
         speakerId,
@@ -106,7 +113,7 @@ export function* transcriptPages(
       if (source && row.is_command) markCommand(source, visible)
       page.push({ id: Number(row.id), parent: cursor, visible, transcript: row.transcript })
       if (recent.length < scanDepth) recent.push(visible)
-      chars += content.length
+      chars += content.length + (typeof row.text_files === 'string' ? row.text_files.length : 0)
       if (chars >= chunk) break
     }
     if (!truncated) {

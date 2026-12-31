@@ -110,7 +110,7 @@ test('Persona bindings respect worlds, direct chats, explicit choices, and exist
   const route = `/worlds/1/cast/${actor.id}/persona`
   const bind = await call(route, 'PUT', { revision: 0, player: second.id })
   assert.equal(bind.status, 200)
-  assert.deepEqual(await (await call(route)).json(), { revision: 1, player: second.id })
+  assert.deepEqual(await (await call(route)).json(), { revision: 1, player: second.id, candidates: [] })
   assert.equal((await call(route, 'PUT', { revision: 0, player: null })).status, 409)
   const auto = { actors: [actor.id], muted: [] }
   const player = (c: ChatCursor) => store.participants.list(c).find((p) => p.controller === 'human')?.characterId

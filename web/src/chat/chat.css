@@ -328,3 +328,23 @@ button.latest:enabled:hover {
     margin-inline-end: 9px;
   }
 }
+
+.text-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  max-width: 100%;
+  flex-wrap: wrap;
+  padding: 4px 8px;
+  background: var(--soft);
+  font-size: 0.85rem;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.text-file button {
+  white-space: normal;
+}
+.text-file-content {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

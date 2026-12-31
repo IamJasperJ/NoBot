@@ -395,6 +395,17 @@ test('Bulk JSONL import commits once, suppresses playback and rolls back invalid
   })
   assert.equal(store.timeline.list(1).length, 1)
   assert.deepEqual(events, ['imported'])
+
+  const histories = ['A', 'B'].map((letter) => ({ msgs: [{ src: { is_human: true }, text: letter.repeat(35000) }] }))
+  const batch = await store.files.create(1, {
+    history: JSON.stringify({ histories: { histories } }),
+    options: { title: 'Batch' },
+    roster,
+  })
+  assert.equal(batch.importReport?.sessions, 2)
+  assert.equal(store.selectedChatId(1), batch.id)
+  assert.equal(store.timeline.list(1).length, 3)
+  assert.deepEqual(events, ['imported', 'imported', 'imported'])
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
 })
 

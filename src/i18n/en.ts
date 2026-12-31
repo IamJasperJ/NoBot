@@ -181,6 +181,7 @@ export const errors = {
   ],
   CHAT_EDIT_WORLD_MISMATCH: ['不能跨世界修改会话。', 'Cannot edit a chat from a different world.'],
   CHAT_EMPTY: ['当前会话还没有消息。', 'No messages yet.'],
+  CHAT_IMPORT_BATCH_LIMIT: ['每次最多导入 32 场会话。', 'Import up to 32 conversations at once.'],
   CHAT_IMPORT_TOO_LARGE: ['导入文件最多包含 50000 条消息。', 'Import up to 50,000 messages at a time.'],
   CHAT_LORE_REQUIRED: ['默认世界的条目只能添加到会话中。', 'Default world entries can only be added to a chat.'],
   CHAT_NO_PARTICIPANTS: ['当前会话还没有参与者。', 'This chat has no participants yet.'],
@@ -274,6 +275,11 @@ export const errors = {
     '连续 60 秒没有生成进展，已停止本次生成。',
     'Generation stopped after 60 seconds without progress.',
   ],
+  TEXT_FILE_NOT_FOUND: ['未找到此文本附件。', 'Text attachment not found.'],
+  TEXT_FILE_REQUIRED: [
+    '请先为这条消息添加正文，或删除整条消息。',
+    'Add message text first or delete the entire message.',
+  ],
   CHAT_IMAGE_NOT_FOUND: ['消息图片不存在，请重新上传。', 'A message image is missing. Upload it again.'],
   CHAT_IMAGE_INVALID: [
     '聊天图片仅支持不超过 3 MB 的 PNG、JPEG 和 WebP。',
@@ -313,7 +319,7 @@ export const errors = {
   INVALID_CREDENTIAL_TYPE: ['本地凭据库仅接受 OAuth 授权。', 'This store only accepts OAuth credentials.'],
   INVALID_EXTENSIONS: ['extensions 必须是对象。', 'The extensions field must be an object.'],
   INVALID_GREETING: ['请选择角色卡中的开场白。', 'Choose a greeting from the card.'],
-  INVALID_JSONL: ['无法读取 JSONL 文件。', 'Unable to read this JSONL file.'],
+  INVALID_JSONL: ['无法读取 JSON 或 JSONL 文件。', 'Unable to read this JSON or JSONL file.'],
   INVALID_MODEL_NAME: [
     '模型名格式为 供应商/模型，例如 openai/gpt-5.4-mini。',
     'Use the provider/model format, for example openai/gpt-5.4-mini.',

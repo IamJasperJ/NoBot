@@ -67,13 +67,25 @@ export class PlayStore {
         expanded || line.kind === 'comment'
           ? source
           : chatMacros(this.db, chat).message(source, line.kind === 'player' ? 'user' : 'assistant', actor?.id)
-      if (!text.trim() && !(line.kind === 'player' && line.images?.length)) throw new DomainError('EMPTY_MESSAGE')
+      if (
+        !text.trim() &&
+        !(line.kind === 'player' && (line.images?.length || line.files?.some((file) => !file.excluded)))
+      )
+        throw new DomainError('EMPTY_MESSAGE')
       const original = source !== text ? source : undefined
       const id = this.writer.save(
         chat,
         chat.leaf,
         line.kind === 'player'
-          ? { ...shared, original, role: 'user', text, images: line.images, time: Date.now() }
+          ? {
+              ...shared,
+              original,
+              role: 'user',
+              text,
+              images: line.images,
+              metadata: line.files && { nobot_files: line.files },
+              time: Date.now(),
+            }
           : { ...shared, original, role: 'assistant', steps: [localReply(text)] },
       )
       return { cursor: this.advance(chat, id, 'appended', id) }

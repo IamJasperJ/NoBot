@@ -1,5 +1,6 @@
 import type { Hono } from 'hono'
 import { z } from 'zod'
+import { candidateIds } from '../characters/persona-candidates.ts'
 import { Conflict } from '../i18n/index.ts'
 import { worldRules } from '../worlds/world.ts'
 import { id, input, key, override, rev, type Services, uuid, world, worldId } from './input.ts'
@@ -54,8 +55,11 @@ export function worldRoutes(app: Hono, services: Services) {
   })
   app.get(`${path}/persona`, (c) => c.json(store.personas.get(worldId(c), uuid(c))))
   app.put(`${path}/persona`, async (c) => {
-    const body = await input(c, z.strictObject({ player: key.nullable(), revision: rev }))
-    return c.json(store.personas.bind(worldId(c), uuid(c), body.player, body.revision))
+    const body = await input(
+      c,
+      z.strictObject({ player: key.nullable(), revision: rev, candidates: candidateIds.optional() }),
+    )
+    return c.json(store.personas.bind(worldId(c), uuid(c), body.player, body.revision, body.candidates))
   })
   app.get(path, (c) => c.json(cast.get(worldId(c), uuid(c))))
   app.post(path, (c) => c.json(cast.add(worldId(c), uuid(c)), 201))

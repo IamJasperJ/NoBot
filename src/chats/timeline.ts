@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { setImmediate as yieldToServer } from 'node:timers/promises'
 import { chatPageSize, historyOutlineLimit } from '../../shared/generation.ts'
 import { imagePrefix } from '../../shared/images.ts'
+import type { FileSummary } from '../../shared/text-files.ts'
 import type { HookBus } from '../hooks/bus.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { chatMacros } from '../macros/chat.ts'
@@ -20,6 +21,7 @@ import { decodeMetadata, type Fields, messageFields, publicReasoning, swipeField
 import { memberFace } from './participant-store.ts'
 import { type ChatSearch, messageSearch, searchWorld } from './search.ts'
 import type { ChatCursor } from './store.ts'
+import { fileSummaries, fileSummaryColumn } from './text-files.ts'
 import { finish } from './transcript.ts'
 
 export function playerTurns(db: DatabaseSync, chat: ChatCursor) {
@@ -60,6 +62,7 @@ export interface VisibleMessage {
   greeting?: 'branch' | 'initial'
   illustrations?: { urls: string[]; index: number }
   images?: string[]
+  files?: FileSummary[]
   id: number
   parentId: number | null
   kind: MessageKind
@@ -254,7 +257,7 @@ export class Timeline {
     }
     const rows = this.db
       .prepare(`${ancestors(limit)}
-      SELECT m.*,s.info,o.original,${imageColumn},${display.active.length ? commandColumn : '0 AS is_command'},
+      SELECT m.*,s.info,o.original,${fileSummaryColumn},${imageColumn},${display.active.length ? commandColumn : '0 AS is_command'},
         CASE WHEN m.role='assistant' AND m.excluded=0 THEN
           (SELECT data FROM message_metadata x WHERE x.message_id=m.id) END AS metadata,
         (SELECT g.ensemble FROM message_greetings g WHERE g.message_id=m.id) AS ensemble
@@ -280,6 +283,7 @@ export class Timeline {
         ...(row.metadata !== null && { reasoning: publicReasoning(decodeMetadata(row.metadata)) }),
         ...(row.original !== null && { displayContent: String(row.content) }),
         ...attachments(row.image_ids),
+        ...fileSummaries(row.file_info),
         createdAt: Number(row.created_at),
         editedAt: row.edited_at === null ? null : Number(row.edited_at),
         starred: Boolean(row.starred),

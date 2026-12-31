@@ -86,17 +86,14 @@ export function Composer({
   const formId = useId()
   const t = useT()
   const draft = useSyncExternalStore(buffer.subscribe, buffer.visible)
-  const { mode, text, images } = draft
+  const { mode, text, images, files } = draft
+  const attached = !!images?.length || !!files?.length
   const update = buffer.write
   const { leaf, actors, player, group, canFollow, canContinue } = replies
   const hasInput = hasContent(draft)
-  const writeOnly = group && mode === 'ask' && shouldWriteOnly(replies.mode, actors, text, images)
+  const writeOnly = group && mode === 'ask' && shouldWriteOnly(replies.mode, actors, text, images, files)
   const labels = { ask: t('发送'), narrator: t('旁白'), comment: t('私密批注'), player: t('只写入我的台词') }
-  const action = writeOnly
-    ? t('仅发送我的台词')
-    : mode === 'ask' && !text && !images?.length
-      ? t('让角色接话')
-      : labels[mode]
+  const action = writeOnly ? t('仅发送我的台词') : mode === 'ask' && !text && !attached ? t('让角色接话') : labels[mode]
   const toggle = reading ? t('恢复工具栏') : t('沉浸阅读')
   useLayoutEffect(() => fitDraft(field.current!), [field, text, hidden])
   useLayoutEffect(() => {
@@ -114,13 +111,13 @@ export function Composer({
   function send(target?: string) {
     if (disabled) return
     if (hasInput) editorSubmit('composer')
-    const command = mode === 'ask' && !target && !images?.length && /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text.trim())
+    const command = mode === 'ask' && !target && !attached && /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text.trim())
     if (command && onCommand(command[1]!, command[2] ?? '')) return
-    if (mode === 'ask' && !command && !target && !images?.length && onPicture(text, submit)) return
+    if (mode === 'ask' && !command && !target && !attached && onPicture(text, submit)) return
     submit()
     function submit() {
       if (mode === 'ask' && (target || !writeOnly)) {
-        if (hasInput) generate({ type: 'ask', text, target, images })
+        if (hasInput) generate({ type: 'ask', text, target, images, files })
         else if (!text && leaf) generate({ type: 'follow', target })
       } else if (hasInput) writeLine(draft)
     }
@@ -209,7 +206,7 @@ export function Composer({
             actors.length > 0 && {
               label: t('以角色身份写入'),
               icon: faUserPen,
-              disabled: disabled || !!images?.length,
+              disabled: disabled || attached,
               run: () => open('as'),
             },
             {
@@ -231,7 +228,7 @@ export function Composer({
               heading: kind === 'narrator' ? t('仅写入') : undefined,
               label: labels[kind],
               icon: { narrator: faMasksTheater, comment: faEyeSlash, player: faCommentDots }[kind],
-              disabled: disabled || (!!images?.length && kind !== 'player'),
+              disabled: disabled || (attached && kind !== 'player'),
               run: () => {
                 update(text, kind)
                 field.current?.focus()

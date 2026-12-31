@@ -4,6 +4,7 @@ import { textSource } from '../chats/command-input.ts'
 import type { PlayerMessage } from '../chats/images.ts'
 import { localReply } from '../chats/message.ts'
 import { labelMessage, type Speakers, withSpeaker } from '../chats/participant.ts'
+import { withFiles } from '../chats/text-files.ts'
 import type { HistoryRow, HistorySource } from '../chats/transcript.ts'
 import type { OutgoingMessage } from '../providers/prompt.ts'
 import type { MacroRenderer } from '../regex/apply.ts'
@@ -176,6 +177,10 @@ function dialogueFormatter(names: Preset['names'], speakers: Speakers, grouped: 
   }
   return (message: Message): OutgoingMessage | undefined => {
     if (!isDialogue(message)) return
+    if (message.role === 'user' && typeof message.content === 'string' && 'files' in message) {
+      const { files, ...plain } = message as PlayerMessage
+      message = { ...plain, content: withFiles(message.content, files) }
+    }
     const visible = format(message)
     const text = contentText(visible.content)
     const body = structured ? text.replaceAll('\r', '') : text

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { AgentEvent } from '@earendil-works/pi-agent-core'
 import { type AssistantMessage, contentText, type Message, type UserMessage } from '@earendil-works/pi-ai'
 import type { GenerationContext, Operation } from '../../shared/generation.ts'
+import { hasContent } from '../../shared/images.ts'
 import type { PlayerMessage } from '../chats/images.ts'
 import { localReply, type Reply } from '../chats/message.ts'
 import { type ParticipantChange, withSpeaker } from '../chats/participant.ts'
@@ -55,6 +56,7 @@ interface Generation {
   runId: string
   speaker?: SpeakerContext
   turns: number
+  swipeTarget?: { id: number; revision: number }
   toolCalls: number
   toolRounds: number
   requests: number
@@ -497,7 +499,7 @@ export class ChatSession {
       visible = filtered ? selectHistory(hooks, previous) : previous
       if (index === 0 && input.type === 'ask') {
         text = input.expanded ? input.text : renderer.message(input.text, 'user', input.target, unresolved)
-        if (!text.trim() && !input.images?.length) throw new DomainError('EMPTY_MESSAGE')
+        if (!hasContent({ text, images: input.images, files: input.files })) throw new DomainError('EMPTY_MESSAGE')
         if (text !== input.text) originalQuestion = input.text
       }
       const prompt = yield* compilePrompt(round, index, {
@@ -526,6 +528,7 @@ export class ChatSession {
         hooks,
         variables,
         text,
+        files: index === 0 && input.type === 'ask' ? input.files : undefined,
         images: index === 0 && input.type === 'ask' ? input.images : undefined,
         draft: input.type === 'quiet' ? input.request : undefined,
         hint: input.type === 'impersonate' ? input.hint : undefined,
@@ -772,7 +775,12 @@ export class ChatSession {
       if (added[0]?.role === 'user') {
         const user = added.shift() as UserMessage
         if (fresh && text !== undefined)
-          question = { ...user, content: text, ...(input.images && { images: input.images }) }
+          question = {
+            ...user,
+            content: text,
+            ...(input.files && { files: input.files }),
+            ...(input.images && { images: input.images }),
+          }
       }
       this.agent.state.messages.splice(
         start,
@@ -903,6 +911,16 @@ export class ChatSession {
         })
       if (!draft && this.historyLimit !== null)
         this.agent.state.messages = retainHistory(this.agent.state.messages, this.historyLimit)
+      // Authorize a follow-up only for one new reply. Do not replay tools or multiply a multi-choice request.
+      if (
+        this.chat?.leaf &&
+        worldRules(this.worldId).allowBranches &&
+        (input.type === 'ask' || input.type === 'follow' || input.type === 'retry') &&
+        replies.length === 1 &&
+        !replies[0]!.siblings?.length &&
+        !run.toolCalls
+      )
+        run.swipeTarget = { id: this.chat.leaf, revision: this.chat.revision }
       run.outcome = 'completed'
       return reply
     } catch (error) {

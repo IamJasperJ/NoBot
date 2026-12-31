@@ -1,6 +1,7 @@
 import { setImmediate as yieldToServer } from 'node:timers/promises'
 import { z } from 'zod'
 import { messageImages } from '../../shared/images.ts'
+import { textFiles } from '../../shared/text-files.ts'
 import { localReply } from '../chats/message.ts'
 import type { MessageWriter } from '../chats/message-writer.ts'
 import { type Fields, fields, type MessageMetadata } from '../chats/metadata.ts'
@@ -12,6 +13,7 @@ import { participantNames } from '../macros/names.ts'
 import { variableTable } from '../variables/schema.ts'
 import { worldRules } from '../worlds/world.ts'
 
+import { conversations } from './chat-formats.ts'
 import { exportedPrompts } from './injection-exchange.ts'
 
 const maxTimestamp = 8640000000000000
@@ -24,6 +26,8 @@ const extensions = {
   gen_started: sent,
   gen_finished: sent,
 }
+const chatText = z.string().max(80000)
+const chatBody = z.union([chatText, z.object({ message: chatText }).transform((item) => item.message)])
 const messageSchema = z.object({
   ...extensions,
   role: z.enum(['assistant', 'user', 'system', 'tool', 'toolResult']).optional(),
@@ -33,14 +37,15 @@ const messageSchema = z.object({
   is_system: z.union([z.boolean(), z.literal('')]).nullish(),
   content: z.string().max(80000).optional(),
   nobot_images: messageImages.optional(),
+  nobot_files: textFiles.optional(),
   nobot_rendered: z.string().max(80000).optional(),
-  mes: z.string().max(80000).optional(),
+  mes: chatBody.optional(),
   timestamp: timestamp.optional(),
   send_date: sent,
 })
 const swipeSchema = messageSchema.extend({
   swipe_id: z.number().int().nonnegative().nullish(),
-  swipes: z.array(z.string().max(80000)).max(50000).nullish(),
+  swipes: z.array(chatBody).max(50000).nullish(),
   swipe_info: z
     .array(z.object({ ...extensions, send_date: sent, nobot_rendered: z.string().max(80000).optional() }).nullable())
     .max(50000)
@@ -48,6 +53,7 @@ const swipeSchema = messageSchema.extend({
 })
 type Swipe = { text: string; timestamp: number; original?: string; metadata?: MessageMetadata }
 export interface ImportedMessage extends Swipe {
+  bindByRole?: boolean
   images?: string[]
   name?: string
   excluded?: boolean
@@ -56,6 +62,8 @@ export interface ImportedMessage extends Swipe {
   swipes?: { selected: number; items: Swipe[] }
 }
 export type ChatImportReport = {
+  format?: string
+  sessions?: number
   excluded: number
   system: number
   ambiguous: number
@@ -76,7 +84,7 @@ const headerSchema = z.object({
 })
 type ExtensionInput = z.infer<typeof messageSchema>
 function metadataFor(source: ExtensionInput, report: ChatImportReport, info?: ExtensionInput | null) {
-  const data: MessageMetadata = {}
+  const data: MessageMetadata = source.nobot_files ? { nobot_files: source.nobot_files } : {}
   for (const key of Object.keys(extensions) as (keyof typeof extensions)[]) {
     const value = source[key] ?? info?.[key]
     if (value != null) Object.assign(data, { [key]: value })
@@ -163,98 +171,102 @@ export function readHistory(source: string, swipes = true) {
 }
 
 export function readChatFile(source: string, swipes = true) {
-  let title: string | undefined
-  const state: { variables?: Fields; injections?: Fields } = {}
-  const items: ImportedMessage[] = []
-  const report: ChatImportReport = { excluded: 0, system: 0, ambiguous: 0 }
+  const chats = readConversations(source, swipes)
+  if (chats.length !== 1) throw new DomainError('INVALID_CHAT_FORMAT')
+  return chats[0]!
+}
+
+export function readConversations(source: string, swipes: boolean) {
   let remaining = 50000
-  const lines = source.replace(/^\uFEFF/, '').split(/\r?\n/, 50003)
-  if (lines.at(-1) === '') lines.pop()
-  if (lines.length > 50001) throw new DomainError('CHAT_IMPORT_TOO_LARGE')
-  let header = true
-  for (const line of lines) {
-    if (!line.trim()) continue
-    let input: unknown
-    try {
-      input = JSON.parse(line)
-    } catch {
-      throw new DomainError('INVALID_JSONL')
-    }
-    // 只导入当前正文时，仍要读取选中备选的时间。是否保留其余备选由写入策略决定。
-    const row = swipeSchema.safeParse(input)
-    if (!row.success) throw new DomainError('INVALID_CHAT_FORMAT')
-    const item = row.data
-    const content = item.mes ?? item.content
-    const isHeader =
-      header && !item.is_system && content === undefined && item.role === undefined && item.is_user === undefined
-    header = false
-    if (isHeader) {
-      const headerData = headerSchema.safeParse(input)
-      if (!headerData.success) throw new DomainError('INVALID_CHAT_FORMAT')
-      const meta = headerData.data.chat_metadata
-      const name = z.string().trim().min(1).max(120).safeParse(meta?.title)
-      if (name.success) title = name.data
-      if (meta?.variables && Object.keys(meta.variables).length) {
-        state.variables = meta.variables
-        report.variables = Object.keys(meta.variables).length
-      }
-      if (meta?.script_injects && Object.keys(meta.script_injects).length) {
-        state.injections = meta.script_injects
-        report.injections = Object.keys(meta.script_injects).length
-      }
-      continue
-    }
-    const kind = classify(item)
-    if (kind === 'system' || kind === 'ambiguous') {
-      report[kind]++
-      continue
-    }
-    const role = kind === 'narrator' ? 'assistant' : kind
-    if (item.nobot_images && role !== 'user') throw new DomainError('INVALID_CHAT_FORMAT')
-    if (content === undefined || (!item.role && item.is_user === undefined))
-      throw new DomainError('INCOMPLETE_CHAT_MESSAGE')
-    const chosen = item.swipe_id ?? Math.max(0, item.swipes?.indexOf(content) ?? 0)
-    const time =
-      item.timestamp ??
-      sentAt(item.send_date, report) ??
-      sentAt(item.swipe_info?.[chosen]?.send_date, report) ??
-      Date.now()
-    const metadata = metadataFor(item, report, item.swipe_info?.[chosen])
-    const message: ImportedMessage = {
-      ...(metadata && { metadata }),
-      name: item.name || undefined,
-      role,
-      ...(kind === 'narrator' && { kind }),
-      ...(item.is_system && { excluded: true }),
-      ...(item.nobot_images && { images: item.nobot_images }),
-      ...dialogue(content, time, item.nobot_rendered, !!item.nobot_images),
-    }
-    if (message.excluded) report.excluded++
-    if (swipes && kind === 'assistant' && item.swipes && item.swipes.length > 1) {
-      // The active message may have been edited since the swipe array was last synchronized.
-      if (chosen >= item.swipes.length) throw new DomainError('INVALID_CHAT_FORMAT')
-      const choices: Swipe[] = []
-      let selected = 0
-      for (const [i, text] of item.swipes.entries()) {
-        if (i === chosen) {
-          selected = choices.length
-          choices.push({ ...dialogue(content, time, item.nobot_rendered), metadata })
-        } else if (text.trim()) {
-          const info = item.swipe_info?.[i]
-          choices.push({
-            ...dialogue(text, sentAt(info?.send_date, report) ?? time, info?.nobot_rendered),
-            metadata: info ? metadataFor(info, report) : undefined,
-          })
+  return conversations(source).map(({ format, rows }) => {
+    let title: string | undefined
+    const state: { variables?: Fields; injections?: Fields } = {}
+    const items: ImportedMessage[] = []
+    const report: ChatImportReport = { excluded: 0, system: 0, ambiguous: 0 }
+    if (format) report.format = format
+    let header = true
+    for (const input of rows) {
+      const row = swipeSchema.safeParse(input)
+      if (!row.success) throw new DomainError('INVALID_CHAT_FORMAT')
+      const item = row.data
+      const content = item.mes ?? item.content
+      const isHeader =
+        header && !item.is_system && content === undefined && item.role === undefined && item.is_user === undefined
+      header = false
+      if (isHeader) {
+        const headerData = headerSchema.safeParse(input)
+        if (!headerData.success) throw new DomainError('INVALID_CHAT_FORMAT')
+        const meta = headerData.data.chat_metadata
+        const name = z.string().trim().min(1).max(120).safeParse(meta?.title)
+        if (name.success) title = name.data
+        if (meta?.variables && Object.keys(meta.variables).length) {
+          state.variables = meta.variables
+          report.variables = Object.keys(meta.variables).length
         }
+        if (meta?.script_injects && Object.keys(meta.script_injects).length) {
+          state.injections = meta.script_injects
+          report.injections = Object.keys(meta.script_injects).length
+        }
+        continue
       }
-      if (choices.length > 1) message.swipes = { selected, items: choices }
+      const kind = classify(item)
+      if (kind === 'system' || kind === 'ambiguous') {
+        report[kind]++
+        continue
+      }
+      const role = kind === 'narrator' ? 'assistant' : kind
+      if ((item.nobot_images || item.nobot_files) && role !== 'user') throw new DomainError('INVALID_CHAT_FORMAT')
+      if (content === undefined || (!item.role && item.is_user === undefined))
+        throw new DomainError('INCOMPLETE_CHAT_MESSAGE')
+      const chosen = item.swipe_id ?? Math.max(0, item.swipes?.indexOf(content) ?? 0)
+      const time =
+        item.timestamp ??
+        sentAt(item.send_date, report) ??
+        sentAt(item.swipe_info?.[chosen]?.send_date, report) ??
+        Date.now()
+      const metadata = metadataFor(item, report, item.swipe_info?.[chosen])
+      const message: ImportedMessage = {
+        ...(metadata && { metadata }),
+        name: item.name || undefined,
+        ...(format && !item.name && { bindByRole: true }),
+        role,
+        ...(kind === 'narrator' && { kind }),
+        ...(item.is_system && { excluded: true }),
+        ...(item.nobot_images && { images: item.nobot_images }),
+        ...dialogue(
+          content,
+          time,
+          item.nobot_rendered,
+          !!item.nobot_images || !!item.nobot_files?.some((f) => !f.excluded),
+        ),
+      }
+      if (message.excluded) report.excluded++
+      if (swipes && kind === 'assistant' && item.swipes && item.swipes.length > 1) {
+        // The active message may have been edited since the swipe array was last synchronized.
+        if (chosen >= item.swipes.length) throw new DomainError('INVALID_CHAT_FORMAT')
+        const choices: Swipe[] = []
+        let selected = 0
+        for (const [i, text] of item.swipes.entries()) {
+          if (i === chosen) {
+            selected = choices.length
+            choices.push({ ...dialogue(content, time, item.nobot_rendered), metadata })
+          } else if (text.trim()) {
+            const info = item.swipe_info?.[i]
+            choices.push({
+              ...dialogue(text, sentAt(info?.send_date, report) ?? time, info?.nobot_rendered),
+              metadata: info ? metadataFor(info, report) : undefined,
+            })
+          }
+        }
+        if (choices.length > 1) message.swipes = { selected, items: choices }
+      }
+      remaining -= message.swipes?.items.length ?? 1
+      if (remaining < 0) throw new DomainError('CHAT_IMPORT_TOO_LARGE')
+      items.push(message)
     }
-    remaining -= message.swipes?.items.length ?? 1
-    if (remaining < 0) throw new DomainError('CHAT_IMPORT_TOO_LARGE')
-    items.push(message)
-  }
-  if (!items.length) throw new DomainError('EMPTY_CHAT_IMPORT')
-  return { title, messages: items, report, state }
+    if (!items.length) throw new DomainError('EMPTY_CHAT_IMPORT')
+    return { title, messages: items, report, state }
+  })
 }
 
 // Build the name index once. Ambiguous names stay unbound rather than impersonating a local character.
@@ -265,9 +277,11 @@ export function importMessages(
   history: ImportedMessage[],
 ) {
   const people = new Map<string, ChatParticipant | null>()
+  const controllers = new Map<string, ChatParticipant | null>()
   for (const member of members) {
     const key = `${member.controller}/${member.data.name}`
     people.set(key, people.has(key) ? null : member)
+    if (member.controller) controllers.set(member.controller, controllers.has(member.controller) ? null : member)
   }
   const actors = members
     .filter((m) => m.controller === 'ai')
@@ -293,12 +307,21 @@ export function importMessages(
     })
     remainingExpansion -= Math.max(0, text.length - line.text.length)
     if (text.length > 80000 || remainingExpansion < 0) throw new DomainError('PROMPT_EXPANSION_TOO_LARGE')
-    return dialogue(line.text, line.timestamp, text, !!item.images)
+    return dialogue(
+      line.text,
+      line.timestamp,
+      text,
+      !!item.images || !!item.metadata?.nobot_files?.some((f) => !f.excluded),
+    )
   }
   let leaf: number | null = null
   for (const item of history) {
     const key = `${item.role === 'user' ? 'human' : 'ai'}/${item.name}`
-    const speaker = item.name && !item.kind ? (people.get(key) ?? undefined) : undefined
+    const speaker = item.bindByRole
+      ? (controllers.get(item.role === 'user' ? 'human' : 'ai') ?? undefined)
+      : item.name && !item.kind
+        ? (people.get(key) ?? undefined)
+        : undefined
     const author = { speaker, name: item.name, kind: item.kind, imported: true, excluded: item.excluded }
     if (item.role === 'user') {
       const line = freeze(item, item, speaker)
@@ -395,7 +418,10 @@ export function exportHistory(
             ? `${name}\n${[value.text, ...(value.images ?? [])].filter(Boolean).join('\n')}\n\n`
             : `${JSON.stringify({
                 name,
-                mes: value.text,
+                mes:
+                  value.user && !value.text.trim() && !value.images && !value.metadata?.nobot_files
+                    ? '[Text attachments omitted]'
+                    : value.text,
                 nobot_rendered: value.rendered,
                 nobot_images: value.images,
                 is_user: value.user,

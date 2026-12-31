@@ -61,7 +61,7 @@ export const historyLoaded = (chatId: number, count: number) => emit('history.lo
 
 let serial = 0
 // Only public dialogue enters the stream. A snapshot replaces a draft after reconnect or tool use.
-export function generationEvents(chat: Chat, request: Progress['operation'], resumed: boolean) {
+export function generationEvents(chat: Chat, request: Progress['operation'], resumed: boolean, automatic = false) {
   if (isDraftType(request.type)) return
   const scope = { chatId: chat.cursor.id, attempt: ++serial }
   const actor =
@@ -71,7 +71,7 @@ export function generationEvents(chat: Chat, request: Progress['operation'], res
   emit('generation.started', {
     ...scope,
     operation: request.type === 'retry' ? (request.mode ?? 'swipe') : request.type,
-    automatic: request.type === 'auto',
+    automatic: automatic || request.type === 'auto',
     ...(actor >= 0 && { actor }),
     resumed,
   })

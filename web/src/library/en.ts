@@ -1,8 +1,8 @@
 export const libraryEn = {
   格式异常的图片已作为附件保留: 'Invalid images preserved as binary attachments',
   包含会话变量和扩展数据: 'Include chat variables and extension data',
-  '包含当前分支的公开变量、导入的注入记录、消息附加字段及原文件的推理文本。分享前请检查内容。':
-    'Includes public branch variables, imported injections, message metadata and imported reasoning. Review before sharing.',
+  '包含文本附件（含已排除附件）、当前分支的公开变量、导入的注入记录、消息附加字段及原文件的推理文本。分享前请检查内容。':
+    'Includes text files (even excluded files), public branch variables, imported injections, message metadata and imported reasoning. Review before sharing.',
   '注入记录（未启用）': 'Inactive injections',
   消息附加字段: 'Message metadata',
   原文件推理文本: 'Imported reasoning',
@@ -38,11 +38,14 @@ export const libraryEn = {
     'Only the active path and alternatives with matching visibility are exported. Private comments are always omitted.',
   同时导入备选回复: 'Include alternate replies',
   留空沿用文件标题: 'Leave blank to use the file title',
+  会话数量: 'Conversations',
+  '支持 JSONL、Chub、Ooba、Agnai、Kobold Lite、RisuAI 和 CAI Tools。多段历史将分别创建会话，最多 32 场。':
+    'Supports JSONL, Chub, Ooba, Agnai, Kobold Lite, RisuAI and CAI Tools. Separate histories create up to 32 individual chats.',
   聊天记录文件: 'Chat history file',
   沿用人设绑定: 'Use persona bindings',
   返回会话管理: 'Back to chats',
   '正在导入…': 'Importing…',
-  '请使用 UTF-8 编码的 JSONL 文件。': 'Choose a UTF-8 encoded JSONL file.',
+  '请使用 UTF-8 编码的 JSON 或 JSONL 文件。': 'Choose a UTF-8 encoded JSON or JSONL file.',
   '用其他 PNG 作封面导出': 'Export with another PNG cover',
   选择导出封面: 'Choose a cover image',
   '没有收到 PNG 角色卡。': 'No PNG character card was returned.',
@@ -223,6 +226,9 @@ export const libraryEn = {
   作者注设置: 'Author’s note settings',
   注入身份: 'Message role',
   注入深度: 'Depth',
+  候选人设: 'Linked personas',
+  添加候选人设: 'Add a linked persona',
+  移除候选人设: 'Unlink persona',
   人设注入位置: 'Persona placement',
   跟随预设中的人设提示块: 'Preset persona prompt',
   作者注之前: 'Before author’s note',

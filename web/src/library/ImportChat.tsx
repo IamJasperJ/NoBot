@@ -26,7 +26,7 @@ export function ImportChat(props: PanelProps) {
         try {
           history = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
         } catch {
-          throw new Error(t('请使用 UTF-8 编码的 JSONL 文件。'))
+          throw new Error(t('请使用 UTF-8 编码的 JSON 或 JSONL 文件。'))
         }
         if (history.length > 10_000_000) throw new Error(t('文件过大。'))
         return request<{ importReport: ChatImportReport }>(`/worlds/${world.world.id}/chats`, 'POST', {
@@ -36,9 +36,24 @@ export function ImportChat(props: PanelProps) {
           options: { ...session.options, title },
         })
       },
-      ({ importReport: { excluded, system, ambiguous, invalidDates, variables, injections, metadata, reasoning } }) => {
+      ({
+        importReport: {
+          format,
+          sessions,
+          excluded,
+          system,
+          ambiguous,
+          invalidDates,
+          variables,
+          injections,
+          metadata,
+          reasoning,
+        },
+      }) => {
         open(null)
         const details = [t('已导入为独立会话')]
+        if (format) details.push(format)
+        if (sessions) details.push(`${t('会话数量')} ${sessions}`)
         if (variables) details.push(`${t('会话变量')} ${variables}`)
         if (injections) details.push(`${t('注入记录（未启用）')} ${injections}`)
         if (metadata) details.push(`${t('消息附加字段')} ${metadata}`)
@@ -56,6 +71,9 @@ export function ImportChat(props: PanelProps) {
       <fieldset className="stack" disabled={pending || busy}>
         <strong>{world.world.name}</strong>
         <small>{t('导入在当前世界创建独立会话。原聊天保持不变，图片引用需要本地已有对应图片。')}</small>
+        <small>
+          {t('支持 JSONL、Chub、Ooba、Agnai、Kobold Lite、RisuAI 和 CAI Tools。多段历史将分别创建会话，最多 32 场。')}
+        </small>
         <small>{t('隐藏的对话保留在聊天中，默认不发送给模型。系统通知、工具记录和批注不会导入。')}</small>
         <small>{t('会话变量可在对应分支修改。注入记录仅保存，不执行脚本。')}</small>
         <label className="field">
@@ -63,7 +81,7 @@ export function ImportChat(props: PanelProps) {
           <input
             required
             type="file"
-            accept=".jsonl,.ndjson,application/x-ndjson"
+            accept=".json,application/json,.jsonl,.ndjson,application/x-ndjson"
             onChange={(e) => choose(e.target.files?.[0])}
           />
         </label>

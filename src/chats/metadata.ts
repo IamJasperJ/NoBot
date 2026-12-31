@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
 import { type PromptInjection, promptInjection } from '../../shared/generation.ts'
+import type { FileChange, TextFile } from '../../shared/text-files.ts'
 import { isJsonValue, type JsonValue } from '../../shared/variables.ts'
 import { DomainError } from '../i18n/index.ts'
 import { transaction } from '../storage/database.ts'
@@ -60,7 +61,7 @@ type MessageFields = {
   gen_started?: string | number
   gen_finished?: string | number
 }
-export type MessageMetadata = MessageFields & { swipe?: MessageFields }
+export type MessageMetadata = MessageFields & { swipe?: MessageFields; nobot_files?: TextFile[] }
 
 export const fields = z.custom<Fields>(
   (v) => !!v && !Array.isArray(v) && typeof v === 'object' && isJsonValue(v) && JSON.stringify(v).length <= 131072,
@@ -171,6 +172,37 @@ export class ChatMetadata {
     this.db
       .prepare('INSERT INTO message_metadata VALUES(?,?) ON CONFLICT(message_id) DO UPDATE SET data=excluded.data')
       .run(id, JSON.stringify(data))
+  }
+
+  file(chat: ChatCursor, id: number, index: number) {
+    const row = this.db
+      .prepare(`${segments} SELECT x.data FROM messages m JOIN message_metadata x ON x.message_id=m.id
+        WHERE m.chat_id=$chat AND m.id=$id AND m.role='user'
+        AND EXISTS(SELECT 1 FROM selected WHERE $id BETWEEN first_id AND last_id)`)
+      .get({ world: chat.worldId, chat: chat.id, leaf: chat.leaf, id })
+    const file = decodeMetadata(row?.data)?.nobot_files?.[index]
+    if (!file) throw new DomainError('TEXT_FILE_NOT_FOUND')
+    return file
+  }
+
+  editFile(chat: ChatCursor, id: number, { index, action }: FileChange) {
+    this.update(chat, id, (data, role) => {
+      const files = data.nobot_files
+      const file = files?.[index]
+      if (role !== 'user' || !files || !file) throw new DomainError('TEXT_FILE_NOT_FOUND')
+      if (action === 'remove') files.splice(index, 1)
+      else file.excluded = action === 'exclude'
+      if (!files.length) delete data.nobot_files
+      if (
+        !files.some((f) => !f.excluded) &&
+        !this.db
+          .prepare(
+            'SELECT 1 FROM messages WHERE id=? AND (length(trim(content))>0 OR EXISTS(SELECT 1 FROM message_images WHERE message_id=messages.id))',
+          )
+          .get(id)
+      )
+        throw new DomainError('TEXT_FILE_REQUIRED')
+    })
   }
 
   // The caller owns the edit transaction, version and revision for both fields.

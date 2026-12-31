@@ -237,6 +237,7 @@ export const progress = z.strictObject({
   phase: z.enum(['writing', 'completed', 'cancelled', 'failed']),
   drafts: z.array(draft),
   saved: z.boolean(),
+  swipeTarget: z.strictObject({ id, revision: id }).optional(),
   completedReplies: z.number().int().min(0).max(8).optional(),
   error: z.string().optional(),
   diagnostic: generationDiagnostic.optional(),

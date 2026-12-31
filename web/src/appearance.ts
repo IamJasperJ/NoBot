@@ -1,5 +1,6 @@
 import { type CSSProperties, useState } from 'react'
 import { z } from 'zod'
+import { autoSwipe } from '../../shared/auto-swipe.ts'
 import type { ThemeInput, ThemeRecord } from '../../shared/themes.ts'
 import { readDeviceSetting } from './accounts/session.ts'
 import { useData } from './api.ts'
@@ -24,6 +25,7 @@ export const config = z.object({
   follow: z.boolean().default(true),
   enter: z.enum(['auto', 'enter', 'modifier']).default('auto'),
   stream: z.boolean().default(true),
+  autoSwipe: autoSwipe.prefault({}),
   actions: z.boolean().default(false),
   userRight: z.boolean().default(true),
   wallpaper: z

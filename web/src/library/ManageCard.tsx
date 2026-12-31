@@ -8,6 +8,8 @@ import { useT } from '../i18n.ts'
 import { people } from '../queries/resources.ts'
 import { Avatar, type Face, Listing } from './controls.tsx'
 
+import { PersonaCandidates } from './PersonaCandidates.tsx'
+
 type ManagedCard = Pick<Character, 'id' | 'name' | 'updatedAt' | 'archivedAt'>
 
 export function ArchivedCards({ props, disabled }: { props: PanelProps; disabled: boolean }) {
@@ -53,28 +55,41 @@ function Binding({ props, id, disabled }: { props: PanelProps; id: string; disab
   const inherited = others.find((c) => c.id === props.app.settings.defaultPersona)
   if (error) return <small role="alert">{error.message}</small>
   if (!data) return <small>{t('加载中…')}</small>
+  const save = (player: string | null, candidates: string[]) =>
+    run(() => request(path, 'PUT', { player, candidates, revision: data.revision }), t('人设绑定已更新'))
   return (
-    <label className="field">
-      {t('固定用户人设')}
-      <select
-        disabled={pending || disabled}
-        value={data.player ?? ''}
-        onChange={(e) => {
-          const player = e.target.value || null
-          run(() => request(path, 'PUT', { player, revision: data.revision }), t('人设绑定已更新'))
-        }}
-      >
-        <option value="">
-          {t('跟随默认人设')} · {inherited?.name ?? t('不使用人设')}
-        </option>
-        {others.map((other) => (
-          <option key={other.id} value={other.id}>
-            {other.name}
+    <>
+      <label className="field">
+        {t('固定用户人设')}
+        <select
+          disabled={pending || disabled}
+          value={data.player ?? ''}
+          onChange={(e) => {
+            const player = e.target.value || null
+            save(
+              player,
+              data.candidates.filter((p) => p !== player),
+            )
+          }}
+        >
+          <option value="">
+            {t('跟随默认人设')} · {inherited?.name ?? t('不使用人设')}
           </option>
-        ))}
-      </select>
-      <small>{t('选择后立即生效，仅用于本世界与该角色的新单聊。')}</small>
-    </label>
+          {others.map((other) => (
+            <option key={other.id} value={other.id}>
+              {other.name}
+            </option>
+          ))}
+        </select>
+        <small>{t('选择后立即生效，仅用于本世界与该角色的新单聊。')}</small>
+      </label>
+      <PersonaCandidates
+        available={others.filter((p) => p.id !== data.player)}
+        value={data.candidates}
+        change={(next) => save(data.player, next)}
+        disabled={pending || disabled}
+      />
+    </>
   )
 }
 

@@ -31,6 +31,9 @@ export function OpeningDialog({
     gcTime: 0,
     queryFn: ({ signal }) => request<GreetingPreview>(path!, 'GET', undefined, signal),
   })
+  const linked = new Set<string>(choice.candidates?.length && choice.player ? [choice.player] : [])
+  for (const id of choice.candidates ?? []) linked.add(id)
+  const cast = new Map(choice.world.cast.map((p) => [p.id, p.name]))
   const lines = path ? data?.lines : choice.lines
   const selected = lines?.find((line) => line.index === index)?.index ?? lines?.[0]?.index ?? null
   return (
@@ -45,8 +48,17 @@ export function OpeningDialog({
             {t('本次对话的人设')}
             <select value={player ?? ''} onChange={(event) => setPlayer(event.target.value || null)}>
               <option value="">{t('不使用人设')}</option>
+              {linked.size > 0 && (
+                <optgroup label={t('候选人设')}>
+                  {[...linked].map((id) => (
+                    <option key={id} value={id}>
+                      {cast.get(id)}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
               {choice.world.cast
-                .filter((p) => p.id !== choice.actor)
+                .filter((p) => p.id !== choice.actor && !linked.has(p.id))
                 .map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}

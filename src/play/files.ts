@@ -10,7 +10,7 @@ import type { ErrorCode } from '../i18n/en.ts'
 import { Conflict, DomainError, translator } from '../i18n/index.ts'
 import type { LocationData } from '../worlds/atlas.ts'
 import { worldRules } from '../worlds/world.ts'
-import { type ChatImportReport, readChatFile } from './exchange.ts'
+import { type ChatImportReport, readConversations } from './exchange.ts'
 import { type ForkRequest, forkChat } from './fork.ts'
 
 export interface NewChat {
@@ -28,21 +28,33 @@ type ChatJob =
   | { kind: 'import'; worldId: number; request: NewChat }
   | { kind: 'remove'; chat: ChatCursor; target: RemovalTarget }
 export type HistoryJob = ChatJob | { kind: 'card'; request: CardRemoval }
-type WriteResult = RemovalResult | CardRemovalResult
+type WriteResult = (RemovalResult & { additional?: ChatCursor[] }) | CardRemovalResult
 type Result = WriteResult | { code: ErrorCode; conflict: boolean }
 
 export function createAndSelect(store: ChatStore, worldId: number, data: NewChat) {
-  const history =
-    data.history === undefined
-      ? undefined
-      : readChatFile(data.history, data.swipes ?? worldRules(worldId).allowBranches)
-  const options =
-    history?.title && data.options.title === undefined ? { ...data.options, title: history.title } : data.options
+  const histories =
+    data.history === undefined ? [] : readConversations(data.history, data.swipes ?? worldRules(worldId).allowBranches)
+  if (histories.length > 1 && data.location) throw new DomainError('INVALID_CHAT_FORMAT')
   return store.transaction(() => {
-    const chat = store.start(worldId, data.roster, options, data.greeting, history?.messages, history?.state)
+    const create = (history?: (typeof histories)[number], index = 0) => {
+      let title = data.options.title ?? history?.title
+      if (histories.length > 1) title = `${(title ?? history!.report.format!).slice(0, 110)} #${index + 1}`
+      return store.start(
+        worldId,
+        data.roster,
+        { ...data.options, title },
+        data.greeting,
+        history?.messages,
+        history?.state,
+      )
+    }
+    const chats = histories.length ? histories.map(create) : [create()]
+    const chat = chats[0]!
     if (data.location) store.atlas.edit(chat, data.location, 0)
     store.activate(worldId, chat.id)
-    return history ? { ...chat, importReport: history.report } : chat
+    const importReport = histories[0]?.report
+    if (importReport && chats.length > 1) importReport.sessions = chats.length
+    return { cursor: importReport ? { ...chat, importReport } : chat, additional: chats.slice(1) }
   })
 }
 
@@ -85,7 +97,7 @@ export class ChatFiles {
   async create(worldId: number, data: NewChat): Promise<ChatCursor & { importReport?: ChatImportReport }> {
     const file = this.db.location()
     if (!file || data.history === undefined || data.history.length < 65536)
-      return createAndSelect(this.store, worldId, data)
+      return createAndSelect(this.store, worldId, data).cursor
     return this.run({ kind: 'import', worldId, request: data }, file)
   }
 
@@ -156,21 +168,23 @@ export class ChatFiles {
       publishRemoval(this.store.hooks, job.target, result)
       return cursor
     }
-    const { worldId, id: chatId, revision, leaf } = cursor
+    const { worldId, id: chatId } = cursor
     this.store.hooks.emit('chat.selected', { worldId, chatId })
-    this.store.hooks.emit('chat.changed', {
-      worldId,
-      chatId,
-      revision,
-      leaf,
-      ...(job.kind === 'fork'
-        ? { change: 'forked', sourceChatId: job.request.chat.id, sourceMessageId: job.request.messageId }
-        : { change: 'imported' }),
-    })
-    if (job.kind === 'import') {
-      if (job.request.options.promptPreset !== undefined)
-        this.store.hooks.emit('preset.bound', { worldId, chatId, presetId: job.request.options.promptPreset })
-      if (job.request.location) this.store.hooks.emit('atlas.changed', { worldId, chatId, change: 'location' })
+    for (const { id: chatId, revision, leaf } of [cursor, ...(result.additional ?? [])]) {
+      this.store.hooks.emit('chat.changed', {
+        worldId,
+        chatId,
+        revision,
+        leaf,
+        ...(job.kind === 'fork'
+          ? { change: 'forked', sourceChatId: job.request.chat.id, sourceMessageId: job.request.messageId }
+          : { change: 'imported' }),
+      })
+      if (job.kind === 'import') {
+        if (job.request.options.promptPreset !== undefined)
+          this.store.hooks.emit('preset.bound', { worldId, chatId, presetId: job.request.options.promptPreset })
+        if (job.request.location) this.store.hooks.emit('atlas.changed', { worldId, chatId, change: 'location' })
+      }
     }
     return cursor
   }

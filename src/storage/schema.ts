@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { assetSchema } from '../characters/asset-schema.ts'
+import { personaCandidateSchema } from '../characters/persona-candidates.ts'
 import { commandInputSchema } from '../chats/command-input.ts'
 import { generatedImageSchema } from '../chats/generated-images.ts'
 import { groupSchema } from '../chats/group-schema.ts'
@@ -78,6 +79,7 @@ const greetingSchema = `
 // 快照副本只补充可重建的索引和独立附表。已有表的定义仍须与新库逐一匹配。
 const auxiliarySchema =
   readIndexes +
+  personaCandidateSchema +
   greetingSchema +
   commandInputSchema +
   versionSchema +

@@ -16,6 +16,17 @@ export const settingsEn = {
   '内置预设可另存为副本。': 'Save a copy to edit a built-in preset.',
   '只改变滑块范围，不改变已有上限。': 'Only the slider range changes. Existing limits still apply.',
   流式传输: 'Streaming',
+  自动切换备选: 'Auto-swipe',
+  启用自动切换备选: 'Enable auto-swipe',
+  '仅对本设备普通单聊的单候选回复生效。命中规则后保留原回复并再次请求模型，可能产生额外费用。停止或失败时不再生成。':
+    'Applies to single-choice direct chats in the default world on this device. Matching replies are retained. Requesting another reply may cost more. Stops on cancellation or failure.',
+  最短回复字数: 'Minimum reply length',
+  黑名单词语: 'Blocked words',
+  '逗号或换行分隔，按完整单词匹配，忽略大小写，重复出现会累计。阈值为 0 时不检查词语。':
+    'Separate words with commas or line breaks. Repeated whole words count regardless of case. Set the threshold to zero to skip this check.',
+  命中次数阈值: 'Match threshold',
+  每轮最多追加次数: 'Maximum additional requests per turn',
+  自动切换备选中: 'Auto-swiping',
   '生成回复时逐段显示内容。': 'Display the reply as it is generated.',
   '关闭后，回复将在完成后一次显示。': 'When off, the reply appears once it is complete.',
   快速提示词编辑: 'Quick prompt editor',

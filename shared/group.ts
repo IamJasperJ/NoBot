@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { hasContent } from './images.ts'
+import type { TextFile } from './text-files.ts'
 
 export const replyModes = ['round', 'all', 'manual', 'natural', 'pooled'] as const
 export type ReplyMode = (typeof replyModes)[number]
@@ -35,9 +36,9 @@ export function mentions<T extends Actor>(actors: T[], text: string) {
   return [...selected]
 }
 
-export function shouldWriteOnly(mode: ReplyMode, actors: Actor[], text: string, images?: string[]) {
+export function shouldWriteOnly(mode: ReplyMode, actors: Actor[], text: string, images?: string[], files?: TextFile[]) {
   return (
-    hasContent({ text, images }) &&
+    hasContent({ text, images, files }) &&
     actors.length > 0 &&
     (mode === 'manual' || actors.every((p) => p.muted)) &&
     !mentions(actors, text).length

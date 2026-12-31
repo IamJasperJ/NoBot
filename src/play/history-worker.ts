@@ -28,7 +28,7 @@ try {
     const vault = createVault(dirname(file))
     try {
       const store = new ChatStore(db, createCatalog(vault, { restricted: true }))
-      parentPort!.postMessage({ cursor: createAndSelect(store, job.worldId, job.request) })
+      parentPort!.postMessage(createAndSelect(store, job.worldId, job.request))
     } finally {
       await vault.close()
     }

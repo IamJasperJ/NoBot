@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { type TextFile, textFiles } from './text-files.ts'
 
 export type MessagePart = { type: 'text'; text: string } | { type: 'image'; url: string }
 export const maxImages = 4
@@ -10,8 +11,13 @@ const localImage = /^\/api\/images\/[a-f0-9]{64}$/
 export const isImageUrl = (url: string) => localImage.test(url)
 export const imageUrl = z.string().regex(localImage)
 export const messageImages = z.array(imageUrl).min(1).max(maxImages)
-export const playerContent = { text: z.string().max(40000), images: messageImages.optional() }
-export const hasContent = ({ text, images }: { text: string; images?: string[] }) => !!text.trim() || !!images?.length
+export const playerContent = {
+  text: z.string().max(40000),
+  images: messageImages.optional(),
+  files: textFiles.optional(),
+}
+export const hasContent = ({ text, images, files }: { text: string; images?: string[]; files?: TextFile[] }) =>
+  !!text.trim() || !!images?.length || !!files?.some((file) => !file.excluded)
 
 // Use the same canonical HTTPS origin for rendering and the isolated frame policy.
 export function externalImage(value?: string) {

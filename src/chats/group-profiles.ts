@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
 import { groupGeneration, replyModes } from '../../shared/group.ts'
 import { imagePrefix, imageUrl } from '../../shared/images.ts'
+import { candidateIds, candidates, saveCandidates } from '../characters/persona-candidates.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { transaction } from '../storage/database.ts'
 import { DEFAULT_WORLD_ID } from '../worlds/world.ts'
@@ -18,6 +19,7 @@ export const groupInput = z.strictObject({
     .default([])
     .transform((tags) => [...new Set(tags)]),
   player: z.string().uuid().nullable().optional(),
+  candidates: candidateIds.default([]),
   scene: z.string().max(40000).default(''),
   generation: groupGeneration.prefault({}),
   name: z.string().trim().min(1).max(120),
@@ -102,6 +104,7 @@ export class GroupProfiles {
         avatar: row.avatar_id ? imagePrefix + String(row.avatar_id) : null,
         favorite: !!row.favorite,
         tags: JSON.parse(String(row.tags ?? '[]')),
+        candidates: candidates(this.db, world, { group: id }),
         player: row.use_default === 0 ? row.player_id : undefined,
         scene: row.scene ?? '',
         generation: JSON.parse(String(row.generation ?? '{}')),
@@ -167,6 +170,7 @@ export class GroupProfiles {
           profile.scene,
           JSON.stringify(profile.generation),
         )
+      saveCandidates(this.db, world, { group: id }, profile.candidates, actors, profile.player)
       const insert = this.db.prepare('INSERT INTO group_members(group_id,character_id,position,muted) VALUES(?,?,?,?)')
       for (const [i, actor] of actors.entries()) insert.run(id, actor, i, Number(muted.includes(actor)))
       return this.get(world, id)

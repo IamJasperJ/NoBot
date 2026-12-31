@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { contentText, type Message } from '@earendil-works/pi-ai'
 import { groupGeneration } from '../../shared/group.ts'
 import type { Removal } from '../../shared/removal.ts'
+import type { FileChange } from '../../shared/text-files.ts'
 import { ImageStore } from '../characters/cards.ts'
 import { type NewRoster, PersonaStore } from '../characters/persona.ts'
 import { CharacterStore } from '../characters/store.ts'
@@ -226,7 +227,9 @@ export class ChatStore {
 
   // Preview an uncommitted roster using world overrides. No chat or participant IDs exist yet.
   previewGreetings(worldId: number, actor: string, selected?: string | null) {
-    const player = this.playerFor(worldId, [actor], selected)
+    const opening = this.personas.opening(worldId, actor, this.preferences.read().defaultPersona)
+    const player = selected === undefined ? opening.player : selected
+    const choices: { candidates?: string[] } = opening.candidates.length ? { candidates: opening.candidates } : {}
     if (player === actor) throw new DomainError('DUPLICATE_CHAT_ROLE')
     const member = (id: string, controller: 'human' | 'ai') => ({
       data: this.cast.get(worldId, id).data,
@@ -239,10 +242,10 @@ export class ChatStore {
     const assistant = member(actor, 'ai')
     const members = player ? [member(player, 'human'), assistant] : [assistant]
     const { greeting, alternateGreetings } = assistant.data
-    const selectable = alternateGreetings.length > 0 || hasMacros(greeting)
-    if (!selectable) return { player, selectable, lines: [] }
+    const selectable = opening.candidates.length > 0 || alternateGreetings.length > 0 || hasMacros(greeting)
+    if (!selectable) return { player, selectable, ...choices, lines: [] }
     const { forSpeaker } = this.greetingContext(worldId, members)
-    return { player, selectable, lines: forSpeaker(assistant).preview() }
+    return { player, selectable, ...choices, lines: forSpeaker(assistant).preview() }
   }
 
   start(
@@ -257,15 +260,19 @@ export class ChatStore {
   }
 
   // Profiles provide defaults only. Existing conversations never share mutable participant settings.
-  startGroup(worldId: number, id: string, revision: number, title?: string) {
+  startGroup(worldId: number, id: string, revision: number, title?: string, selected?: string | null) {
     return this.transaction(() => {
       const group = this.groups.get(worldId, id, revision)
-      if (group.unavailable.length || group.playerUnavailable) throw new DomainError('GROUP_ACTOR_UNAVAILABLE')
+      if (group.unavailable.length || (selected === undefined && group.playerUnavailable))
+        throw new DomainError('GROUP_ACTOR_UNAVAILABLE')
+      if (selected && selected !== group.player && !group.candidates.includes(selected))
+        throw new DomainError('INVALID_PERSONA_BINDING')
+      const player = selected === undefined ? group.player : selected
       if (group.actors.length < 2) throw new DomainError('GROUP_TOO_SMALL')
       const { actors, muted, mode, allowSelfReplies } = group
       const chat = this.openingChat(
         worldId,
-        { actors, muted, player: group.player },
+        { actors, muted, player },
         { title: title ?? group.name, mode, allowSelfReplies, scene: group.scene, groupGeneration: group.generation },
         { profile: id },
       )
@@ -625,6 +632,7 @@ export class ChatStore {
           time: question.timestamp,
           speaker: user,
           images: imageRefs(question),
+          metadata: question.files && { nobot_files: question.files },
           original: originalQuestion,
         })
         if (question.commandInput) this.db.prepare('INSERT INTO command_inputs(message_id) VALUES(?)').run(parent)
@@ -720,7 +728,14 @@ export class ChatStore {
             row.role === 'user' ? 'user' : 'assistant',
             typeof row.speaker_id === 'string' ? row.speaker_id : null,
           )
-    if (!text.trim() && !this.db.prepare('SELECT 1 FROM message_images WHERE message_id=?').get(id))
+    if (
+      !text.trim() &&
+      !this.db
+        .prepare(`SELECT 1 FROM message_images WHERE message_id=?
+      UNION ALL SELECT 1 FROM message_metadata x CROSS JOIN json_each(x.data,'$.nobot_files') f
+      WHERE x.message_id=? AND coalesce(f.value->>'excluded',0)=0 LIMIT 1`)
+        .get(id, id)
+    )
       throw new DomainError('MISSING_MESSAGE_TEXT')
     this.db.prepare('UPDATE messages SET content = ?, edited_at = ? WHERE id = ?').run(text, Date.now(), id)
     this.writer.updateSource(id, source === text ? undefined : source)
@@ -737,6 +752,14 @@ export class ChatStore {
       delete last.responseId
       this.db.prepare('UPDATE reply_steps SET transcript = ? WHERE message_id = ?').run(JSON.stringify(steps), id)
     }
+  }
+
+  editFile(chat: ChatCursor, id: number, change: FileChange) {
+    return this.transaction(() => {
+      this.beforeEdit(chat, id)
+      this.metadata.editFile(chat, id, change)
+      return this.advance(chat, chat.leaf, 'edited', id)
+    })
   }
 
   edit(chat: ChatCursor, id: number, change: string | { text?: string; reasoning: string }, load = true, limit = -1) {

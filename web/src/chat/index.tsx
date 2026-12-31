@@ -23,6 +23,7 @@ import { useMessageTags } from './Prose.tsx'
 import { observeDock } from './reading-position.ts'
 import { canRetry, isReply, useReplyOptions, useSwipes } from './replies.ts'
 import { Sheet } from './Sheet.tsx'
+import { Attachments, useTextFiles } from './TextFiles.tsx'
 import { useChatMenus } from './useChatMenus.tsx'
 import { useChatPlugins } from './useChatPlugins.tsx'
 import { type TimelineWrite, useTimeline } from './useTimeline.ts'
@@ -76,7 +77,8 @@ export default function ChatView({
   const tagsFor = useMessageTags(chat)
   const replies = useReplyOptions(chat)
   const { last, actors, player, autoBlocked } = replies
-  const { buffer, mode, images } = useDraftBuffer(id)
+  const { buffer, mode, images, files } = useDraftBuffer(id)
+  const documents = useTextFiles(buffer, files, notify)
   const [outgoing, setOutgoing] = useState<{ draft: Draft; parent: number | null; createdAt: number }>()
   const [modal, setModal] = useState<ChatDialogState | ActionPanel | null>(null)
   const [saving, setSaving] = useState(false)
@@ -87,6 +89,7 @@ export default function ChatView({
   const update = buffer.write
   const run = useRun({
     chat,
+    autoSwipe: allow && !chat.group && !replies.group ? preferences.autoSwipe : undefined,
     buffer,
     onError,
     onSettled(saved) {
@@ -111,7 +114,7 @@ export default function ChatView({
   })
   useEffect(() => generationBusy(run.busy), [run.busy])
   const switching = useBindingPending()
-  const busy = saving || run.busy || upload.uploading || switching
+  const busy = saving || run.busy || upload.uploading || documents.reading || switching
   const disabled = busy || inactive || upload.failed || editing !== undefined || !!picked
   const plugins = useChatPlugins({
     chat,
@@ -147,7 +150,9 @@ export default function ChatView({
     if (disabled) return
     close()
     if (op.type === 'ask') {
-      const draft: Draft = command ? { mode: 'ask', text: op.text, images: op.images } : buffer.submit()
+      const draft: Draft = command
+        ? { mode: 'ask', text: op.text, images: op.images, files: op.files }
+        : buffer.submit()
       setOutgoing({ draft, parent: leaf, createdAt: Date.now() })
     }
     void run.start(op, expectedModel, command)
@@ -173,6 +178,7 @@ export default function ChatView({
       !inDraft ||
       disabled ||
       images?.length ||
+      files?.length ||
       mode !== 'ask' ||
       buffer.visible().text ||
       !last ||
@@ -204,7 +210,9 @@ export default function ChatView({
         ? t('正在重连…')
         : run.progress?.operation.type === 'auto'
           ? `${t('自动接话')} · ${t('已完成')} ${run.progress.completedReplies ?? 0} / ${run.progress.operation.count}`
-          : t('正在生成…')
+          : run.autoIndex
+            ? `${t('自动切换备选中')} · ${run.autoIndex} / ${preferences.autoSwipe.limit}`
+            : t('正在生成…')
   const reveal = useRef<Reveal>(null)
   function jump(mid: number) {
     if (!reveal.current?.(mid)) return false
@@ -274,7 +282,9 @@ export default function ChatView({
                 createdAt={outgoing.createdAt}
                 content={outgoing.draft.text}
                 images={outgoing.draft.images}
-              />
+              >
+                {outgoing.draft.files?.map((file) => file.name).join(' · ')}
+              </MessageRow>
             )
           }
           retryId={run.retryId}
@@ -288,7 +298,21 @@ export default function ChatView({
             return (
               <Fragment key={item.id}>
                 <Message
-                  generated={pictures.render(item.id, true)}
+                  generated={
+                    <>
+                      {pictures.render(item.id, true)}
+                      {item.files && (
+                        <Attachments
+                          key={chat.cursor.revision}
+                          chat={chat}
+                          id={item.id}
+                          files={item.files}
+                          disabled={disabled || item.excluded}
+                          change={(file) => void timeline.change(item.id, { file })}
+                        />
+                      )}
+                    </>
+                  }
                   insert={(choice) => {
                     const { text } = buffer.visible()
                     const value = text ? `${text}\n${choice}` : choice
@@ -317,7 +341,10 @@ export default function ChatView({
                   removeIllustration={(url) => void illustration(item.id, { remove: url })}
                   background={background}
                   save={(value, reasoning) => {
-                    if (!value.trim() && !(item.role === 'user' && item.images?.length))
+                    if (
+                      !value.trim() &&
+                      !(item.role === 'user' && (item.images?.length || item.files?.some((f) => !f.excluded)))
+                    )
                       notify(t('消息不能为空。'), 'warning')
                     else if (reasoning !== undefined && reasoning !== (item.reasoning?.text ?? ''))
                       void timeline.change(item.id, {
@@ -432,8 +459,18 @@ export default function ChatView({
             return true
           }}
           menu={menu}
-          tray={upload.tray}
-          attachments={plugins.attachments}
+          tray={
+            <>
+              {upload.tray}
+              {documents.tray}
+            </>
+          }
+          attachments={
+            <>
+              {plugins.attachments}
+              {documents.button(disabled || mode === 'narrator' || mode === 'comment')}
+            </>
+          }
         />
       </div>
       {modal && 'action' in modal && (

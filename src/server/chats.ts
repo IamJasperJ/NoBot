@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { browserContext, chatPageSize } from '../../shared/generation.ts'
 import { imageUrl, messageImages } from '../../shared/images.ts'
 import { removalRequest } from '../../shared/removal.ts'
+import { fileChange, maxTextFiles } from '../../shared/text-files.ts'
 import type { ChatCursor } from '../chats/store.ts'
 import { Conflict } from '../i18n/index.ts'
 import { exportHistory } from '../play/exchange.ts'
@@ -229,10 +230,23 @@ export function chatRoutes(app: Hono, services: Services) {
       await store.timeline.searchAsync(cursor(c, services), q, c.req.query('stars') === 'true', c.req.raw.signal),
     )
   })
+  app.get(`${path}/messages/:id/files/:index`, (c) => {
+    const chat = cursor(c, services)
+    if (chat.revision !== rev.parse(Number(c.req.query('revision')))) throw new Conflict('CHAT_REVISION_CONFLICT')
+    const index = z
+      .number()
+      .int()
+      .min(0)
+      .max(maxTextFiles - 1)
+      .parse(Number(c.req.param('index')))
+    c.header('Cache-Control', 'no-store')
+    return c.json(store.metadata.file(chat, id.parse(Number(c.req.param('id'))), index))
+  })
   app.patch(`${path}/messages/:id`, async (c) => {
     const data = await input(
       c,
       z.union([
+        z.strictObject({ revision: rev, file: fileChange }),
         z.strictObject({ starred: z.boolean() }),
         z.strictObject({ revision: rev, excluded: z.boolean() }),
         z.strictObject({ revision: rev, text: z.string().trim().max(80000) }),
@@ -244,6 +258,7 @@ export function chatRoutes(app: Hono, services: Services) {
       ]),
     )
     const mid = id.parse(Number(c.req.param('id')))
+    if ('file' in data) return c.json(store.editFile(cursor(c, services, data.revision), mid, data.file))
     if ('excluded' in data) return c.json(store.play.visibility(cursor(c, services, data.revision), mid, data.excluded))
     if ('starred' in data) {
       store.timeline.setStar(cursor(c, services), mid, data.starred)

@@ -1,0 +1,45 @@
+.tavern-import {
+  margin-top: 10px;
+}
+.tavern-import > .stack {
+  gap: 10px;
+}
+.migration-category {
+  border-top: 1px solid var(--rule);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 8px;
+  align-items: baseline;
+}
+.migration-category > details {
+  border: 0;
+}
+.migration-category > details > summary {
+  justify-content: end;
+  flex-wrap: wrap;
+  font-size: inherit;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.migration-record {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+  padding-block: 4px;
+}
+.migration-record small {
+  display: block;
+}
+.migration-record p {
+  color: var(--quote);
+}
+@container settings (max-width: 460px) {
+  .migration-category {
+    display: block;
+    padding-top: 6px;
+  }
+  .migration-category > details > summary {
+    justify-content: start;
+  }
+}

@@ -43,6 +43,7 @@ import { GeneratedImages } from './generated-images.ts'
 import { type GreetingChoice, type GreetingMember, greetingsFor } from './greetings.ts'
 import type { ChatOptions, Roster } from './group.ts'
 import { GroupProfiles } from './group-profiles.ts'
+import { setIllustrations } from './illustrations.ts'
 import { attachments, imageColumn, imageRefs, type PlayerMessage } from './images.ts'
 import { type Reply, readSteps } from './message.ts'
 import { MessageWriter } from './message-writer.ts'
@@ -131,6 +132,10 @@ export class ChatStore {
     this.play = new PlayStore(db, this.participants, this.writer, this.advance.bind(this), this.hooks)
   }
 
+  get databaseFile() {
+    return this.db.location()
+  }
+
   usesConnection(id: string) {
     const prefix = `${id}/`
     return (
@@ -206,13 +211,13 @@ export class ChatStore {
     this.transaction(() => this.select(worldId, null))
   }
 
-  private createChat(worldId: number, title: string): ChatCursor {
+  private createChat(worldId: number, title: string, select = true): ChatCursor {
     const { syncWorldTime } = worldRules(worldId)
     const row = this.db
       .prepare('INSERT INTO chats(title,updated_at,world_id,sync_world_time) VALUES(?,?,?,?)')
       .run(title, Date.now(), worldId, Number(syncWorldTime))
     const id = Number(row.lastInsertRowid)
-    this.select(worldId, id)
+    if (select) this.select(worldId, id)
     return { id, worldId, syncWorldTime, revision: 0, leaf: null }
   }
 
@@ -255,7 +260,7 @@ export class ChatStore {
     options: Partial<ChatOptions> = {},
     greeting?: GreetingChoice,
     history?: ImportedMessage[],
-    state?: { variables?: Fields; injections?: Fields },
+    state?: { variables?: Fields; injections?: Fields; profile?: string; select?: boolean },
   ) {
     return this.transaction(() => this.openingChat(worldId, roster, options, { greeting, history, ...state }))
   }
@@ -319,17 +324,19 @@ export class ChatStore {
       greeting,
       history,
       profile,
+      select,
       variables,
       injections,
     }: {
       greeting?: GreetingChoice
       history?: ImportedMessage[]
       profile?: string
+      select?: boolean
       variables?: Fields
       injections?: Fields
     },
   ) {
-    let chat = this.createChat(worldId, '新会话')
+    let chat = this.createChat(worldId, '新会话', select)
     const player = this.playerFor(worldId, roster.actors, roster.player)
     this.participants.setRoster(chat, { ...roster, player })
     const members = this.participants.list(chat, true)
@@ -343,7 +350,9 @@ export class ChatStore {
     if (history) {
       if (variables) chat = this.variables.replace(chat, null, variables)
       if (injections) chat = this.metadata.replaceInjections(chat, injections)
-      leaf = importMessages(this.writer, chat, members, history)
+      leaf = importMessages(this.writer, chat, members, history, (id, urls) =>
+        setIllustrations(this.db, id, urls, true),
+      )
     } else {
       const lines = opening(greeting)
       for (const line of lines) leaf = saveOpening(this.db, this.writer, chat, leaf, line, lines.length > 1)

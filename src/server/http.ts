@@ -47,6 +47,8 @@ export function limitBody(area: keyof typeof limits, localize?: Translator): Mid
 }
 
 function status(error: DomainError) {
+  if (error.code === 'BACKUP_LIMIT') return 413
+  if (error.code === 'BACKUP_EXPIRED') return 410
   if (error.code === 'AUTH_THROTTLED') return 429
   if (error.code === 'ACCOUNT_LOGIN_FAILED' || error.code === 'SESSION_EXPIRED') return 401
   return error instanceof Conflict ? 409 : 400

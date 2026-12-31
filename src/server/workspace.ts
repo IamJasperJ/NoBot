@@ -26,6 +26,7 @@ import { promptRoutes } from './prompts.ts'
 import { quickReplyRoutes } from './quick-replies.ts'
 import { regexRoutes } from './regex.ts'
 import { settingsRoutes } from './settings.ts'
+import { tavernImportRoutes } from './tavern-import.ts'
 import { themeRoutes } from './themes.ts'
 import { variableRoutes } from './variables.ts'
 import { versionRoutes } from './versions.ts'
@@ -53,7 +54,8 @@ export function createWorkspace(store: ChatStore, downloader = createDownloader(
   const panels = new PanelSessions(plugins, store, (chat) => jobs.assertIdle(chat))
   const services = { store, jobs, auth, t, cardImports, bookImports, panels }
   reportErrors(app, t, store.catalog.redactKeys)
-  // Binary card uploads have a dedicated limit. All subsequent routes share the workspace limit.
+  // Register bounded binary uploads before applying the standard workspace limit.
+  const closeImports = tavernImportRoutes(app, services)
   cardImportRoutes(app, services)
   app.use('/api/*', limitBody('workspace', t))
   app.get('/api/message-frame', messageFrame)
@@ -94,6 +96,7 @@ export function createWorkspace(store: ChatStore, downloader = createDownloader(
       stopImages()
       panels.close()
       await Promise.all([jobs.close(), auth.stop(), store.files.drain()])
+      closeImports()
       cardImports.close()
       await plugins.close()
       store.close()

@@ -23,6 +23,26 @@ export const errors = {
     '外部导入的域名或虚拟 DNS 地址池配置无效。',
     'Invalid import domain list or virtual DNS address pool.',
   ],
+  BACKUP_MEMBER_LIMIT: ['单个备份文件不能超过 32 MiB。', 'Individual backup files cannot exceed 32 MiB.'],
+  BACKUP_LIMIT: [
+    '备份超过处理上限，请按资料类型拆分 ZIP。',
+    'Backup exceeds the processing limits. Split the ZIP by resource type.',
+  ],
+  BACKUP_INVALID: [
+    'ZIP 结构、路径或校验值无效。请重新导出备份。',
+    'Invalid ZIP structure, paths or checksum. Export the backup again.',
+  ],
+  BACKUP_MULTIPLE: [
+    '请选择仅包含一个 SillyTavern 账号的备份。',
+    'Select a backup containing a single SillyTavern account.',
+  ],
+  BACKUP_EMPTY: ['备份内没有可识别的 SillyTavern 资料。', 'No supported SillyTavern data was found.'],
+  BACKUP_BUSY: ['正在处理其他迁移，请稍后重试。', 'Another import is running. Please try again later.'],
+  BACKUP_EXPIRED: [
+    '预览已失效或目标资料已变化，请重新扫描。',
+    'Preview expired or the destination changed. Scan the backup again.',
+  ],
+  BACKUP_FAILED: ['无法完成迁移，请检查备份并重试。', 'Could not complete the import. Check the backup and try again.'],
   IMPORT_PREVIEW_EXPIRED: [
     '导入预览已失效，请重新读取角色卡。',
     'The import preview has expired. Load the card again.',

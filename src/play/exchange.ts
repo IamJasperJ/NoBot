@@ -1,7 +1,7 @@
 import { setImmediate as yieldToServer } from 'node:timers/promises'
 import { z } from 'zod'
 import { messageImages } from '../../shared/images.ts'
-import { textFiles } from '../../shared/text-files.ts'
+import { type TextFile, textFiles } from '../../shared/text-files.ts'
 import { localReply } from '../chats/message.ts'
 import type { MessageWriter } from '../chats/message-writer.ts'
 import { type Fields, fields, type MessageMetadata } from '../chats/metadata.ts'
@@ -51,15 +51,38 @@ const swipeSchema = messageSchema.extend({
     .max(50000)
     .nullish(),
 })
-type Swipe = { text: string; timestamp: number; original?: string; metadata?: MessageMetadata }
+type Swipe = {
+  text: string
+  timestamp: number
+  original?: string
+  metadata?: MessageMetadata
+  illustrations?: string[]
+}
 export interface ImportedMessage extends Swipe {
   bindByRole?: boolean
+  characterId?: string
   images?: string[]
   name?: string
   excluded?: boolean
   kind?: 'narrator'
   role: 'user' | 'assistant'
   swipes?: { selected: number; items: Swipe[] }
+}
+// Resource IDs can only originate in the enclosing import, never in a foreign JSONL row.
+export interface ChatResources {
+  header(input: unknown): void
+  character(input: unknown): string | undefined
+  attachments(
+    role: ImportedMessage['role'],
+    extra?: Fields,
+    blank?: boolean,
+    selectedExtra?: Fields,
+  ): {
+    skip?: boolean
+    images?: string[]
+    files?: TextFile[]
+    illustrations?: string[]
+  }
 }
 export type ChatImportReport = {
   format?: string
@@ -170,13 +193,13 @@ export function readHistory(source: string, swipes = true) {
   return readChatFile(source, swipes).messages
 }
 
-export function readChatFile(source: string, swipes = true) {
-  const chats = readConversations(source, swipes)
+export function readChatFile(source: string, swipes = true, resources?: ChatResources) {
+  const chats = readConversations(source, swipes, resources)
   if (chats.length !== 1) throw new DomainError('INVALID_CHAT_FORMAT')
   return chats[0]!
 }
 
-export function readConversations(source: string, swipes: boolean) {
+export function readConversations(source: string, swipes: boolean, resources?: ChatResources) {
   let remaining = 50000
   return conversations(source).map(({ format, rows }) => {
     let title: string | undefined
@@ -196,6 +219,7 @@ export function readConversations(source: string, swipes: boolean) {
       if (isHeader) {
         const headerData = headerSchema.safeParse(input)
         if (!headerData.success) throw new DomainError('INVALID_CHAT_FORMAT')
+        resources?.header(input)
         const meta = headerData.data.chat_metadata
         const name = z.string().trim().min(1).max(120).safeParse(meta?.title)
         if (name.success) title = name.data
@@ -219,13 +243,29 @@ export function readConversations(source: string, swipes: boolean) {
       if (content === undefined || (!item.role && item.is_user === undefined))
         throw new DomainError('INCOMPLETE_CHAT_MESSAGE')
       const chosen = item.swipe_id ?? Math.max(0, item.swipes?.indexOf(content) ?? 0)
+      const selectedInfo = item.swipe_info?.[chosen]
+      let characterId: string | undefined
+      let illustrations: string[] | undefined
+      if (resources) {
+        if (item.nobot_images || item.nobot_files) throw new DomainError('INVALID_CHAT_FORMAT')
+        if (kind === 'assistant') characterId = resources.character(input)
+        const assets = resources.attachments(
+          role,
+          item.extra ?? undefined,
+          !content.trim(),
+          selectedInfo?.extra ?? undefined,
+        )
+        if (assets.skip) continue
+        item.nobot_images = assets.images
+        item.nobot_files = assets.files
+        illustrations = assets.illustrations
+      }
       const time =
-        item.timestamp ??
-        sentAt(item.send_date, report) ??
-        sentAt(item.swipe_info?.[chosen]?.send_date, report) ??
-        Date.now()
-      const metadata = metadataFor(item, report, item.swipe_info?.[chosen])
+        item.timestamp ?? sentAt(item.send_date, report) ?? sentAt(selectedInfo?.send_date, report) ?? Date.now()
+      const metadata = metadataFor(item, report, selectedInfo)
       const message: ImportedMessage = {
+        ...(characterId && { characterId }),
+        ...(illustrations && { illustrations }),
         ...(metadata && { metadata }),
         name: item.name || undefined,
         ...(format && !item.name && { bindByRole: true }),
@@ -249,10 +289,16 @@ export function readConversations(source: string, swipes: boolean) {
         for (const [i, text] of item.swipes.entries()) {
           if (i === chosen) {
             selected = choices.length
-            choices.push({ ...dialogue(content, time, item.nobot_rendered), metadata })
+            choices.push({
+              ...dialogue(content, time, item.nobot_rendered),
+              metadata,
+              ...(illustrations && { illustrations }),
+            })
           } else if (text.trim()) {
             const info = item.swipe_info?.[i]
+            const media = info?.extra && resources?.attachments(role, info.extra).illustrations
             choices.push({
+              ...(media && { illustrations: media }),
               ...dialogue(text, sentAt(info?.send_date, report) ?? time, info?.nobot_rendered),
               metadata: info ? metadataFor(info, report) : undefined,
             })
@@ -275,6 +321,7 @@ export function importMessages(
   chat: ChatCursor,
   members: ChatParticipant[],
   history: ImportedMessage[],
+  illustrate: (id: number, urls: string[]) => void,
 ) {
   const people = new Map<string, ChatParticipant | null>()
   const controllers = new Map<string, ChatParticipant | null>()
@@ -317,11 +364,13 @@ export function importMessages(
   let leaf: number | null = null
   for (const item of history) {
     const key = `${item.role === 'user' ? 'human' : 'ai'}/${item.name}`
-    const speaker = item.bindByRole
-      ? (controllers.get(item.role === 'user' ? 'human' : 'ai') ?? undefined)
-      : item.name && !item.kind
-        ? (people.get(key) ?? undefined)
-        : undefined
+    const speaker = item.characterId
+      ? members.find((member) => member.controller === 'ai' && member.characterId === item.characterId)
+      : item.bindByRole
+        ? (controllers.get(item.role === 'user' ? 'human' : 'ai') ?? undefined)
+        : item.name && !item.kind
+          ? (people.get(key) ?? undefined)
+          : undefined
     const author = { speaker, name: item.name, kind: item.kind, imported: true, excluded: item.excluded }
     if (item.role === 'user') {
       const line = freeze(item, item, speaker)
@@ -339,13 +388,15 @@ export function importMessages(
     const parent: number | null = leaf
     const append = (choice: Swipe): number => {
       const line = freeze(choice, item, speaker)
-      return writer.save(chat, parent, {
+      const id = writer.save(chat, parent, {
         ...author,
         role: 'assistant',
         metadata: choice.metadata,
         original: line.original,
         steps: [localReply(line.text, line.timestamp)],
       })
+      if (choice.illustrations) illustrate(id, choice.illustrations)
+      return id
     }
     if (!item.swipes) {
       leaf = append(item)

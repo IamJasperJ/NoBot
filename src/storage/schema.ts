@@ -7,6 +7,7 @@ import { groupSchema } from '../chats/group-schema.ts'
 import { illustrationSchema } from '../chats/illustrations.ts'
 import { metadataSchema } from '../chats/metadata.ts'
 import { versionSchema } from '../chats/version-schema.ts'
+import { importReceiptSchema } from '../imports/tavern/receipts.ts'
 import { bookIdentitySchema } from '../lore/book-identity.ts'
 import { bookOwnerSchema } from '../lore/book-owners.ts'
 import { bookSchema, personaBookSchema } from '../lore/book-schema.ts'
@@ -87,6 +88,7 @@ const auxiliarySchema =
       PRIMARY KEY(plugin,id), UNIQUE(plugin,name)
   ) STRICT;
   CREATE INDEX IF NOT EXISTS plugin_profile_usage ON plugin_profiles(plugin,length(CAST(payload AS BLOB)),id);` +
+  importReceiptSchema +
   readIndexes +
   personaCandidateSchema +
   greetingSchema +

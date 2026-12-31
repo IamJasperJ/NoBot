@@ -34,9 +34,9 @@ test('Scoped rules preserve metadata, distinguish same-name actors and reject st
   assert.deepEqual(
     api.getTavernRegexes({ type: 'all' }).map((r) => [r.scope, r.characterId]),
     [
+      ['preset', undefined],
       ['character', 'actor'],
       ['character', 'other'],
-      ['preset', undefined],
     ],
   )
   const option = { type: 'character', name: 'actor' }

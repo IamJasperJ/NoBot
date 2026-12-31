@@ -8,6 +8,7 @@ import {
   ruleLimit,
   storedRules,
 } from '../../shared/regex.ts'
+import { regexOrder } from '../../shared/regex-order.ts'
 import { joinMembers, memberFace } from '../chats/participant-store.ts'
 import type { ChatCursor } from '../chats/store.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
@@ -87,12 +88,24 @@ export function projections(db: DatabaseSync, chat: ChatCursor, scope: RegexRule
       else active.push({ ...rule, minDepth: null, maxDepth: null })
     }
   }
-  include(global.active)
-  for (const rule of rules) if (rule.enabled && rule.scope === scope) destination.push(rule)
   const cards = revision ? cardRules(db, chat, true) : []
-  for (const card of cards) include(card.active)
   const preset = presetRules(db, chat, draft)
-  if (preset) include(preset.active)
+  for (const source of regexOrder) {
+    switch (source) {
+      case 'global':
+        include(global.active)
+        break
+      case 'chat':
+        for (const rule of rules) if (rule.enabled && rule.scope === scope) destination.push(rule)
+        break
+      case 'preset':
+        if (preset) include(preset.active)
+        break
+      case 'card':
+        for (const card of cards) include(card.active)
+        break
+    }
+  }
   active.push(...destination)
   // Names, personas and rules affect earlier pages. Only depth-sensitive rules depend on new messages.
   const depthLimit = active.reduce((max, r) => Math.max(max, r.minDepth ?? 0, (r.maxDepth ?? -1) + 1), 0)

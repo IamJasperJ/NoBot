@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { fixture } from '../../web/test/fixture.mjs'
 import { configure, guideCard, reference } from './reference.mjs'
 
-test('Ordered local assignments and scoped card regex agree without mutating preview state', {
+test('Ordered local assignments and stacked preset and card regex agree without mutating preview state', {
   timeout: 150000,
 }, async (t) => {
   const host = await fixture(t)
@@ -19,10 +19,21 @@ test('Ordered local assignments and scoped card regex agree without mutating pre
     '{{setvarkey::bag::key::{{getvar::stop}}}}',
     '{{getvarindex::bag::key}}/{{getvar::visits}}/{{hasvar::route}}',
   ].join('')
+  const presetRules = [
+    { findRegex: '/token/g', replaceString: 'stage' },
+    { findRegex: '/way:/g', replaceString: 'route:', markdownOnly: true, promptOnly: true },
+  ].map((rule, index) => ({
+    id: `preset-${index}`,
+    scriptName: `Preset ${index}`,
+    placement: [2],
+    trimStrings: [],
+    substituteRegex: 0,
+    ...rule,
+  }))
   const scripts = [
-    { findRegex: '/way:(.+)/g', replaceString: 'screen:$1', markdownOnly: true, maxDepth: 0 },
-    { findRegex: '/way:(.+)/g', replaceString: 'prompt:$1', promptOnly: true, minDepth: 1 },
-    { findRegex: '/token (?<dir>.+)/g', replaceString: 'way:$<dir>', trimStrings: ['*'], minDepth: 4 },
+    { findRegex: '/route:(.+)/g', replaceString: 'screen:$1', markdownOnly: true, maxDepth: 0 },
+    { findRegex: '/route:(.+)/g', replaceString: 'prompt:$1', promptOnly: true, minDepth: 1 },
+    { findRegex: '/stage (?<dir>.+)/g', replaceString: 'way:$<dir>', trimStrings: ['*'], minDepth: 4 },
   ].map((rule, index) => ({
     id: String(index),
     scriptName: `Step ${index}`,
@@ -32,11 +43,19 @@ test('Ordered local assignments and scoped card regex agree without mutating pre
     ...rule,
   }))
   const expected = await ref.evaluate(
-    async ({ template, scripts, text }) => {
+    async ({ template, scripts, presetRules, text }) => {
       const ctx = window.SillyTavern.getContext()
       const { extension_settings } = await import('/scripts/extensions.js')
       const { getRegexedString, regex_placement } = await import('/scripts/extensions/regex/engine.js')
-      extension_settings.regex = scripts
+      const s = await import('/script.js')
+      const engine = await import('/scripts/extensions/regex/engine.js')
+      const { getPresetManager } = await import('/scripts/preset-manager.js')
+      const character = s.characters[s.this_chid]
+      character.data.extensions.regex_scripts = scripts
+      extension_settings.character_allowed_regex = [character.avatar]
+      extension_settings.preset_allowed_regex = { [engine.getCurrentPresetAPI()]: [engine.getCurrentPresetName()] }
+      getPresetManager().getPresetList().settings.extensions = { regex_scripts: presetRules }
+      extension_settings.regex = []
       const source = regex_placement.AI_OUTPUT
       const stored = getRegexedString(text, source)
       return {
@@ -45,12 +64,16 @@ test('Ordered local assignments and scoped card regex agree without mutating pre
         prompt: getRegexedString(stored, source, { isPrompt: true, depth: 1 }),
       }
     },
-    { template, scripts, text: card.data.first_mes },
+    { template, scripts, presetRules, text: card.data.first_mes },
   )
+  assert.equal(expected.display, 'screen:north')
+  assert.equal(expected.prompt, 'prompt:north')
   const { post } = host
   card.data.extensions.regex_scripts = scripts
   const actor = await post('/characters/import', card)
-  const preset = await post('/prompt-presets/import', { source: { main_prompt: template } })
+  const preset = await post('/prompt-presets/import', {
+    source: { main_prompt: template, extensions: { regex_scripts: presetRules } },
+  })
   const chat = await post('/worlds/1/chats', {
     roster: { actors: [actor.id], muted: [] },
     options: { model: 'compatible/test', promptPreset: preset.id },

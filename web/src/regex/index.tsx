@@ -239,7 +239,7 @@ function Rules({ path, props }: { path: string; props: PanelProps }) {
           {t(
             data.paused
               ? '正则已暂停。已选规则会保留，重新开启后生效。'
-              : '先处理源文本，再处理显示或上下文。每阶段按账号全局、会话、角色卡、预设顺序执行。',
+              : '先处理源文本，再处理显示或上下文。每阶段按账号全局、会话、预设、角色卡顺序执行。',
           )}
         </small>
         {global.error && <small role="alert">{global.error.message}</small>}

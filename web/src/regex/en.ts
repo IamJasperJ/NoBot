@@ -1,8 +1,8 @@
 export const regexEn = {
   账号全局正则: 'Account-wide regex rules',
   '这些规则适用于此账号的所有会话。': 'These rules apply to every chat in this account.',
-  '先处理源文本，再处理显示或上下文。每阶段按账号全局、会话、角色卡、预设顺序执行。':
-    'Source rules run before display or context rules. Each stage uses account, chat, character and preset order.',
+  '先处理源文本，再处理显示或上下文。每阶段按账号全局、会话、预设、角色卡顺序执行。':
+    'Source rules run before display or context rules. Each stage uses account, chat, preset and character order.',
   从捕获内容中移除: 'Remove from captured text',
   原预设的编辑触发标记: 'Original preset runOnEdit flag',
   '编辑触发标记只影响源文本规则。显示和上下文规则始终按当前配置执行，消息原文不变。':

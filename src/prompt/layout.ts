@@ -28,6 +28,10 @@ interface Placement {
   tokens: number
 }
 type PreparedBlock = Block & { lines: OutgoingMessage[]; cost: number }
+type Injection = { members: PreparedBlock[]; lines: OutgoingMessage[]; cost: number }
+type DepthSlot = { full: Injection; fixed?: Injection }
+type DepthPlan = Map<number, DepthSlot[]>
+const reserved = (b: Block) => b.required || b.reserve
 
 // Always reserve pending tool exchanges as a unit; only visible dialogue can be trimmed.
 function* allocate(
@@ -37,9 +41,10 @@ function* allocate(
   blocks: PreparedBlock[],
   budget: Limits,
   meter: TokenMeter | undefined,
-  structured: boolean,
+  slots: DepthPlan | undefined,
   omitted: ReadonlySet<number>,
 ) {
+  const structured = !!slots
   const chosen = new Set<Block>()
   let left = budget.available
   function reserve(name: string, amount: number) {
@@ -59,37 +64,66 @@ function* allocate(
   )
     reserve('system', yield* countMessage(system, meter))
   reserve('tools', pendingCost)
-  for (const b of blocks)
-    if (b.required || b.reserve) {
+  // In chat completions each depth slot counts exactly as it will be sent,
+  // including the shared framing of same-depth, same-role instructions.
+  const optional: PreparedBlock[] = []
+  for (const b of blocks) {
+    if (structured && typeof b.placement === 'number') continue
+    if (reserved(b)) {
       reserve(b.label || b.id, b.cost)
       chosen.add(b)
-    }
-  const optional = blocks
-    .filter((b) => !chosen.has(b))
-    .sort((a, b) => b.priority - a.priority || (b.lorePriority ?? 0) - (a.lorePriority ?? 0))
-  function fit(b: PreparedBlock) {
-    const size = b.cost
-    if (size <= left) {
-      chosen.add(b)
-      left -= size
-    }
+    } else optional.push(b)
   }
-  // Reserve the current input before fitting pinned examples, lore, and other high-priority blocks.
-  // Preserve entire turns on single-system protocols and individual messages on structured ones.
+  if (slots)
+    for (const group of slots.values())
+      for (const { fixed } of group) {
+        if (!fixed) continue
+        const b = fixed.members[0]!
+        reserve(b.label || b.id, fixed.cost)
+        for (const member of fixed.members) chosen.add(member)
+      }
+  optional.sort((a, b) => b.priority - a.priority || (b.lorePriority ?? 0) - (a.lorePriority ?? 0))
+  // A later example may rely on the opening dialogue. Never skip an
+  // unaffordable example to send only its shorter successors.
+  let examplesFit = true
+  function fit(b: PreparedBlock) {
+    if (b.example && !examplesFit) return
+    if (b.cost <= left) {
+      chosen.add(b)
+      left -= b.cost
+    } else if (b.example) examplesFit = false
+  }
+  function includeSlots(index: number) {
+    const group = slots?.get(index)
+    if (!group) return true
+    for (let i = group.length - 1; i >= 0; i--) {
+      const { full, fixed } = group[i]!
+      if (full === fixed) continue
+      const cost = full.cost - (fixed?.cost ?? 0)
+      if (cost > left) return false
+      left -= cost
+      for (const b of full.members) chosen.add(b)
+    }
+    return true
+  }
+  // Always protect the newest input (or whole turn on single-system protocols).
+  // Older dialogue and interleaved depth slots then share a single suffix cutoff.
   let historyCost = 0
   let remainingImages = 12
   let start = history.length
+  if (!start) for (const b of optional) if (b.priority >= 75) fit(b)
   while (start > 0) {
     let from = start
     let amount = 0
     let images = 0
+    // Filtered messages have no cost but still delimit adjacent injection slots.
     do {
       const m = history[--from]!
       if (omitted.has(from)) continue
       amount += yield* countMessage(m, meter)
       images += imageRefs(m)?.length ?? 0
-      if (structured || m.role === 'user') break
-    } while (from > 0)
+      if (m.role === 'user') break
+    } while (!structured && from > 0)
     if (start === history.length) {
       reserve('chatHistory', amount)
       for (const b of optional) if (b.priority >= 75) fit(b)
@@ -98,8 +132,11 @@ function* allocate(
     historyCost += amount
     remainingImages -= images
     start = from
+    if (start === history.length - 1 && !includeSlots(history.length)) break
+    if (!includeSlots(start)) break
   }
-  for (const b of optional) if (b.priority < 75 || !history.length) fit(b)
+  if (!history.length) includeSlots(0)
+  for (const b of optional) if (b.priority < 75) fit(b)
   return { chosen, start, historyCost }
 }
 
@@ -143,33 +180,48 @@ function place(blocks: PreparedBlock[], length: number, structured: boolean, con
   return { before, after, depth }
 }
 
-// Combine only injections sharing the same depth, order and role. Keep every source for reports and variables.
-function emitDepth(
-  group: PreparedBlock[],
-  policy: PromptPolicy,
-  emit: (b: PreparedBlock, joined?: Block[], combined?: OutgoingMessage[]) => void,
-) {
-  for (let i = 0; i < group.length; ) {
-    const block = group[i++]!
-    const start = i
-    if (policy.structured) {
+// Keep original blocks for permission checks, receipts and timers. Mixed
+// slots can shed optional text without removing a required persona or injection.
+function injection(members: PreparedBlock[], policy: PromptPolicy): Injection {
+  const first = members[0]!
+  if (members.length === 1 && first.text === first.text.trim()) return { members, lines: first.lines, cost: first.cost }
+  const text = members
+    .map((b) => b.text)
+    .join('\n')
+    .trim()
+  return { members, lines: text ? blockMessages({ ...first, text }, policy) : [], cost: 0 }
+}
+
+function* prepareSlots(depth: Map<number, PreparedBlock[]>, policy: PromptPolicy, meter?: TokenMeter) {
+  const slots: DepthPlan = new Map()
+  const pending: Injection[] = []
+  for (const [index, group] of [...depth].sort(([a], [b]) => a - b)) {
+    const list: DepthSlot[] = []
+    for (let i = 0; i < group.length; ) {
+      const start = i
+      const block = group[i++]!
       while (i < group.length) {
         const next = group[i]!
         if (next.placement !== block.placement || next.order !== block.order || next.role !== block.role) break
         i++
       }
+      const members = group.slice(start, i)
+      const mandatory = members.filter(reserved)
+      const full = injection(members, policy)
+      const fixed =
+        mandatory.length === members.length ? full : mandatory.length ? injection(mandatory, policy) : undefined
+      list.push({ full, fixed })
+      if (!full.cost) pending.push(full)
+      if (fixed && fixed !== full && !fixed.cost) pending.push(fixed)
     }
-    const joined = group.slice(start, i)
-    if (!policy.structured || (!joined.length && block.text === block.text.trim())) {
-      emit(block)
-      continue
-    }
-    const text = [block, ...joined]
-      .map((b) => b.text)
-      .join('\n')
-      .trim()
-    if (text) emit(block, joined, blockMessages({ ...block, text }, policy))
+    slots.set(index, list)
   }
+  yield* prefetchMessages(
+    pending.flatMap((slot) => slot.lines),
+    meter,
+  )
+  for (const row of pending) for (const line of row.lines) row.cost += yield* countMessage(line, meter)
+  return slots
 }
 
 // Parse examples and measure static blocks once. Only the available history budget changes on tool rounds.
@@ -203,6 +255,8 @@ export function* layoutSteps(
     } else cost = (yield* countText(block.text, meter)) + 24
     prepared.push({ ...block, lines, cost })
   }
+  const layout = policy.structured ? place(prepared, history.length, true, continuation) : undefined
+  const slots = layout ? yield* prepareSlots(layout.depth, policy, meter) : undefined
   const continuationCost = continuation ? yield* countMessage(continuation, meter) : 0
   return function* pack(pending: Message[]) {
     const pendingCost = pending.reduce((n, m) => n + messageCost(m), 0)
@@ -213,36 +267,64 @@ export function* layoutSteps(
       prepared,
       budget,
       meter,
-      policy.structured,
+      slots,
       omitted,
     )
     const selected = prepared.filter((b) => chosen.has(b))
     // Attribute lore injections and chat markers to their editable parent block before merging messages.
     const blockTokens: Record<string, number> = Object.create(null)
     for (const b of selected) {
+      if (slots && typeof b.placement === 'number') continue
       const key = b.owner ?? b.id
       blockTokens[key] = (blockTokens[key] ?? 0) + b.cost
     }
     blockTokens.chatHistory = (blockTokens.chatHistory ?? 0) + historyCost + continuationCost
-    const { before, after, depth } = place(selected, history.length - start, policy.structured, continuation)
+    const { before, after, depth } = layout ?? place(selected, history.length - start, false)
     const lines: PromptPiece[] = []
     function emit(block: PreparedBlock, joined?: Block[], combined?: OutgoingMessage[]) {
       for (const message of combined ?? block.lines)
         lines.push({ message, block, joined, origin: combined ? block.lines[0] : undefined })
     }
-    for (const block of before) emit(block)
+    for (const block of before) if (chosen.has(block)) emit(block)
+    function emitSlots(group: DepthSlot[]) {
+      for (const { full, fixed } of group) {
+        const row = full.members.every((b) => chosen.has(b)) ? full : fixed
+        if (!row) continue
+        // Split one measured charge among its sources, without rounding each share independently.
+        const total = row.members.reduce((sum, b) => sum + b.cost, 0)
+        let weight = 0
+        let billed = 0
+        for (const b of row.members) {
+          const key = b.owner ?? b.id
+          weight += b.cost
+          const amount = total ? Math.round((row.cost * weight) / total) : 0
+          blockTokens[key] = (blockTokens[key] ?? 0) + amount - billed
+          billed = amount
+        }
+        const [first, ...joined] = row.members
+        emit(first!, joined, row.lines)
+      }
+    }
+    // Required injections that precede the retained window sit at its leading edge.
+    if (slots && start)
+      for (const [index, group] of slots) {
+        if (index >= start) break
+        emitSlots(group)
+      }
+
     // Keep the original slots for depth injections even if a script removed
     // some public lines from the request. Removed lines consume no token budget.
     let filteredMessages = 0
     for (let i = start; i <= history.length; i++) {
-      const group = depth.get(i - start)
-      if (group) emitDepth(group, policy, emit)
+      const group = slots?.get(i)
+      if (group) emitSlots(group)
+      else if (!slots) for (const b of depth.get(i - start) ?? []) emit(b)
       if (omitted.has(i)) filteredMessages++
       else if (i < history.length) lines.push({ message: history[i]!, historyIndex: i })
     }
-    for (const block of after) if (block.id !== 'continueNudge') emit(block)
+    for (const block of after) if (chosen.has(block) && block.id !== 'continueNudge') emit(block)
     if (continuation) lines.push({ message: continuation, historyIndex: history.length })
-    for (const block of after) if (block.id === 'continueNudge') emit(block)
+    for (const block of after) if (chosen.has(block) && block.id === 'continueNudge') emit(block)
     const pieces = policy.squash ? squashSystem(lines) : lines
     const final = projection ? yield* projection(pieces) : pieces
     const filtered = new Set(omitted)

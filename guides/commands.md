@@ -142,6 +142,6 @@
 
 [命令计划](../src/play/program-plan.ts) 负责结构和权限校验，[控制流](../src/play/program-flow.ts) 负责作用域、分支和执行限制，[执行器](../src/play/program.ts) 负责当前会话的读写。Bridge 将酒馆语法翻译为这些操作。主程序无需加载酒馆解析器即可运行[原生测试](../test/program.test.ts)。
 
-安装项目依赖和 Playwright 的 Chromium 后，可用 `npm run test:parity` 对照普通聊天、静默生成、多候选流式回复、编辑正则、公开推理、人设注入与关联、自动备选过滤、附件顺序和外部聊天格式。还会核对提示块顺序、开启及关闭预填后的续写、世界书的递归与预算边界、变量的求值顺序、停止字符串与脚本事件顺序。命令对照使用 `npm run test:parity:commands`。两者需要一份安装好依赖的独立 SillyTavern 1.20.2，默认目录为 `reference/package`，可通过 `ST_REFERENCE_DIR` 指定。命令对照还需要 Bridge，默认目录为 `plugins/tavern-bridge`，可通过 `NOBOT_BRIDGE_DIR` 指定。
+安装项目依赖和 Playwright 的 Chromium 后，可用 `npm run test:parity` 对照普通聊天、静默生成、多候选流式回复、编辑正则、公开推理、人设注入与关联、自动备选过滤、附件顺序和外部聊天格式。还会核对角色卡和预设同时启用时的正则顺序、上下文紧张时的深度提示和示例裁剪、提示块顺序、开启及关闭预填后的续写、世界书的递归与预算边界、变量的求值顺序、停止字符串与脚本事件顺序。命令对照使用 `npm run test:parity:commands`。两者需要一份安装好依赖的独立 SillyTavern 1.20.2，默认目录为 `reference/package`，可通过 `ST_REFERENCE_DIR` 指定。命令对照还需要 Bridge，默认目录为 `plugins/tavern-bridge`，可通过 `NOBOT_BRIDGE_DIR` 指定。
 
 [命令对照用例](../test/parity/commands.mjs) 在两个宿主上执行相同命令，比较返回值与执行后的会话变量。测试使用临时账号、合成角色和本地模拟模型，无需真实模型密钥。通过这些用例只代表已覆盖的行为一致。

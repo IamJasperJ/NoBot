@@ -4,6 +4,8 @@ import { test } from 'node:test'
 import { presetRunnerId } from '../shared/plugins.ts'
 import { ChatStore } from '../src/chats/store.ts'
 import { registerScripts } from '../src/plugins/scripts.ts'
+import { importPreset } from '../src/prompt/import.ts'
+import { ChatSession } from '../src/runtime/session.ts'
 import { createWorkspace } from '../src/server/workspace.ts'
 
 const row = {
@@ -100,4 +102,53 @@ test('Global rules project across chats in one account and invalidate previews a
   store.regex.setPaused(chat, 1, true)
   assert.equal(store.regex.context(chat).length, 0)
   assert.equal(store.regex.context(second).length, 1)
+})
+
+test('Source and destination phases share preset-before-card ordering while local rules stay chat scoped', async (t) => {
+  const store = new ChatStore(new DatabaseSync(':memory:'))
+  t.after(() => store.close())
+  const transform = (from: string, to: string, destination = false) => ({
+    placement: [2],
+    scriptName: from,
+    findRegex: from,
+    replaceString: to,
+    markdownOnly: destination,
+    promptOnly: destination,
+  })
+  const actor = store.characters.create({
+    name: 'Reader',
+    greeting: 'start',
+    extensions: { regex_scripts: [transform('presetSource', 'blue'), transform('presetOutput', 'gold', true)] },
+  })
+  const { preset } = importPreset({
+    main_prompt: 'Story',
+    extensions: { regex_scripts: [transform('start', 'presetSource'), transform('local', 'presetOutput', true)] },
+  })
+  const saved = store.prompts.create(preset)
+  const chat = store.start(1, { actors: [actor.id], muted: [] }, { promptPreset: saved.id })
+  store.regex.replaceGlobal({ revision: 0, rules: [row] })
+  const selection = store.regex.cardSelection(chat)
+  let state = store.regex.selectCard(chat, selection.revision, actor.id, selection.cards[0]!.fingerprint, [0, 1])
+  for (const scope of ['display', 'context'] as const)
+    state = store.regex.change(chat, state.revision, undefined, {
+      name: 'Local',
+      scope,
+      role: 'assistant',
+      pattern: 'green',
+      flags: '',
+      replacement: 'local',
+      priority: 1,
+      enabled: true,
+    })
+  const read = () => store.timeline.page(chat)[0]!
+  const preview = async () =>
+    (await new ChatSession(store, chat).previewAsync('compatible/test', { type: 'ask', text: 'Next' })).messages.find(
+      (m) => m.role === 'assistant',
+    )?.content
+  assert.equal(read().content, 'start')
+  assert.equal(read().displayContent, 'gold')
+  assert.equal(await preview(), 'gold')
+  store.regex.selectPreset(chat, state.revision, saved.id, state.preset!.fingerprint, [])
+  assert.equal(read().displayContent, undefined)
+  assert.equal(await preview(), 'start')
 })

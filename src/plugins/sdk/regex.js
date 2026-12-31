@@ -1,6 +1,8 @@
+import { regexOrder } from '../../../shared/regex-order.ts'
 import { equal } from './utilities.js'
 
 const resources = { global: 'globalRegex', character: 'characterRegex', preset: 'regex' }
+const scopesInOrder = regexOrder.filter((s) => s !== 'chat').map((s) => (s === 'card' ? 'character' : s))
 function external(rule) {
   const has = (code, source) => rule.placements?.includes(code) ?? rule.sources.includes(source)
   return {
@@ -52,7 +54,7 @@ export function regexApi({ read, write, can }) {
     const enabled = options.enable_state ?? 'all'
     if (!['all', 'enabled', 'disabled'].includes(enabled)) throw Error('Invalid regex filter')
     const all = type === 'all'
-    const scopes = all ? Object.keys(resources).filter((scope) => can(`${resources[scope]}.read`)) : [type]
+    const scopes = all ? scopesInOrder.filter((scope) => can(`${resources[scope]}.read`)) : [type]
     const rows = scopes.flatMap((scope) => {
       if (all && scope === 'character' && !options.name) {
         return read(resources.character).cards.flatMap((card) =>

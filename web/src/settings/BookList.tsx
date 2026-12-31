@@ -4,6 +4,7 @@ import type { BookLibrary } from '../../../src/lore/books.ts'
 import { type PanelProps, request, useAction, useData } from '../api.ts'
 import { Icon } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
+import { BookConflict } from './BookConflict.tsx'
 import { Drawer } from './controls.tsx'
 
 export type Book = ReturnType<BookLibrary['list']>[number]
@@ -80,10 +81,10 @@ export function CardBudget({
 }) {
   const t = useT()
   const { pending, run } = useAction(props, 'books')
-  const [draft, edit] = useState<{ value: string; revision: number }>()
+  const [draft, edit] = useState<{ value: string; revision: number; original: string }>()
   const value = draft?.value ?? String(book.cardBudget ?? '')
   const stale = !!draft && draft.revision !== book.revision
-  const set = (value: string) => edit({ value, revision: book.revision })
+  const set = (value: string) => edit({ value, revision: book.revision, original: String(book.cardBudget ?? '') })
   const actor = props.world.cast.find((c) => c.id === book.cardId)
   return (
     <section className="stack card-budget">
@@ -134,9 +135,14 @@ export function CardBudget({
           {t('原卡预算')} {book.originalBudget ?? t('未设置')} · {t('留空仅受预设总预算限制，0 不分配预算。')}
         </small>
         {stale && (
-          <button type="button" onClick={() => edit(undefined)}>
-            {t('世界书已更新，重新读取预算')}
-          </button>
+          <BookConflict
+            key={book.revision}
+            disabled={disabled || pending}
+            base={{ budget: draft.original }}
+            draft={{ budget: value }}
+            latest={{ budget: String(book.cardBudget ?? '') }}
+            apply={(next) => set(next.budget)}
+          />
         )}
       </form>
     </section>

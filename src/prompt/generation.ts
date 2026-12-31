@@ -142,7 +142,8 @@ export function generationCapabilities(model: ResolvedModel) {
     extendedSampling: compatibility.sampling !== 'omit' && optional.some((key) => extendedFields.has(key)),
     contextWindow: model.contextWindow,
     maxTokens: model.maxTokens,
-    reasoning: model.reasoning,
+    // Unknown compatible routes pass preset controls through. An empty level set explicitly disables them.
+    reasoning: model.provider === 'compatible' && !model.reasoning && !compatibility.efforts ? null : model.reasoning,
     reasoningLevels:
       model.provider === 'compatible'
         ? compatibility.efforts

@@ -8,6 +8,7 @@ import { useConfirm } from '../Confirm.tsx'
 import { Icon, IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
 import { usePreset } from '../queries/presets.ts'
+import { BookConflict } from './BookConflict.tsx'
 import { CurrentBooks } from './BookList.tsx'
 import { Books } from './Books.tsx'
 import { Toggle, useDraft } from './controls.tsx'
@@ -61,7 +62,9 @@ function Book({ path, scope, props }: { path: string; scope: string; props: Pane
   const [shared, share] = useState(!chat)
   const sharing = !!chat && !world.rules.isDefault
   const needsChat = !chat && world.rules.isDefault
-  const disabled = pending || busy || needsChat
+  const current = draft?.original ? data?.find((item) => item.id === draft.original?.id) : undefined
+  const stale = !!draft?.original && draft.original.updatedAt !== current?.updatedAt
+  const disabled = pending || busy || needsChat || stale
   const titleOf = (item: StoredEntry) => item.title || item.keys[0] || t('未命名条目')
   const edit = (item: StoredEntry) => set({ original: item, shared: item.chatId === null, entry: fields(item) })
   const matches = useMemo(() => {
@@ -80,7 +83,7 @@ function Book({ path, scope, props }: { path: string; scope: string; props: Pane
   const change = (item: StoredEntry, entry?: Partial<LoreEntry>) =>
     request(`${path}/${item.id}`, entry ? 'PATCH' : 'DELETE', { updatedAt: item.updatedAt, entry })
   function save() {
-    if (!draft) return
+    if (!draft || disabled) return
     const { original, entry } = draft
     if (entry.position === 'outlet' && !entry.outletName?.trim()) return notify(t('请填写出口名称。'), 'warning')
     run(async () => {
@@ -150,7 +153,21 @@ function Book({ path, scope, props }: { path: string; scope: string; props: Pane
             {t('保存')}
           </button>
         </div>
-        <fieldset className="stack" disabled={pending}>
+        {stale &&
+          original &&
+          (current ? (
+            <BookConflict<Partial<LoreEntry>>
+              key={current.updatedAt}
+              base={fields(original)}
+              draft={entry}
+              latest={fields(current)}
+              disabled={pending || busy || isFetching}
+              apply={(next) => set({ ...draft, original: current, entry: next })}
+            />
+          ) : (
+            <small role="alert">{t(isFetching ? '加载中…' : '原内容已不可用，草稿已保留。')}</small>
+          ))}
+        <fieldset className="stack" disabled={pending || stale}>
           {!original && sharing ? (
             <Toggle
               label={t('共享到当前世界')}

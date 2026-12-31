@@ -187,7 +187,7 @@ test('Embedded PNG assets stay portable without leaking card metadata into the a
   const source = textChunk(png, 'ccv3', JSON.stringify(payload))
   assert.throws(() => store.images.import(source), { code: 'INVALID_CHARACTER_CARD' })
   const card = store.images.import(textChunk(source, 'chara-ext-asset_:Face/HAPPY.png', 'pixel'))
-  assert.equal(exportCard(card).data.assets?.[0]?.uri, 'data:image/png;base64,cGl4ZWw=')
+  assert.equal(exportCard(card).data.assets?.[0]?.uri, 'data:application/octet-stream;base64,cGl4ZWw=')
   assert.ok(!store.images.get(card.avatar!.split('/').at(-1)!).body.includes('HAPPY'))
 })
 

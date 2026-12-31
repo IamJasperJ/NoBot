@@ -99,20 +99,20 @@ export interface Endpoint extends RequestFields {
   maxTokens: number
 }
 
-// Normalize only known OpenAI paths, preserving custom proxy prefixes.
-export function endpointBase(value: string, saved?: string) {
+// Validate before normalizing. Native adapters own their paths, including an empty prefix.
+export function providerAddress(value: string) {
   const text = value.trim()
-  if (!/^https?:\/\//i.test(text) || !URL.canParse(text)) return null
-  if (text === saved) return saved
+  if (!/^https?:\/\//i.test(text) || /[?#\\\p{Cc}]/u.test(text) || !URL.canParse(text)) return null
   const url = new URL(text)
-  if (
-    !['https:', 'http:'].includes(url.protocol) ||
-    url.username ||
-    url.password ||
-    text.includes('?') ||
-    text.includes('#')
-  )
-    return null
+  if (url.username || url.password) return null
+  return url
+}
+
+// A saved proxy prefix may itself end in /models. Strip the operation only on new input.
+export function endpointBase(value: string, saved?: string) {
+  const url = providerAddress(value)
+  if (!url) return null
+  if (value.trim() === saved) return saved
   const prefix = url.pathname.replace(/\/+$/, '').replace(/\/(chat\/completions|models)$/, '')
   return url.origin + (prefix || (url.pathname === '/' ? '/v1' : ''))
 }

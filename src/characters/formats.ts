@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { maxUploadBytes } from '../../shared/images.ts'
 import { DomainError } from '../i18n/index.ts'
 import { type CardArchive, invalidArchive, readArchive } from './archive.ts'
+import { assetUri } from './media.ts'
 
 const record = z.record(z.string(), z.unknown())
 const ref = z.string().min(1).max(1024)
@@ -126,8 +127,6 @@ function embed(archive: CardArchive, raw: unknown) {
     .max(512)
     .parse(data.assets ?? [])
   let size = Buffer.byteLength(JSON.stringify(source))
-  let avatar: Buffer | undefined
-  let main = false
   for (const asset of assets) {
     const file = uri.exec(asset.uri)?.[1]
     if (!file) continue
@@ -136,32 +135,22 @@ function embed(archive: CardArchive, raw: unknown) {
     const ext = (asset.ext || posix.extname(file)).replace(/^\./, '').toLowerCase()
     if (!ext) invalidArchive()
     asset.ext = ext
-    const type = ext === 'jpg' ? 'jpeg' : ext
-    const mime = ['png', 'gif', 'webp', 'jpeg', 'avif'].includes(type) ? `image/${type}` : 'application/octet-stream'
     size += Math.ceil(bytes.length / 3) * 4
     if (size > maxUploadBytes) throw new DomainError('CARD_ARCHIVE_LIMIT')
-    asset.uri = `data:${mime};base64,${bytes.toString('base64')}`
-    const icon = asset.name.toLowerCase() === 'main'
-    if (asset.type.toLowerCase() === 'icon' && (!avatar || (!main && icon))) {
-      avatar = bytes
-      main = icon
-    }
+    asset.uri = assetUri(ext, bytes)
   }
   if (assets.length) {
     source.spec = 'chara_card_v3'
     source.spec_version = '3.0'
     data.assets = assets
   }
-  if (source.spec === 'chara_card_v3') data.group_only_greetings ??= []
-  return { raw: { ...source, data }, avatar }
+  return { ...source, data }
 }
 
 export function archiveDefinitions(input: Buffer) {
   const archive = readArchive(input)
   const sources = archive.has('card.json') ? [() => archive.json('card.json')] : byaf(archive)
-  return sources.map(
-    (get) => (preview: boolean) => (preview ? { raw: get(), avatar: undefined } : embed(archive, get())),
-  )
+  return sources.map((get) => (preview: boolean) => (preview ? get() : embed(archive, get())))
 }
 
 export function readDocument(text: string): unknown {
@@ -170,7 +159,7 @@ export function readDocument(text: string): unknown {
     try {
       return JSON.parse(value)
     } catch {
-      throw new DomainError('CARD_READ_FAILED')
+      // YAML flow collections and JSON share the same opening delimiters.
     }
   }
   try {
@@ -182,9 +171,7 @@ export function readDocument(text: string): unknown {
       resolveKnownTags: false,
     })
     if (doc.errors.length || doc.warnings.length) throw new DomainError('CARD_YAML_INVALID')
-    const card = record.parse(doc.toJS({ maxAliasCount: 0 }))
-    if (card.description === undefined && card.context !== undefined) card.description = card.context
-    return card
+    return record.parse(doc.toJS({ maxAliasCount: 0 }))
   } catch {
     throw new DomainError('CARD_YAML_INVALID')
   }

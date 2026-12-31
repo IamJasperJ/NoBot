@@ -50,7 +50,7 @@ async function library(t, customWorld = false, embedded = false) {
     await pane.getByRole('button', { name: '新建世界书' }).waitFor()
   }
   await open()
-  return { page, pane, card, get, post, list, preview, click, field, row, link, worldLink, other, open }
+  return { page, pane, card, chat, get, post, list, preview, click, field, row, link, worldLink, other, open }
 }
 
 async function createBook({ click, field, pane, row, link }) {
@@ -265,10 +265,13 @@ test('V3 import reports skipped entries, paginates and searches, and exports ind
   const [saved] = await list()
   await post(`/worlds/1/books/${saved.id}`, { revision: saved.revision, name: '新版手册', description: '' }, 'PATCH')
   await click('保存')
-  await pane.getByText('世界书已更新，请取消后重新打开。').waitFor()
+  await pane.getByText('世界书已更新，草稿已保留。').waitFor()
   assert.equal(await field('条目内容').inputValue(), 'local edit')
-  await click('取消')
-  await row('Body-37').waitFor()
+  await click('合并到草稿')
+  assert.equal(await field('条目内容').inputValue(), 'local edit')
+  await click('保存')
+  await row('local edit').waitFor()
+  assert.equal((await list())[0].name, '新版手册')
 })
 
 test('An embedded book opens directly, saves its token limit and edits the library without mutating the card', async (t) => {
@@ -370,4 +373,75 @@ test('World Info downloads top-level entries only after reviewing losses and all
   await page.getByText('世界书已被修改，请刷新后重试。').waitFor()
   assert.equal(downloads.length, 1)
   assert.deepEqual(sent, [`/api${path}/export`, `/api${path}/export/check`])
+})
+
+test('Entry conflicts require an explicit field choice and another save against the latest revision', async (t) => {
+  const ui = await library(t)
+  const { pane, click, field, row, get, post, list, page } = ui
+  await createBook(ui)
+  const [book] = await list()
+  const path = `/worlds/1/books/${book.id}/entries`
+  const item = `${path}/${(await get(path)).entries[0].id}`
+  async function concurrent(content, title) {
+    const { entry, revision } = await get(item)
+    await post(item, { revision, entry: { ...entry, content, title } }, 'PUT')
+    await click('保存')
+    await pane.getByText('世界书已更新，草稿已保留。').waitFor()
+  }
+  await row('灯塔').click()
+  await field('条目内容').fill('Local note')
+  await concurrent('Remote note', '灯塔 2')
+  const merge = pane.getByRole('button', { name: '合并到草稿' })
+  assert.ok(await merge.isDisabled())
+  assert.ok(await pane.getByRole('button', { name: '保存', exact: true }).isDisabled())
+  await pane.getByRole('radio', { name: /我的草稿/ }).check()
+  await click('合并到草稿')
+  assert.equal(await field('条目内容').inputValue(), 'Local note')
+  assert.equal(await field('标题').inputValue(), '灯塔 2')
+  assert.equal((await get(item)).entry.content, 'Remote note')
+  await click('保存')
+  await row('Local note').waitFor()
+  await row('Local note').click()
+  await field('条目内容').fill('Another local note')
+  await concurrent('Remote again', '灯塔 3')
+  await click('加载最新版本')
+  await answer(page, '放弃当前草稿？', '取消')
+  assert.equal(await field('条目内容').inputValue(), 'Another local note')
+  await click('加载最新版本')
+  await answer(page, '放弃当前草稿？', '加载最新版本')
+  assert.equal(await field('条目内容').inputValue(), 'Remote again')
+  assert.equal(await field('标题').inputValue(), '灯塔 3')
+})
+test('A book rename can merge with a description changed elsewhere without overwriting it', async (t) => {
+  const ui = await library(t)
+  const { click, field, list, post, pane } = ui
+  await createBook(ui)
+  await click('编辑书名和说明')
+  await field('世界书名称').fill('新手记')
+  const [book] = await list()
+  await post(`/worlds/1/books/${book.id}`, { revision: book.revision, name: book.name, description: '新说明' }, 'PATCH')
+  await click('保存修改')
+  await click('合并到草稿')
+  assert.equal(await field('说明').inputValue(), '新说明')
+  assert.equal(await field('世界书名称').inputValue(), '新手记')
+  await click('保存修改')
+  await pane.getByText('新手记', { exact: true }).waitFor()
+  assert.equal((await list())[0].description, '新说明')
+})
+
+test('A scope change preserves the local text but cannot merge it into another scope', async (t) => {
+  const ui = await library(t)
+  const { chat, pane, click, field, row, list, post } = ui
+  await createBook(ui)
+  await row('灯塔').click()
+  await field('条目内容').fill('Local only')
+  const [book] = await list()
+  await post(`/worlds/1/books/${book.id}/link`, { revision: book.revision, chat: chat.id, enabled: true }, 'PUT')
+  await click('保存')
+  await pane.getByText('当前编辑范围已改变，无法合并。请复制需要保留的内容。').waitFor()
+  assert.equal(await field('条目内容').inputValue(), 'Local only')
+  assert.equal(await pane.getByRole('button', { name: '合并到草稿' }).count(), 0)
+  assert.ok(await pane.getByRole('button', { name: '保存', exact: true }).isDisabled())
+  await click('取消')
+  await row('LIGHTHOUSE_NOTE').waitFor()
 })

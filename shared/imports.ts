@@ -33,6 +33,7 @@ export interface RelatedBook {
 
 // The library needs a face and import counts, never the original book or embedded assets.
 export interface CardReceipt {
+  inactiveImages?: number
   id: string
   name: string
   avatar: string | null

@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { connectionDefaults, type Endpoint, endpointBase, protocols } from '../../shared/endpoints.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { contextWindow, forgetModels, type limitChange, maxTokens, overrideLimits } from './capabilities.ts'
+import { overridesOutput } from './compatibility.ts'
 import type { Vault } from './credentials.ts'
 import { validateEndpoint } from './network.ts'
 
@@ -12,7 +13,7 @@ const key = z
   .regex(/^[a-zA-Z][a-zA-Z0-9_.-]{0,98}$/)
   .refine((k) => !Object.hasOwn(Object.prototype, k) && k !== 'prototype')
 const protectedBody =
-  /^(?:model|messages|input|instructions|tools?|functions?|tool_choice|function_call|n|stream|store|max_tokens|max_completion_tokens|logprobs|top_logprobs|user|previous_response_id|stream_options)$/i
+  /^(?:model|messages|input|instructions|tools?|functions?|tool_choice|function_call|n|stream|store|logprobs|top_logprobs|user|previous_response_id|stream_options)$/i
 // Request bodies are public in the editor, previews and saved request diagnostics.
 function privateField(name: string) {
   const normalized = name.toLowerCase().replace(/[^a-z0-9]/g, '')
@@ -67,6 +68,9 @@ const headers = z.record(
     .regex(/^[\x20-\x7e]+$/),
 )
 export const endpointInput = requestSettings.extend({
+  // Keep previously saved settings readable so the owner can correct conflicting fields in the editor.
+  body: requestSettings.shape.body.refine((body) => !overridesOutput({ body })),
+  omit: requestSettings.shape.omit.refine((omit) => !overridesOutput({ omit })),
   name: z.string().trim().min(1).max(80),
   baseUrl: z.string().trim().min(1).max(2048),
   apiKey: z.string().trim().min(1).max(10000).optional(),
@@ -162,6 +166,7 @@ export function createEndpoints(vault: Vault, restricted: boolean) {
         params.length > 65536 ||
         (auth === 'bearer' && names.includes('authorization')) ||
         (auth === 'none' && input.apiKey) ||
+        overridesOutput(settings) ||
         settings.omit?.some((k) => Object.hasOwn(settings.body ?? {}, k))
       )
         throw new DomainError('INVALID_CUSTOM_REQUEST')

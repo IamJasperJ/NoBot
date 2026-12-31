@@ -379,7 +379,12 @@ function PresetEditor({
               </>
             )}
             <small>{t('留空沿用默认值。')}</small>
-            <Reasoning {...editor} levels={caps?.reasoningLevels} summary={caps?.supportsReasoningSummary} />
+            <Reasoning
+              {...editor}
+              levels={caps?.reasoningLevels}
+              summary={caps?.supportsReasoningSummary}
+              reasoning={caps?.reasoning}
+            />
             <hr />
             <div>
               <Toggle label={t('流式传输')} value={look.value.stream} change={(stream) => look.change({ stream })} />

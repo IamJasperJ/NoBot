@@ -1,6 +1,7 @@
 import { Worker } from 'node:worker_threads'
 import { isArchive } from '../characters/archive.ts'
 import { cardSource } from '../characters/cards.ts'
+import { png } from '../characters/media.ts'
 import type { ErrorCode } from '../i18n/en.ts'
 import { DomainError } from '../i18n/index.ts'
 
@@ -15,7 +16,12 @@ type JobResult = Decoded | { code: ErrorCode }
 
 // Bound background decoders independently of the active chats. Workers have no access to server secrets via env.
 export async function readCard(bytes: Buffer, index: number | undefined, signal: AbortSignal) {
-  if (!isArchive(bytes) && bytes.length < 64 * 1024) return decodeCard(bytes, index)
+  if (
+    bytes.length < 64 * 1024 &&
+    !isArchive(bytes) &&
+    !(bytes.subarray(0, 8).equals(png) && (bytes.includes('iTXt') || bytes.includes('zTXt')))
+  )
+    return decodeCard(bytes, index)
   const worker = new Worker(new URL('./card-worker.ts', import.meta.url), {
     workerData: { bytes, index },
     execArgv: [],

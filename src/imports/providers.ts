@@ -2,6 +2,7 @@ import { promisify } from 'node:util'
 import { gunzip } from 'node:zlib'
 import { maxUploadBytes } from '../../shared/images.ts'
 import { bookData } from '../../shared/lorebook.ts'
+import { inlineImage } from '../characters/media.ts'
 import { DomainError } from '../i18n/index.ts'
 import { type Destination, isAllowedHost, providerHosts } from './policy.ts'
 import type { RemoteFetch } from './transport.ts'
@@ -129,9 +130,11 @@ async function media(fetch: RemoteFetch, value: unknown, destination: Destinatio
 async function portrait(fetch: RemoteFetch, value: unknown, destination: Destination) {
   if (value == null || value === '' || value === 'none') return
   if (typeof value === 'string' && value.startsWith('data:')) {
-    const prefix = /^data:image\/(?:png|gif|jpeg|webp);base64,/i.exec(value)
-    if (!prefix) malformed()
-    return Buffer.from(value.slice(prefix[0].length), 'base64')
+    try {
+      return inlineImage(value)
+    } catch {
+      return malformed()
+    }
   }
   return media(fetch, value, destination)
 }

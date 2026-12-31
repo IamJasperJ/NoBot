@@ -49,6 +49,8 @@ export const completionEn = {
   '该模型不支持预设中的推理档位，可在预览提示词中查看实际请求。':
     'This model does not support the preset’s reasoning level. Open the prompt preview to see the outgoing request.',
   请求推理摘要: 'Request reasoning summary',
+  '模型未声明支持的推理档位，按预设发送。可在连接的当前模型设置中指定或省略。':
+    'This model has not declared reasoning levels. The preset applies. Override or omit these controls in the connection’s model settings.',
   开启: 'On',
   关闭: 'Off',
   助手预填: 'Assistant prefill',

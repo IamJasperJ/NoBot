@@ -6,6 +6,7 @@ import {
   type ModelInfo,
   type Protocol,
   type RequestAdjustment,
+  type RequestFields,
 } from '../../shared/endpoints.ts'
 
 import type { ResolvedModel } from './models.ts'
@@ -40,6 +41,32 @@ function modelName(id: string) {
 
 export function outputCaps(id: string) {
   if (/^gemini-4-(?:carbon|argon)(?:-|$)/.test(modelName(id))) return { stream: 65536, buffered: 32768 }
+}
+
+// Only the generation plan owns the response ceiling. A reasoning sub-budget is a separate control.
+export const outputKeys = [
+  'max_completion_tokens',
+  'max_output_tokens',
+  'max_tokens',
+  'max_new_tokens',
+  'maxCompletionTokens',
+  'maxOutputTokens',
+  'maxTokens',
+  'maxNewTokens',
+] as const
+const budgetNames = new Set(outputKeys.map((name) => name.toLowerCase()))
+const budgetField = (name: string) => budgetNames.has(name.toLowerCase())
+export function overridesOutput({ body, omit }: RequestFields) {
+  if (omit?.some(budgetField)) return true
+  if (!body) return false
+  for (const key of Object.keys(body)) {
+    if (budgetField(key)) return true
+    if (/^(?:generation_?config|config|extra_?body)$/i.test(key)) {
+      const options = record(body[key])
+      if (options && Object.keys(options).some(budgetField)) return true
+    }
+  }
+  return false
 }
 
 function defaults(name: string, protocol: ModelCompatibility['protocol']): Partial<ModelCompatibility> {
@@ -88,7 +115,8 @@ export function modelCompatibility(
 ): ModelCompatibility {
   const protocol = manual?.protocol ?? connection
   const base = defaults(modelName(id), protocol)
-  const levels = manual?.efforts ?? reported?.efforts ?? base.efforts
+  // A general support declaration cannot erase a known model's more precise level restrictions.
+  const levels = manual?.efforts ?? (Array.isArray(reported?.efforts) ? reported.efforts : base.efforts)
   const input = manual?.input ?? reported?.input ?? (modelName(id) === 'deepseek-v4-pro' ? 'text' : undefined)
   return {
     protocol,

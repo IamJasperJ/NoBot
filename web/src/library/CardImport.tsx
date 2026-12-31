@@ -55,7 +55,8 @@ export function useCardImport(
           if (book.skipped) details.push(`${t('已跳过条目')} ${book.skipped}`)
         }
         if (rules) details.push(`${t('内置正则')} × ${rules}`, t('在「会话菜单 → 正则规则」中启用。'))
-        notify(details.join(' · '), book?.skipped ? 'warning' : 'success')
+        if (result.inactiveImages) details.push(`${t('格式异常的图片已作为附件保留')} × ${result.inactiveImages}`)
+        notify(details.join(' · '), book?.skipped || result.inactiveImages ? 'warning' : 'success')
       } finally {
         await refresh(people)
       }

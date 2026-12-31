@@ -199,3 +199,55 @@ test('Atomic multi-message edits create one version and a rollback creates none'
   assert.deepEqual(lines(await restore(versions[0]!.id)), ['Hello', 'first', 'first!'])
   assert.deepEqual(lines(current), ['Hi again', 'first', 'Updated'])
 })
+
+test('Snapshot format is explicit and legacy collection strings restore without rewriting the archive', async (t) => {
+  const { store, db, first, save, restore, lines } = setup(t)
+  const original = store.variables.update(save(first, 'Choice'), { characterId: null, name: 'hp', value: '7' })
+  const version = store.saveVersion(original)
+  const read = () => String(db.prepare('SELECT state FROM chat_versions WHERE id=?').get(version)!.state)
+  const write = (state: unknown) =>
+    db.prepare('UPDATE chat_versions SET state=? WHERE id=?').run(JSON.stringify(state), version)
+  const data = JSON.parse(read())
+  assert.equal(data.format, 1)
+  delete data.format
+  delete data.prompts
+  delete data.injections
+  const arrays = [
+    'cast',
+    'retired',
+    'marks',
+    'summaries',
+    'variables',
+    'documents',
+    'illustrations',
+    'pictures',
+    'books',
+    'patches',
+    'events',
+    'lore',
+    'presetRegex',
+    'cardRegex',
+  ]
+  for (const key of arrays) {
+    assert.ok(Array.isArray(data[key]), key)
+    data[key] = JSON.stringify(data[key])
+  }
+  write(data)
+  const saved = read()
+  const copy = await restore(version)
+  assert.deepEqual(lines(copy), lines(original))
+  assert.equal(store.variables.values(copy, null).hp, '7')
+  assert.equal(read(), saved)
+  const before = db.prepare('SELECT count(*) n FROM chats').get()
+  for (const bad of [
+    { ...data, format: 1 },
+    { ...data, format: 2 },
+    { ...data, cast: '[{}]' },
+    { ...data, retired: 'null' },
+    { ...data, variables: '[' },
+  ]) {
+    write(bad)
+    await assert.rejects(restore(version), { code: 'INVALID_VERSION_STATE' })
+    assert.deepEqual(db.prepare('SELECT count(*) n FROM chats').get(), before)
+  }
+})

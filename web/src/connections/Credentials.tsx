@@ -25,7 +25,8 @@ export function Credentials({
   const [address, change] = useState(endpoint?.baseUrl ?? provider?.endpoint ?? '')
   const [keyEntered, keyReady] = useState(false)
   const compatible = !provider || provider.id === 'compatible'
-  const normalize = (value: string) => (compatible ? endpointBase(value, endpoint?.baseUrl) : value.trim() || undefined)
+  const normalize = (value: string) =>
+    compatible ? endpointBase(value, endpoint?.baseUrl ?? provider?.endpoint) : value.trim() || undefined
   const baseUrl = normalize(address)
   const destination = baseUrl ?? address
   const [cleared, notifyCleared] = useState(false)
@@ -43,7 +44,7 @@ export function Credentials({
       if (key) key.value = ''
       keyReady(false)
       if (provider) {
-        await request(`/providers/${provider.id}/key`, 'PUT', { baseUrl, apiKey })
+        await request(`/providers/${provider.id}/key`, 'PUT', { baseUrl: address.trim() || undefined, apiKey })
         done(provider)
         return
       }

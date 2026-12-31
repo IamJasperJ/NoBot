@@ -23,7 +23,8 @@ export function Reasoning({
   update,
   levels,
   summary,
-}: Props & { levels?: readonly string[]; summary?: boolean }) {
+  reasoning,
+}: Props & { levels?: readonly string[]; summary?: boolean; reasoning?: boolean | null }) {
   const t = useT()
   const completion = preset.completion ?? {}
   const effort = completion.reasoningEffort ?? 'auto'
@@ -46,6 +47,9 @@ export function Reasoning({
           })}
         </select>
       </label>
+      {reasoning === null && effort !== 'auto' && (
+        <small>{t('模型未声明支持的推理档位，按预设发送。可在连接的当前模型设置中指定或省略。')}</small>
+      )}
       {!supported(effort) && (
         <small role="status">
           {effort === 'none'

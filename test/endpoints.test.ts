@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
 import { type Endpoint, endpointBase } from '../shared/endpoints.ts'
 import { ChatStore } from '../src/chats/store.ts'
-import { modelRequest, redactKeys } from '../src/providers/models.ts'
+import { completionPayload } from '../src/providers/completions.ts'
+import { createVault } from '../src/providers/credentials.ts'
+import { endpointInput } from '../src/providers/endpoints.ts'
+import { createCatalog } from '../src/providers/models.ts'
 import { ChatSession } from '../src/runtime/session.ts'
 import { createWorkspace } from '../src/server/workspace.ts'
 
@@ -15,11 +21,15 @@ async function fixture(t: TestContext) {
   await once(mock, 'listening')
   const address = mock.address()
   assert.ok(address && typeof address !== 'string')
-  const service = createWorkspace(new ChatStore(new DatabaseSync(':memory:')))
+  const root = mkdtempSync(join(tmpdir(), 'nobot-providers-'))
+  const vault = createVault(root)
+  const service = createWorkspace(new ChatStore(new DatabaseSync(':memory:'), createCatalog(vault)))
   t.after(async () => {
     mock.close()
     mock.closeAllConnections()
     await service.close()
+    await vault.close()
+    rmSync(root, { recursive: true, force: true })
   })
   async function api(path: string, method: string, body?: unknown, expected = 200) {
     const res = await service.app.request(`http://localhost/api${path}`, {
@@ -53,6 +63,127 @@ test('Endpoint URLs accept full completion paths and keep reverse proxy prefixes
     'https://example.org/#key',
   ])
     assert.equal(endpointBase(invalid), null)
+})
+
+test('Compatible API keys normalize the operation once for discovery and actual requests', async (t) => {
+  const { api, mock, host, store } = await fixture(t)
+  const calls: string[] = []
+  mock.on('request', (req, res) => {
+    calls.push(req.url!)
+    if (req.method === 'GET') return res.end(JSON.stringify({ data: [{ id: 'sample' }] }))
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.end(
+      'data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+    )
+  })
+  const key = '/providers/compatible/key'
+  for (const [address, base] of [
+    ['/v1/chat/completions/', '/v1'],
+    ['/v1/models', '/v1'],
+    ['/chat/completions', ''],
+    ['/edge/models/chat/completions', '/edge/models'],
+  ] as const) {
+    await api(key, 'PUT', { baseUrl: host + address, apiKey: 'sk-test-value' })
+    assert.equal((await store.catalog.providerConfig('compatible')).baseUrl, host + base)
+    await api(key, 'PUT', { baseUrl: host + base, apiKey: 'sk-test-rotated' })
+    await api('/providers/compatible/models', 'POST')
+    await new ChatSession(store, store.start(1, { actors: [], muted: [] })).ask('compatible/sample', 'hi')
+    assert.deepEqual(calls.splice(0), [`${base}/models`, `${base}/chat/completions`])
+  }
+  for (const suffix of ['?', '#', '?query', '/models#secret'])
+    await api(key, 'PUT', { baseUrl: host + suffix, apiKey: 'sk-test-value' }, 400)
+  await api('/providers/anthropic/key', 'PUT', { baseUrl: `${host}/models`, apiKey: 'sk-test-native' })
+  assert.equal((await store.catalog.providerConfig('anthropic')).baseUrl, `${host}/models`)
+})
+
+test('Output length aliases cannot bypass the shared request budget or mask the active field', async (t) => {
+  const { api, host, store } = await fixture(t)
+  const base = { name: 'Budget', auth: 'none' as const, baseUrl: host, contextWindow: 4096, maxTokens: 512 }
+  for (const name of [
+    'max_tokens',
+    'maxTokens',
+    'maxCompletionTokens',
+    'max_completion_tokens',
+    'max_output_tokens',
+    'maxOutputTokens',
+    'MAX_OUTPUT_TOKENS',
+    'max_new_tokens',
+  ]) {
+    for (const fields of [{ body: { [name]: 1 } }, { omit: [name] }]) {
+      assert.equal(endpointInput.safeParse({ ...base, ...fields }).success, false)
+      assert.throws(() => completionPayload({ max_tokens: 512 }, fields), { code: 'INVALID_CUSTOM_REQUEST' })
+    }
+  }
+  for (const key of ['generationConfig', 'generation_config', 'config', 'extra_body']) {
+    await api('/endpoints', 'POST', { ...base, body: { [key]: { maxOutputTokens: 10 } } }, 400)
+  }
+  await assert.rejects(store.catalog.endpoints.saveEndpoint({ ...base, body: { maxOutputTokens: 40 } }), {
+    code: 'INVALID_CUSTOM_REQUEST',
+  })
+  const body = { reasoning: { max_tokens: 128 } }
+  const saved = await api('/endpoints', 'POST', { ...base, body }, 201)
+  assert.deepEqual(saved.body, body)
+})
+
+test('Unreported reasoning passes presets through, while model declarations and overrides are authoritative', async (t) => {
+  const { api, mock, host, store } = await fixture(t)
+  const calls: Record<string, unknown>[] = []
+  mock.on('request', async (req, res) => {
+    if (req.method === 'GET')
+      return res.end(
+        JSON.stringify({
+          data: [
+            { id: 'sample', maxOutputTokens: 222 },
+            { id: 'yes', supports_reasoning: true },
+            { id: 'no', supports_reasoning: false, supported_parameters: ['reasoning_effort'] },
+            { id: 'gemini-3-pro', supports_reasoning: true },
+            { id: 'levels', supported_reasoning_efforts: ['low', 'medium'] },
+          ],
+        }),
+      )
+    let text = ''
+    for await (const chunk of req.setEncoding('utf8')) text += chunk
+    calls.push(JSON.parse(text))
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.end(
+      'data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+    )
+  })
+  const ep = await api('/endpoints', 'POST', { name: 'Test', baseUrl: host, auth: 'none', reasoning: false }, 201)
+  const saved = store.prompts.create({
+    ...store.prompts.get('tavern').preset,
+    completion: { reasoningEffort: 'high', showThoughts: true },
+    generation: { maxTokens: 321 },
+  })
+  const check = async (id: string, reasoning: boolean | null, effort?: string, output = 321) => {
+    const model = `${ep.id}/${id}`
+    const caps = await api(`/providers/capabilities?model=${model}`, 'GET')
+    assert.equal(caps.reasoning, reasoning)
+    const session = new ChatSession(store, store.start(1, { actors: [], muted: [] }, { promptPreset: saved.id }))
+    const preview = session.preview(model, { type: 'ask', text: 'test' })
+    assert.equal(preview.requestParams?.reasoning_effort, effort)
+    assert.equal(preview.requestParams?.include_reasoning, reasoning === false ? undefined : true)
+    assert.equal(preview.requestParams?.max_tokens, output)
+    await session.ask(model, 'test')
+    assert.deepEqual(calls.at(-1), { ...preview.requestParams, messages: preview.messages })
+  }
+  await check('sample', null, 'high')
+  await api(`/providers/${ep.id}/models`, 'POST')
+  await check('sample', null, 'high', 222)
+  await check('no', false)
+  await check('yes', true, 'high')
+  await check('levels', true, 'medium')
+  assert.deepEqual((await api(`/providers/capabilities?model=${ep.id}/gemini-3-pro`, 'GET')).reasoningLevels, [
+    'low',
+    'high',
+  ])
+  await api(`/endpoints/${ep.id}/limits`, 'PUT', {
+    revision: ep.revision,
+    model: 'no',
+    limits: { efforts: 'preserve' },
+  })
+  await check('no', true, 'high')
+  assert.equal(store.prompts.get(saved.id).preset.completion?.reasoningEffort, 'high')
 })
 
 test('Two saved connections with the same model route independently through Pi and keep credentials private', async (t) => {
@@ -108,11 +239,11 @@ test('Two saved connections with the same model route independently through Pi a
       [`/${k}/v1/chat/completions`, `Bearer sk-test-${k}`, 'vendor/rp'],
     ]),
   )
-  assert.equal(redactKeys('echo sk-test-B'), 'echo ***')
+  assert.equal(store.catalog.redactKeys('echo sk-test-B'), 'echo ***')
   const update = { name: 'Renamed A', baseUrl: a.baseUrl, revision: a.revision, contextWindow: 24576, maxTokens: 2048 }
   const changed = await api(`/endpoints/${a.id}`, 'PUT', update)
   assert.equal(changed.id, a.id)
-  assert.equal((await modelRequest(model(a))).apiKey, 'sk-test-A')
+  assert.equal((await store.catalog.modelRequest(model(a))).apiKey, 'sk-test-A')
   await api(`/endpoints/${a.id}`, 'PUT', update, 409)
   await api(`/endpoints/${a.id}`, 'PUT', { ...update, baseUrl: b.baseUrl, revision: changed.revision }, 400)
   await api('/endpoints', 'POST', { ...update, apiKey: 'sk-test-key', revision: undefined }, 409)
@@ -122,7 +253,7 @@ test('Two saved connections with the same model route independently through Pi a
   await api(`/endpoints/${b.id}`, 'DELETE', { revision: b.revision }, 409)
   store.configure(chat, { model: null })
   await api(`/endpoints/${b.id}`, 'DELETE', { revision: b.revision })
-  await assert.rejects(modelRequest(model(b)), { code: 'ENDPOINT_NOT_FOUND' })
+  await assert.rejects(store.catalog.modelRequest(model(b)), { code: 'ENDPOINT_NOT_FOUND' })
 })
 
 test('Model discovery refuses redirects and never exposes upstream errors or headers', async (t) => {
@@ -192,7 +323,7 @@ test('Anonymous endpoints use a private header policy and the same custom fields
   const item = await api('/endpoints', 'POST', config, 201)
   const model = `${item.id}/rp`
   assert.doesNotMatch(JSON.stringify(item), /secret-private-sample/)
-  assert.equal(redactKeys('secret-private-sample'), '***')
+  assert.equal(store.catalog.redactKeys('secret-private-sample'), '***')
   await api(`/providers/${item.id}/models`, 'POST')
   await api('/providers/test', 'POST', { model })
   const { preset } = store.prompts.get('tavern')
@@ -324,7 +455,7 @@ test('Overlapping private headers are redacted and changing URL resets credentia
     201,
   )
   assert.equal(
-    redactKeys('secret-value-private secret-value Bearer bare-token-only bare-token-only'),
+    store.catalog.redactKeys('secret-value-private secret-value Bearer bare-token-only bare-token-only'),
     '*** *** *** ***',
   )
   const model = `${first.id}/model`

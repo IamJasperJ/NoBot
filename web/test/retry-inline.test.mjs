@@ -163,3 +163,20 @@ test('A hidden retry draft stays local to its chat as selection changes', async 
   assert.deepEqual(await rows.locator('.prose').allTextContents(), ['Question', 'Partial final'])
   assert.equal(calls(), 1)
 })
+
+test('Continue appends to the same reply once, preserves the draft and survives reload', async (t) => {
+  const { button, inline, draft, response, calls, page } = await setup(t)
+  await draft.fill('Unsent')
+  await button('写作工具').click()
+  const started = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/runs'))
+  await button('续写最后一条回复').click()
+  assert.equal((await started).postDataJSON().operation.type, 'continue')
+  const stream = await response
+  send(stream, ' grows')
+  send(stream, ' longer.', true)
+  await inline('Old reply grows longer.')
+  assert.equal(await draft.inputValue(), 'Unsent')
+  await page.reload()
+  await inline('Old reply grows longer.')
+  assert.equal(calls(), 1)
+})

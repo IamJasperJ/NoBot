@@ -112,7 +112,7 @@ export function Portrait({ image, children }: { image?: string | null; children?
         name="avatar"
         hidden
         aria-label={t('上传头像')}
-        accept="image/jpeg,image/png,image/webp,image/gif"
+        accept="image/jpeg,image/png,image/webp,image/gif,image/avif"
         onChange={(e) => select(e.target.files?.[0])}
       />
       {image && !file && (

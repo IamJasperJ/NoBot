@@ -1,4 +1,17 @@
 export const bookEn = {
+  '世界书已更新，草稿已保留。': 'The worldbook changed. Your draft is preserved.',
+  '请选择每处冲突保留的值。合并后仍需保存。': 'Select which value to keep for each conflict. Save after merging.',
+  '可以合并不同字段的修改。合并后仍需保存。': 'Changes to different fields can be merged. Save after merging.',
+  '当前编辑范围已改变，无法合并。请复制需要保留的内容。':
+    'The editing scope changed. Copy any text you want to keep. Merging is unavailable.',
+  '原内容已不可用，草稿已保留。': 'The original is unavailable. Your draft is preserved.',
+  '放弃当前草稿？': 'Discard the current draft?',
+  '加载最新版本会丢弃本地修改。': 'Loading the latest version will discard local edits.',
+  加载最新版本: 'Load latest version',
+  最新版本: 'Latest version',
+  我的草稿: 'My draft',
+  合并到草稿: 'Merge into draft',
+  保留新条目草稿: 'Keep new entry draft',
   '原卡的可见范围由「来源与映射」管理。': 'Use Source and mappings to manage the visibility rules from this card.',
   '角色关联已单独生效。开启会话或世界范围后，其他角色也可使用。':
     'Linked characters already use this book. Enable it for a chat or world to share it with other characters.',
@@ -13,7 +26,6 @@ export const bookEn = {
   待映射: 'Unmapped',
   保存预算: 'Save budget',
   本书预算已保存: 'Book budget saved',
-  '世界书已更新，重新读取预算': 'The book changed. Reload the budget',
   '留空仅受预设总预算限制，0 不分配预算。': 'Leave blank to use only the preset budget. Zero allocates no tokens.',
   来源与映射: 'Source and mappings',
   未设置: 'Not set',
@@ -152,7 +164,6 @@ export const bookEn = {
   重置覆写: 'Reset overrides',
   '清除当前范围的全部覆写并恢复继承？': 'Clear all overrides at this level and restore inherited content?',
   覆写已重置: 'Overrides reset',
-  '世界书已更新，请取消后重新打开。': 'The worldbook changed. Cancel and reopen it.',
   '请先打开会话，再启用会话范围。': 'Open a chat first to enable the book for that chat.',
   本会话启用: 'Enabled in this chat',
   本世界启用: 'Enabled in this world',

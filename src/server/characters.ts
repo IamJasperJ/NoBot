@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { CardReceipt } from '../../shared/imports.ts'
 import { exportCard } from '../characters/cards.ts'
 import { editableV3 } from '../characters/character.ts'
+import { inactiveImage } from '../characters/media.ts'
 import { Conflict } from '../i18n/index.ts'
 import { limitBody } from './http.ts'
 import { card, flag, id, importSource, input, key, pageSize, rev, type Services, sendPage, uuid } from './input.ts'
@@ -32,9 +33,11 @@ export function cardImportRoutes(app: Hono, { store, cardImports, t }: Services)
     const status = target ? 200 : 201
     if (!summary) return c.json(result, status)
     const { id: characterId, name, avatar, extensions } = result
+    const inactiveImages = result.v3?.assets?.filter(inactiveImage).length
     return c.json(
       {
         id: characterId,
+        ...(inactiveImages && { inactiveImages }),
         name,
         avatar,
         rules: Array.isArray(extensions.regex_scripts) ? extensions.regex_scripts.length : 0,

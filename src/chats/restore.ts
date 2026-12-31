@@ -10,42 +10,8 @@ import { transaction } from '../storage/database.ts'
 import { DEFAULT_WORLD_ID } from '../worlds/world.ts'
 import { selectChat, selectWorld } from './selection.ts'
 import type { ChatCursor } from './store.ts'
+import { decodeVersionState, type VersionState as State } from './version-state.ts'
 import { versionFor } from './versions.ts'
-
-type RosterItem = { id: string; card: string; role: string | null; patch: string; position: number; muted: number }
-type Picture = {
-  anchor: number | null
-  attached: number
-  plugin: string
-  action: string
-  time: number
-  rounds: string
-  selected: number
-}
-type State = {
-  prompts?: string | null
-  injections?: string | null
-  cast: RosterItem[]
-  retired: string[]
-  grouped: number
-  group: string | null
-  generation: string | null
-  variables: [number | null, string | null, string, string | null, number, number][]
-  documents: [number, number, string][]
-  marks: [number, string, number][]
-  summaries: [number, string | null, number][]
-  illustrations: [number, string, number][]
-  pictures: Picture[]
-  books: string[]
-  patches: [string, string, string, string, number][]
-  lore: [string, string, number][]
-  events: [number, number, string][]
-  preset: string | null
-  regex: string | null
-  paused: number
-  presetRegex: [string, string, string][]
-  cardRegex: [string, string, string][]
-}
 
 // 保留历史署名，已删除或离开世界的角色不会重新获得成员身份和私有变量。
 function copyParticipants(db: DatabaseSync, world: number, chat: number, state: State) {
@@ -234,9 +200,9 @@ export interface RestoreRequest {
 export function restoreVersion(db: DatabaseSync, { world, version, title }: RestoreRequest): ChatCursor {
   return transaction(db, () => {
     const original = versionFor(db, world, version)
-    const state = JSON.parse(
+    const state = decodeVersionState(
       String(db.prepare('SELECT state FROM chat_versions WHERE id=?').get(version)!.state),
-    ) as State
+    )
     // 已删除的显式预设不能导致副本自动启用另一个预设所携带的脚本。
     const preset =
       state.preset &&

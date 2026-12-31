@@ -5,7 +5,14 @@ import { deepseekProvider } from '@earendil-works/pi-ai/providers/deepseek'
 import { googleProvider } from '@earendil-works/pi-ai/providers/google'
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai'
 import { openaiCodexProvider } from '@earendil-works/pi-ai/providers/openai-codex'
-import type { ModelCapacity, ModelCompatibility, ModelInfo, RequestFields } from '../../shared/endpoints.ts'
+import {
+  endpointBase,
+  type ModelCapacity,
+  type ModelCompatibility,
+  type ModelInfo,
+  providerAddress,
+  type RequestFields,
+} from '../../shared/endpoints.ts'
 import { DomainError } from '../i18n/index.ts'
 import { compatibleCapacity, modelInfo } from './capabilities.ts'
 import { endpointProtocol, modelCompatibility, outputCaps } from './compatibility.ts'
@@ -131,13 +138,17 @@ export function createCatalog(
       const info = publication ? publication.info : modelInfo(vault, route, modelId)
       const connectionProtocol = endpointProtocol(profile?.baseUrl ?? vault.providerAddress(route), profile?.protocol)
       const compatibility = modelCompatibility(modelId, info, connectionProtocol)
+      // An unchecked legacy checkbox meant no declaration. Only the effective model policy can disable effort.
+      const reasoning = compatibility.efforts
+        ? compatibility.efforts.length > 0
+        : !!profile?.reasoning || info.manual?.efforts === 'preserve' || info.reported?.efforts === 'preserve'
       return {
         id: modelId,
         provider: providerId,
         name: publication?.name ?? (profile ? `${profile.name} · ${modelId}` : modelId),
         api: 'openai-completions',
         baseUrl: '',
-        reasoning: profile?.reasoning ?? false,
+        reasoning,
         ...(profile && { requestFields: { body: profile.body, omit: profile.omit }, published: !!publication }),
         ...(!publication && { capacityInfo: info }),
         input: compatibility.input === 'text' ? ['text'] : ['text', 'image'],
@@ -151,7 +162,7 @@ export function createCatalog(
           supportsDeveloperRole: false,
           // The compatible transport owns reasoning fields. Avoid a second, URL-inferred dialect.
           thinkingFormat: 'openai',
-          supportsReasoningEffort: profile?.reasoning ?? false,
+          supportsReasoningEffort: reasoning,
           maxTokensField: compatibility.tokenField,
           requiresThinkingAsText: false,
           requiresReasoningContentOnAssistantMessages: compatibility.protocol === 'deepseek',
@@ -175,13 +186,17 @@ export function createCatalog(
     if (!key) return setProviderKey(provider)
     const apiKey = key.apiKey.trim()
     if (!apiKey || /\s/.test(apiKey)) throw new DomainError('INVALID_API_KEY')
-    const baseUrl = key.baseUrl?.trim().replace(/\/+$/, '') || undefined
-    if (provider === 'compatible' && !baseUrl) throw new DomainError('CUSTOM_ENDPOINT_REQUIRED')
-    if (baseUrl) {
-      validateEndpoint(baseUrl, restricted)
-      const url = URL.canParse(baseUrl) ? new URL(baseUrl) : null
-      if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.hash || url.search)
-        throw new DomainError('INVALID_API_ENDPOINT')
+    const address = key.baseUrl?.trim()
+    if (provider === 'compatible' && !address) throw new DomainError('CUSTOM_ENDPOINT_REQUIRED')
+    let baseUrl: string | undefined
+    if (address) {
+      const base =
+        provider === 'compatible'
+          ? endpointBase(address, vault.providerAddress(provider))
+          : providerAddress(address)?.href.replace(/\/+$/, '')
+      if (!base) throw new DomainError('INVALID_API_ENDPOINT')
+      validateEndpoint(base, restricted)
+      baseUrl = base
     }
     return setProviderKey(provider, { apiKey, baseUrl })
   }

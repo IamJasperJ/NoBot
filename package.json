@@ -9,6 +9,7 @@
     "dev": "node --watch scripts/server.ts --dev",
     "start": "node scripts/server.ts",
     "test:parity:commands": "npm run build && node --test test/parity/commands.mjs",
+    "test:versions": "node --import ./test/setup.ts test/parity/versions.mjs",
     "test:parity": "npm run build && node --test test/parity/chat.mjs",
     "test:web": "npm run build && node --test web/test/*.test.mjs",
     "test": "node --import ./test/setup.ts --test test/*.test.ts",

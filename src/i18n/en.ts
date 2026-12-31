@@ -132,6 +132,10 @@ export const errors = {
   ],
   CHAT_VERSION_NOT_FOUND: ['找不到该会话版本，可能已被清理。', 'The chat version is no longer available.'],
   HISTORY_WRITE_BUSY: ['当前正在写入聊天记录，请稍后再试。', 'A history write is in progress. Try again later.'],
+  INVALID_VERSION_STATE: [
+    '会话版本的数据无效或格式不受支持，未恢复副本。',
+    'The chat version is invalid or unsupported. No copy was restored.',
+  ],
   HISTORY_WRITE_FAILED: ['无法写入聊天记录。', 'Could not save the chat history.'],
   INVALID_HOOK_RESULT: ['扩展返回的内容无效。', 'The hook returned an invalid result.'],
   HOOK_FAILED: ['扩展处理失败，本轮未保存。', 'The hook failed. The turn was not saved.'],
@@ -507,7 +511,10 @@ export const errors = {
     'The sequence contains an unknown command, invalid arguments, or unsupported operations.',
   ],
   UNSUPPORTED_COMMAND: ['不支持此聊天命令。', 'Unsupported chat command.'],
-  UNSUPPORTED_IMAGE: ['请选择 PNG、JPEG、WebP 或 GIF 头像。', 'Choose a PNG, JPEG, WebP or GIF portrait.'],
+  UNSUPPORTED_IMAGE: [
+    '请使用格式与内容一致的 PNG、JPEG、WebP、GIF 或 AVIF 头像。',
+    'Use a PNG, JPEG, WebP, GIF or AVIF portrait matching its declared type.',
+  ],
   UNSUPPORTED_LOGIN_METHOD: ['暂不支持此授权方式。', 'This sign-in method is unavailable.'],
   UNSUPPORTED_LOGIN_PROVIDER: [
     '仅支持 openai 和 openai-codex 登录。',

@@ -11,6 +11,7 @@ import { Icon, IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
 import { Pagination } from '../library/controls.tsx'
 import { useVersioned } from '../queries/resources.ts'
+import { BookConflict } from './BookConflict.tsx'
 import { BookExport } from './BookExport.tsx'
 import { type Book, BookList, CardBudget, Management, scoped, scopeLabels } from './BookList.tsx'
 import { Drawer, Toggle } from './controls.tsx'
@@ -34,7 +35,7 @@ type Form =
   | { mode: 'import'; source: unknown; name: string }
   | { mode: 'card'; actor?: string }
   | { mode: 'rename' | 'copy'; book: Book; chatId?: number }
-type Editor = { id?: string; revision: number; entry?: Partial<LoreEntry> }
+type Editor = { id?: string; book: Book; original?: LoreEntry; entry?: Partial<LoreEntry> }
 
 const removeLabels = {
   base: '永久删除这条世界书条目及其覆写？',
@@ -92,6 +93,7 @@ function BookForm({
   props,
   done,
   reportIssues,
+  update,
 }: {
   form: Form
   catalog: Book[]
@@ -100,6 +102,7 @@ function BookForm({
   props: PanelProps
   done: (id?: string) => void
   reportIssues: (items: ImportIssue[]) => void
+  update: (next: Form) => void
 }) {
   const t = useT()
   const { pending, run } = useAction(props, 'books')
@@ -128,6 +131,7 @@ function BookForm({
           : data
             ? proposedName(data.book, data.name)
             : ''
+  const [details, setDetails] = useState({ name, description: form.mode === 'rename' ? form.book.description : '' })
   function report(result: ImportedBook) {
     reportIssues(result.issues ?? [])
     props.notify(
@@ -210,8 +214,30 @@ function BookForm({
           </button>
         )}
       </div>
+      {stale &&
+        'book' in form &&
+        (current && form.book.scope === current.scope ? (
+          <BookConflict
+            key={current.revision}
+            disabled={pending || props.busy}
+            base={{ name, description: form.mode === 'rename' ? form.book.description : '' }}
+            draft={details}
+            latest={
+              form.mode === 'rename'
+                ? { name: current.name, description: current.description }
+                : { name: `${current.name.slice(0, 100)} · ${t('副本')}`, description: '' }
+            }
+            apply={(next) => {
+              setDetails(next)
+              update({ ...form, book: current })
+            }}
+          />
+        ) : (
+          <small role="alert">
+            {t(current ? '当前编辑范围已改变，无法合并。请复制需要保留的内容。' : '原内容已不可用，草稿已保留。')}
+          </small>
+        ))}
       <fieldset className="stack" disabled={pending || stale || props.busy}>
-        {stale && <small role="alert">{t('世界书已更新，请取消后重新打开。')}</small>}
         {form.mode === 'card' && (
           <>
             <label className="field">
@@ -262,7 +288,15 @@ function BookForm({
           ready && (
             <label className="field">
               {t('世界书名称')}
-              <input key={card} name="name" required maxLength={120} defaultValue={name} />
+              <input
+                key={card}
+                name="name"
+                required
+                maxLength={120}
+                {...('book' in form
+                  ? { value: details.name, onChange: (e) => setDetails({ ...details, name: e.target.value }) }
+                  : { defaultValue: name })}
+              />
             </label>
           )
         )}
@@ -273,7 +307,8 @@ function BookForm({
               name="description"
               rows={4}
               maxLength={40000}
-              defaultValue={form.mode === 'rename' ? form.book.description : ''}
+              value={details.description}
+              onChange={(e) => setDetails({ ...details, description: e.target.value })}
             />
           </label>
         )}
@@ -296,6 +331,9 @@ function ReloadBook({ refresh }: Pick<PanelProps, 'refresh'>) {
 }
 
 function Entries({
+  draft,
+  set,
+  available,
   path,
   chatId,
   book,
@@ -309,13 +347,15 @@ function Entries({
   loading: boolean
   props: PanelProps
   children: ReactNode
+  draft?: Editor
+  set: (draft?: Editor) => void
+  available: boolean
 }) {
   const t = useT()
   const confirm = useConfirm()
   const { run, pending } = useAction(props, 'books')
   const [query, search] = useState('')
   const [offset, turn] = useState(0)
-  const [draft, set] = useState<Editor>()
   const url = `${path}/entries`
   const entryPath = scoped(draft?.id ? `${url}/${draft.id}` : url, chatId)
   const page = useVersioned<Page>(
@@ -326,12 +366,39 @@ function Entries({
   // Enabling or disabling an override does not change the request URL. Show only cached content matching the current book version to avoid including stale content in the draft.
   const data = page.data?.info.revision === book.revision ? page.data : undefined
   const outdated = !!page.data && !data && !page.isFetching && !loading && !pending
-  const disabled = pending || loading || props.busy || book.readOnly || outdated
+  const disabled = pending || loading || props.busy || book.readOnly || outdated || !available
   if (draft) {
-    const { id, revision } = draft
-    const entry = draft.entry ?? (detail.data?.revision === revision ? detail.data.entry : undefined)
+    const { id } = draft
+    const revision = draft.book.revision
+    const latest = detail.data?.revision === book.revision ? detail.data.entry : undefined
+    const entry = draft.entry ?? latest
+    const scopeChanged = book.scope !== draft.book.scope
     const stale =
-      book.revision !== revision || (!!detail.data && detail.data.revision !== revision && !detail.isFetching)
+      scopeChanged ||
+      book.revision !== revision ||
+      (!!detail.data && detail.data.revision !== revision && !detail.isFetching)
+    const waiting = pending || loading || props.busy || detail.isFetching
+    const recovery = () => {
+      if (!available || detail.error) return <small role="alert">{t('原内容已不可用，草稿已保留。')}</small>
+      if (scopeChanged) return <small role="alert">{t('当前编辑范围已改变，无法合并。请复制需要保留的内容。')}</small>
+      if (!id)
+        return (
+          <button type="button" disabled={waiting} onClick={() => set({ ...draft, book })}>
+            {t('保留新条目草稿')}
+          </button>
+        )
+      if (!latest) return waiting ? <small>{t('加载中…')}</small> : <ReloadBook refresh={props.refresh} />
+      return (
+        <BookConflict<Partial<LoreEntry>>
+          key={book.revision}
+          disabled={waiting}
+          base={draft.original ?? latest}
+          draft={draft.entry ?? latest}
+          latest={latest}
+          apply={(next) => set({ book, id, original: latest, entry: next })}
+        />
+      )
+    }
     function save(remove = false) {
       if (!entry || disabled || stale) return
       if (!remove && entry.position === 'outlet' && !entry.outletName?.trim())
@@ -360,26 +427,26 @@ function Entries({
           <button type="button" disabled={pending} onClick={() => set(undefined)}>
             {t(book.readOnly ? '返回条目列表' : '取消')}
           </button>
-          <strong>{t(scopeLabels[book.scope])}</strong>
+          <strong>{t(scopeLabels[draft.book.scope])}</strong>
           {!book.readOnly && (
             <button className="primary" type="submit" disabled={disabled || stale || !entry?.content?.trim()}>
               {t('保存')}
             </button>
           )}
         </div>
-        {stale && <small role="alert">{t('世界书已更新，请取消后重新打开。')}</small>}
+        {(stale || !available) && recovery()}
         {detail.error && !draft.entry ? (
           <small role="alert">{detail.error.message || t('无法加载世界书。')}</small>
-        ) : !entry || (stale && !draft.entry) ? (
+        ) : !entry ? (
           !stale && <small>{t('加载中…')}</small>
         ) : (
-          <fieldset className="stack" disabled={pending || loading || stale || book.readOnly}>
+          <fieldset className="stack" disabled={pending || loading || stale || !available || book.readOnly}>
             {id && !book.readOnly && (
               <button
                 type="button"
                 onClick={() =>
                   set({
-                    revision,
+                    book,
                     entry: {
                       ...entry,
                       enabled: false,
@@ -395,7 +462,7 @@ function Entries({
               mapped={!!id && detail.data?.mapped}
               entry={entry}
               world={props.world}
-              edit={(patch) => set({ ...draft, entry: { ...entry, ...patch } })}
+              edit={(patch) => set({ ...draft, original: draft.original ?? latest, entry: { ...entry, ...patch } })}
             />
             {id && !book.readOnly && (
               <button
@@ -434,11 +501,7 @@ function Entries({
           turn(0)
         }}
       >
-        <button
-          type="button"
-          disabled={disabled}
-          onClick={() => set({ revision: book.revision, entry: { enabled: true } })}
-        >
+        <button type="button" disabled={disabled} onClick={() => set({ book, entry: { enabled: true } })}>
           {t('新建条目')}
         </button>
         <input
@@ -481,11 +544,7 @@ function Entries({
                   )
                 }}
               />
-              <button
-                className="list-item"
-                type="button"
-                onClick={() => set({ id: item.id, revision: data.info.revision })}
-              >
+              <button className="list-item" type="button" onClick={() => set({ id: item.id, book })}>
                 <span>
                   {item.title || t('未命名条目')}
                   <small>
@@ -520,15 +579,20 @@ export function Books({ props, back, initial }: { props: PanelProps; back: () =>
   const [selected, select] = useState<string | undefined>(initial)
   const [worldOnly, setWorldOnly] = useState(false)
   const [form, edit] = useState<Form>()
+  const [draft, setDraft] = useState<Editor>()
   const file = useRef<HTMLInputElement>(null)
   const [issues, setIssues] = useState<ImportIssue[]>([])
   const list = useData<Book[]>(scoped(base, chat?.cursor.id))
-  const active = list.data?.find((b) => b.id === selected)
+  const selectedBook = list.data?.find((b) => b.id === selected)
+  const active = selectedBook ?? draft?.book
   const dual = active?.linked && active.worldLinked
   // Read the book without the session override only when both overrides are enabled and the user manually switches to world scope.
   const showWorld = dual && worldOnly
   const worldBooks = useData<Book[]>(showWorld ? base : null)
-  const book = showWorld ? worldBooks.data?.find((b) => b.id === selected && b.revision === active?.revision) : active
+  const current = showWorld
+    ? worldBooks.data?.find((b) => b.id === selected && b.revision === selectedBook?.revision)
+    : selectedBook
+  const book = current ?? draft?.book
   const error = list.error ?? worldBooks.error
   const loading = list.isFetching || worldBooks.isFetching
   const disabled = busy || pending || personaBook.pending || loading
@@ -553,6 +617,7 @@ export function Books({ props, back, initial }: { props: PanelProps; back: () =>
         form={form}
         catalog={list.data ?? []}
         reportIssues={setIssues}
+        update={edit}
         current={book}
         done={(id) => {
           edit(undefined)
@@ -566,14 +631,18 @@ export function Books({ props, back, initial }: { props: PanelProps; back: () =>
         <button
           type="button"
           disabled={pending}
-          onClick={() => (selected && selected !== initial ? select(undefined) : back())}
+          onClick={() => {
+            setDraft(undefined)
+            if (selected && selected !== initial) select(undefined)
+            else back()
+          }}
         >
           {t(selected && selected !== initial ? '返回书库' : '返回条目列表')}
         </button>
         <strong>{book?.name ?? t('世界书库')}</strong>
       </div>
       <ImportIssues items={issues} />
-      {error ? (
+      {error && !draft ? (
         <small role="alert">{error.message || t('无法加载世界书。')}</small>
       ) : !list.data || (!selected && list.isFetching) ? (
         <small>{t('加载中…')}</small>
@@ -629,7 +698,10 @@ export function Books({ props, back, initial }: { props: PanelProps; back: () =>
         <small>{loading ? t('加载中…') : t('无法加载世界书。')}</small>
       ) : (
         <Entries
-          key={`${book.id}:${book.scope}`}
+          key={book.id}
+          draft={draft}
+          set={setDraft}
+          available={!!current && !error}
           path={path}
           chatId={chatId}
           book={book}

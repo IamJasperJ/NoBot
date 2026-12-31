@@ -1,4 +1,5 @@
 export const libraryEn = {
+  格式异常的图片已作为附件保留: 'Invalid images preserved as binary attachments',
   包含会话变量和扩展数据: 'Include chat variables and extension data',
   '包含当前分支的公开变量、导入的注入记录、消息附加字段及原文件的推理文本。分享前请检查内容。':
     'Includes public branch variables, imported injections, message metadata and imported reasoning. Review before sharing.',

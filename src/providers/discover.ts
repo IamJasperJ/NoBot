@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { effortLevels, type ModelSettings, tokenEncodings } from '../../shared/endpoints.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { replaceListings } from './capabilities.ts'
+import { outputKeys } from './compatibility.ts'
 import { protectedValues } from './endpoints.ts'
 import type { ModelCatalog } from './models.ts'
 import { publicFetch } from './network.ts'
@@ -31,7 +32,7 @@ async function readList(response: Response) {
 
 // Accept only bounded, explicit capability declarations. Never persist the provider's raw model object.
 function describe(item: object): ModelSettings {
-  const value = (record: object, keys: string[], min: number, max: number) => {
+  const value = (record: object, keys: readonly string[], min: number, max: number) => {
     for (const key of keys) {
       const n = Reflect.get(record, key)
       if (typeof n === 'number' && Number.isSafeInteger(n) && n >= min && n <= max) return n
@@ -46,7 +47,6 @@ function describe(item: object): ModelSettings {
       256,
       10_000_000,
     ) ?? value(top, ['context_length'], 256, 10_000_000)
-  const outputKeys = ['max_completion_tokens', 'max_output_tokens', 'max_tokens', 'maxTokens']
   const maxTokens = value(item, outputKeys, 1, 1_000_000) ?? value(top, outputKeys, 1, 1_000_000)
   const tokenizer = Reflect.get(item, 'tokenizer')
   const prefill = Reflect.get(item, 'supports_assistant_prefill')
@@ -65,6 +65,7 @@ function describe(item: object): ModelSettings {
     field('metadata', 'supported_reasoning_efforts') ??
     field('thinking', 'levels')
   const efforts = Array.isArray(choices) && choices.length <= 32 ? effortLevels.filter((v) => choices.includes(v)) : []
+  const reasoning = Reflect.get(item, 'supports_reasoning')
   return {
     contextWindow,
     maxTokens,
@@ -72,7 +73,14 @@ function describe(item: object): ModelSettings {
     ...(typeof prefill === 'boolean' && { lastAssistant: prefill ? 'preserve' : 'user' }),
     ...(inputs.includes('text') && { input: inputs.includes('image') ? 'image' : 'text' }),
     ...(hasTokens !== hasCompletion && { tokenField: hasCompletion ? 'max_completion_tokens' : 'max_tokens' }),
-    ...(efforts.length ? { efforts } : Reflect.get(item, 'supports_reasoning') === false ? { efforts: [] } : {}),
+    efforts:
+      reasoning === false
+        ? []
+        : efforts.length
+          ? efforts
+          : reasoning === true || params.includes('reasoning_effort') || params.includes('reasoning')
+            ? 'preserve'
+            : undefined,
   }
 }
 
@@ -87,7 +95,7 @@ export async function discoverModels(catalog: ModelCatalog, id: string, parent: 
   const timeout = AbortSignal.timeout(12000)
   try {
     const send = catalog.restricted ? publicFetch : fetch
-    const response = await send(`${baseUrl.replace(/\/+$/, '')}/models`, {
+    const response = await send(`${baseUrl}/models`, {
       headers: {
         ...(apiKey && { Authorization: `Bearer ${apiKey}` }),
         Accept: 'application/json',

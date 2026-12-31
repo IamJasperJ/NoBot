@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { ModelCompatibility, RequestAdjustment, RequestFields } from '../../shared/endpoints.ts'
 import { DomainError } from '../i18n/index.ts'
 import type { CompletionSettings } from '../prompt/generation.ts'
-import { applyControls, record } from './compatibility.ts'
+import { applyControls, overridesOutput, record } from './compatibility.ts'
 import type { EndpointKey } from './endpoints.ts'
 import type { ResolvedModel } from './models.ts'
 import { describeRequest, newResponse, observeCompletion, type WireObserver } from './wire.ts'
@@ -18,6 +18,7 @@ export function completionPayload(
   compatibility?: ModelCompatibility,
   changes?: RequestAdjustment[],
 ) {
+  if (fields && overridesOutput(fields)) throw new DomainError('INVALID_CUSTOM_REQUEST')
   const result: Record<string, unknown> = { ...payload }
   if (options.n && options.n > 1) result.n = options.n
   if (options.stream === false || (options.n ?? 1) > 1) {

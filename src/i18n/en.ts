@@ -193,6 +193,8 @@ export const errors = {
     'Specify one unambiguous active character name or participant ID.',
   ],
   API_KEY_UNSUPPORTED: ['此供应商不支持 API Key。', 'This provider does not support API keys.'],
+  AVATAR_PREVIEW_FAILED: ['无法生成头像缩略图。', 'Could not create the avatar thumbnail.'],
+  AVATAR_PREVIEW_BUSY: ['正在处理其他头像，请稍后重试。', 'Avatar processing is busy. Try again later.'],
   AVATAR_NOT_FOUND: ['找不到头像。', 'Portrait not found.'],
   BRANCHING_DISABLED: [
     '普通世界采用线性剧情，暂不支持分支或重新生成。',

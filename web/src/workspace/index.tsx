@@ -110,6 +110,7 @@ export function Workspace({ world, app, chat, look }: Pick<PanelProps, 'world' |
     }
   }
   const props: PanelProps = {
+    colorScheme: v.colorScheme,
     launchPanel,
     runningPanels: manual,
     stopPanel,

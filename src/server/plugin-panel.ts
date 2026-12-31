@@ -12,8 +12,9 @@ const shell = `
 <style>
 body{font:15px/1.45 system-ui;margin:10px;overflow-wrap:anywhere}
 input,button,textarea,select{font:inherit}
-html[data-presentation="floating"]{overflow:hidden}
-html[data-presentation="floating"] body{margin:0;background:transparent}
+html:not([data-presentation="floating"]),html[data-presentation="floating"] body{color-scheme:var(--panel-theme,normal)}
+html[data-presentation="floating"]{color-scheme:normal;background:transparent;overflow:hidden}
+html[data-presentation="floating"] body{margin:0;background:transparent;color:CanvasText}
 </style>
 <script>
 ${readFileSync(new URL('../plugins/panel-runtime.js', import.meta.url), 'utf8')}

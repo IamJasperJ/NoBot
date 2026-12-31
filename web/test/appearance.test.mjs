@@ -154,3 +154,59 @@ test('Appearance search, per-theme colors and message labels stay local', async 
   await page.getByRole('combobox', { name: '主题', exact: true }).selectOption('light')
   assert.notEqual(await color(), 'rgb(205, 162, 73)')
 })
+
+test('Compact Markdown preserves hard breaks, nested blocks and device-specific spacing', async (t) => {
+  const { page, base, post } = await fixture(t)
+  const greeting = [
+    '# Station',
+    'First  \nSecond',
+    'Third\nFourth',
+    '> A question\n>\n> An answer',
+    '- Item\n  - Nested',
+    '```text\nkeep  spaces\n\n  and indentation\n```',
+  ].join('\n\n')
+  const actor = await post('/characters', { name: 'Reader', greeting })
+  await post('/worlds/1/chats', { roster: { actors: [actor.id], muted: [] }, options: {} })
+  await page.goto(base)
+  const prose = page.locator('article .prose')
+  await prose.locator('h1').waitFor()
+  const measure = () =>
+    prose.evaluate((root) => {
+      const style = getComputedStyle(root)
+      const [hard, soft] = root.querySelectorAll(':scope > p')
+      const lines = (el) => Math.round(el.getBoundingClientRect().height / parseFloat(style.lineHeight))
+      return {
+        size: style.fontSize,
+        line: style.lineHeight,
+        gap: getComputedStyle(soft).marginTop,
+        hard: lines(hard),
+        soft: lines(soft),
+        heading: getComputedStyle(root.querySelector('h1')).fontSize,
+        nested: getComputedStyle(root.querySelector('li ul')).marginBottom,
+        quoted: getComputedStyle(root.querySelector('blockquote p+p')).marginTop,
+      }
+    })
+  const compact = await measure()
+  assert.deepEqual(compact, {
+    size: '16px',
+    line: '24.8px',
+    gap: '4px',
+    hard: 2,
+    soft: 2,
+    heading: '20px',
+    nested: '0px',
+    quoted: '4px',
+  })
+  assert.equal(await prose.locator('pre code').textContent(), 'keep  spaces\n\n  and indentation\n')
+  const settings = page.locator('nav').getByRole('button', { name: '用户设置' })
+  const spacing = (name) => page.getByRole('button', { name, exact: true }).click()
+  await settings.click()
+  await spacing('舒展排版')
+  assert.deepEqual(await measure(), { ...compact, line: '27.52px', gap: '10px', quoted: '10px' })
+  await page.reload()
+  await prose.locator('h1').waitFor()
+  assert.equal((await measure()).gap, '10px')
+  await settings.click()
+  await spacing('紧凑排版')
+  assert.deepEqual(await measure(), compact)
+})

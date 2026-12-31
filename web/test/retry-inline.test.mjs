@@ -55,7 +55,7 @@ async function setup(t) {
     await previous.locator('.prose').getByText(text, { exact: true }).waitFor()
     assert.deepEqual(await rows.locator('.prose').allTextContents(), ['Question', text])
     assert.equal(await previous.locator('.byline strong').textContent(), 'Mia')
-    assert.equal(await previous.locator('.avatar img').getAttribute('src'), url)
+    assert.equal(new URL(await previous.locator('.avatar img').getAttribute('src'), base).pathname, `${url}/avatar`)
   }
   return { page, post, chat, rows, button, previous, draft, inline, response: response.promise, calls: () => calls }
 }

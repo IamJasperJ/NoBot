@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto'
 import type { Hono } from 'hono'
 import { html } from 'hono/html'
 import { clipRef } from '../../shared/clips.ts'
-import { externalImage } from '../../shared/images.ts'
+import { externalImage, imagePrefix, isImageUrl } from '../../shared/images.ts'
+import { avatarThumbnails } from '../characters/avatars.ts'
+import { DomainError } from '../i18n/index.ts'
 import type { Services } from './input.ts'
 
 // Browsers seek with a single byte range. Invalid or unsatisfiable ranges must not
@@ -17,7 +19,19 @@ function range(header: string | undefined, size: number) {
   return { start, end }
 }
 
-export function mediaRoutes(app: Hono, { store: { images, clips }, t }: Services) {
+export function mediaRoutes(app: Hono, { store, t }: Services) {
+  const { images, clips } = store
+  const thumbnail = avatarThumbnails(store)
+  app.get('/api/images/:id/avatar', async (c) => {
+    const id = c.req.param('id')
+    if (!isImageUrl(imagePrefix + id)) throw new DomainError('AVATAR_NOT_FOUND')
+    const preview = await thumbnail(id)
+    return c.body(preview, 200, {
+      'Content-Type': 'image/webp',
+      'Cache-Control': 'private, max-age=86400, immutable',
+      Vary: 'Cookie',
+    })
+  })
   app.get('/api/clips/:kind/:id', (c) => {
     const ref = clipRef(c.req.path)
     const clip = ref && clips.open(ref.kind, ref.id)

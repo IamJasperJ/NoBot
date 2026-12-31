@@ -3,13 +3,14 @@ import { useRef, useState } from 'react'
 import { AccountSettings } from './accounts/Account.tsx'
 import { currentSession } from './accounts/session.ts'
 import { type PanelProps, request, useAction } from './api.ts'
-import { config, type Look } from './appearance.ts'
+import { config, type Look, readingSpacing } from './appearance.ts'
 import { IconButton } from './IconButton.tsx'
 import { useT } from './i18n.ts'
 import { Choice, Drawer, readJSON, saveJSON, Toggle } from './settings/controls.tsx'
 import { TavernImport } from './settings/TavernImport.tsx'
 import { ThemePicker } from './themes/ThemePicker.tsx'
 
+const spacingPresets = { 紧凑排版: readingSpacing.compact, 舒展排版: readingSpacing.relaxed }
 const paints = { text: '正文颜色', muted: '动作颜色', quote: '对白颜色', panel: '面板颜色' } as const
 type Paint = keyof typeof paints
 const portable = config.omit({ themeId: true, custom: true, wallpaper: true })
@@ -98,6 +99,7 @@ export function Preferences({ look, ...props }: PanelProps & { look: Look }) {
     '正文字号',
     '行距',
     '段落间距',
+    ...Object.keys(spacingPresets),
     '主题颜色',
     '背景模糊',
     '阅读区不透明度',
@@ -189,6 +191,18 @@ export function Preferences({ look, ...props }: PanelProps & { look: Look }) {
           <Drawer title={t('主题颜色')}>
             <Palette key={v.colorScheme} look={look} />
           </Drawer>
+          <div className="row">
+            {Object.entries(spacingPresets).map(([label, preset]) => (
+              <button
+                key={label}
+                type="button"
+                aria-pressed={v.line === preset.line && v.spacing === preset.spacing}
+                onClick={() => change(preset)}
+              >
+                {t(label)}
+              </button>
+            ))}
+          </div>
           <Sliders look={look} fields={['width', 'size', 'line', 'spacing', 'blur', 'opacity']} />
           <small>{t('阅读设置只保存在此设备。')}</small>
         </section>

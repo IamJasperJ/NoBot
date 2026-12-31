@@ -1,20 +1,33 @@
 .timeline .prose {
-  padding: 5px 0;
+  padding: 3px 0;
   line-break: strict;
 }
 [data-excluded="true"] .prose {
   opacity: 0.65;
 }
-.prose > *,
-.rich-message > * {
+/* Use one spacing rule for Markdown, mixed HTML and nested blocks. */
+.prose :where(h1, h2, h3, h4, h5, h6, p, ul, ol, pre, blockquote, hr) {
   margin: 0;
 }
 .prose > * + *,
-.rich-message > * + * {
-  margin-top: var(--reading-gap);
+.prose
+  :where(blockquote, li, .message-fold > div, .rich-message, .rich-message :is(div, section, details, td, th))
+  > *
+  + * {
+  margin-block-start: var(--reading-gap);
+}
+.prose :is(h1, h2, h3, h4, h5, h6) {
+  font-size: 1em;
+  line-height: 1.35;
+}
+.prose h1 {
+  font-size: 1.25em;
+}
+.prose h2 {
+  font-size: 1.12em;
 }
 .prose :is(ul, ol) {
-  padding-inline-start: 1.5em;
+  padding-inline-start: 1.35em;
 }
 .prose blockquote {
   padding-inline-start: 10px;
@@ -22,7 +35,8 @@
   background: var(--field);
 }
 .prose pre {
-  padding: 1em;
+  padding: 0.5em 0.75em;
+  line-height: 1.4;
   overflow-x: auto;
   background: var(--field);
 }
@@ -34,25 +48,28 @@
 
 .message-choices,
 .message-fold {
-  margin-block: 0.6em;
-  padding: 0.6em 0;
+  padding: 0.2em 0;
   border-block: 1px solid var(--line);
 }
 .message-choices {
   display: grid;
-  gap: 0.4em;
+  gap: 0.25em;
 }
 .prose .message-choices button {
   justify-content: flex-start;
   text-align: left;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  padding: 0.5em 0.8em;
+  padding: 0.35em 0.7em;
 }
 .message-fold summary,
 .message-choices strong {
   color: var(--quote);
   font-size: 0.94em;
+}
+.prose summary {
+  padding-block: 3px;
+  margin: 0;
 }
 
 .message-fold[data-tone] {
@@ -65,7 +82,6 @@
   border: 1px solid var(--edge);
   border-radius: 12px;
   overflow: hidden;
-  margin-block: 10px 14px;
   padding: 0;
 }
 .message-fold[data-tone="violet"] {
@@ -79,7 +95,7 @@
   align-items: center;
   color: var(--ink);
   gap: 0.55em;
-  padding: 9px 14px;
+  padding: 6px 12px;
   font-weight: 600;
   margin: 0;
   justify-content: flex-start;
@@ -105,13 +121,12 @@
 }
 .message-fold[data-tone] > div {
   border-top: 1px dashed var(--edge);
-  padding: 10px 14px;
+  padding: 6px 12px;
   max-height: min(55dvh, 460px);
   overflow: auto;
   overscroll-behavior: contain;
   overflow-wrap: anywhere;
   font-size: 0.94em;
-  line-height: 1.68;
   --quote: var(--ink);
 }
 
@@ -124,7 +139,7 @@
   border-collapse: collapse;
 }
 .rich-message :is(td, th) {
-  padding: 0.25em 0.6em;
+  padding: 0.15em 0.5em;
   border: 1px solid var(--line);
 }
 .message-frame iframe {

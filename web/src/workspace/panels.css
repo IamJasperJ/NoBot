@@ -227,9 +227,6 @@
 .specimen {
   padding: 5px 0;
 }
-.specimen p + p {
-  margin-top: var(--reading-gap);
-}
 .backgrounds {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));

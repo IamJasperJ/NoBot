@@ -8,6 +8,7 @@ import { useConfirm } from '../Confirm.tsx'
 import { Icon, IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
 import { selection } from '../queries/resources.ts'
+import { AvatarImage } from '../workspace/face.tsx'
 import { Avatar, ChatPreview, type Face, Listing } from './controls.tsx'
 import { GroupMembers, type GroupPlan } from './GroupMembers.tsx'
 import { PersonaCandidates } from './PersonaCandidates.tsx'
@@ -31,9 +32,7 @@ function Collage({ faces }: { faces: Face[] }) {
   return (
     <span className="group-collage" data-size={tiles.length} aria-hidden="true">
       {tiles.length ? (
-        tiles.map((f) => (
-          <span key={f.id}>{f.avatar ? <img src={f.avatar} alt="" loading="lazy" /> : Array.from(f.name)[0]}</span>
-        ))
+        tiles.map((f) => <span key={f.id}>{f.avatar ? <AvatarImage image={f.avatar} /> : Array.from(f.name)[0]}</span>)
       ) : (
         <span>+</span>
       )}
@@ -44,7 +43,7 @@ function Collage({ faces }: { faces: Face[] }) {
 export function GroupPortrait({ faces, avatar }: { faces: Face[]; avatar?: string | null }) {
   return (
     <span className="avatar group-picture" aria-hidden="true">
-      {avatar ? <img src={avatar} alt="" loading="lazy" /> : <Collage faces={faces} />}
+      {avatar ? <AvatarImage image={avatar} /> : <Collage faces={faces} />}
     </span>
   )
 }

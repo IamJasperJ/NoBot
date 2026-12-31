@@ -1,4 +1,5 @@
 export const en = {
+  头像加载失败: 'Could not load avatar',
   上一个媒体文件: 'Previous media',
   下一个媒体文件: 'Next media',
   下载媒体: 'Download media',
@@ -141,6 +142,8 @@ export const en = {
   '无法读写此设备的阅读设置。': 'Unable to access the reading preferences on this device.',
   正文字号: 'Text size',
   行距: 'Line height',
+  紧凑排版: 'Compact spacing',
+  舒展排版: 'Relaxed spacing',
   阅读栏宽: 'Chat width',
   段落间距: 'Paragraph spacing',
   头像大小: 'Avatar size',

@@ -1,5 +1,6 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import type { DataPermission, PanelPresentation } from '../../shared/plugins.ts'
+import type { ThemeInput } from '../../shared/themes.ts'
 import type { chatView } from '../../src/server/chats.ts'
 import type { bootstrap } from '../../src/server/workspace.ts'
 import type { worldView } from '../../src/server/worlds.ts'
@@ -39,6 +40,7 @@ export type PanelSession = {
 }
 export interface PanelProps {
   app: Bootstrap
+  colorScheme: ThemeInput['colorScheme']
   world: World
   chat: Chat | null
   busy: boolean

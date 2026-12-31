@@ -103,7 +103,8 @@
     state = Object.freeze(event.data)
     Object.freeze(state.values)
     document.documentElement.lang = state.language
-    document.documentElement.style.colorScheme = state.theme
+    // Theme floating content separately from its transparent document canvas.
+    document.documentElement.style.setProperty('--panel-theme', state.theme)
     for (const fn of listeners) fn(state)
   }
   const failed = () => port1.postMessage({ type: 'error' })

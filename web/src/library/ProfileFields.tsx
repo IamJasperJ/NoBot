@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useRef, useState } from 'react'
 import type { Character } from '../../../src/characters/character.ts'
 import { Icon, IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
+import { AvatarImage } from '../workspace/face.tsx'
 
 function cardDate(seconds: number) {
   const date = new Date(seconds * 1000)
@@ -94,7 +95,6 @@ export function Portrait({ image, children }: { image?: string | null; children?
     return () => reader.abort()
   }, [file])
   const [reset, restore] = useState(false)
-  const src = preview ?? (reset ? null : image)
   return (
     <div className="card-portrait">
       <button
@@ -104,7 +104,13 @@ export function Portrait({ image, children }: { image?: string | null; children?
         title={file?.name ?? t('上传头像')}
         onClick={() => input.current?.click()}
       >
-        {src ? <img src={src} alt="" /> : (children ?? <Icon icon={faImage} size={23} />)}
+        {preview ? (
+          <img src={preview} alt="" />
+        ) : image && !reset ? (
+          <AvatarImage image={image} />
+        ) : (
+          (children ?? <Icon icon={faImage} size={23} />)
+        )}
       </button>
       <input
         ref={input}

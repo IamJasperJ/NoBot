@@ -1,4 +1,4 @@
-import { Children, lazy, memo, type ReactNode, useMemo, useSyncExternalStore } from 'react'
+import { Children, isValidElement, lazy, memo, type ReactNode, useMemo, useSyncExternalStore } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import { messageDocuments } from '../../../shared/message-markup.ts'
 import { AsyncSection } from '../AsyncSection.tsx'
@@ -13,23 +13,31 @@ import { type LiveText, liveText } from './stream.ts'
 
 const RichText = lazy(() => import('./RichText.tsx'))
 const markdown: Components = {
-  p: ({ children, style }) => (
-    <p style={style}>
-      {Children.map(children, (child) =>
-        typeof child === 'string'
-          ? child.split(/(「[^「」\n]+」|“[^“”\n]+”|"[^"\n]+")/g).map((part, i) =>
-              i % 2 ? (
-                <span className="spoken" key={i}>
-                  {part}
-                </span>
-              ) : (
-                part
-              ),
-            )
-          : child,
-      )}
-    </p>
-  ),
+  p: ({ children, style }) => {
+    // A Markdown hard break emits both <br> and a newline. Pre-wrapped paragraphs need only one.
+    let afterBreak = false
+    return (
+      <p style={style}>
+        {Children.map(children, (child) => {
+          if (typeof child !== 'string') {
+            afterBreak = isValidElement(child) && child.type === 'br'
+            return child
+          }
+          const text = afterBreak ? child.replace(/^\r?\n/, '') : child
+          afterBreak = false
+          return text.split(/(「[^「」\n]+」|“[^“”\n]+”|"[^"\n]+")/g).map((part, i) =>
+            i % 2 ? (
+              <span className="spoken" key={i}>
+                {part}
+              </span>
+            ) : (
+              part
+            ),
+          )
+        })}
+      </p>
+    )
+  },
   img: ({ src, alt }) => <MarkdownImage src={src} alt={alt} />,
   a: ({ href, children }) =>
     href && /^https?:\/\//i.test(href) ? (

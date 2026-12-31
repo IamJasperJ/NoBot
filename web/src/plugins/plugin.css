@@ -487,6 +487,8 @@
   min-height: 0;
 }
 .floating-plugin {
+  /* Match the child canvas even while a new theme is in transit. */
+  color-scheme: normal;
   position: absolute;
   inset: 0;
   width: 100%;

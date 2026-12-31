@@ -65,10 +65,10 @@ test('A new character can start a chat and docked tools never change its line br
     await page.getByRole('slider', { name }).press(key)
   const type = () =>
     page.locator('article .prose').evaluate((el) => [getComputedStyle(el).fontSize, getComputedStyle(el).lineHeight])
-  assert.deepEqual(await type(), ['17px', '29.41px'])
+  assert.deepEqual(await type(), ['17px', '26.52px'])
   await page.reload()
   await page.locator('.spoken').waitFor()
-  assert.deepEqual(await type(), ['17px', '29.41px'])
+  assert.deepEqual(await type(), ['17px', '26.52px'])
   await page.setViewportSize({ width: 360, height: 780 })
   await page.locator('.draft').fill('手机草稿')
   await nav('用户设置')

@@ -8,6 +8,11 @@ import { safeMode } from './themes/sheet.ts'
 import { useDeviceOptions } from './workspace/device.ts'
 
 const colors = z.partialRecord(z.enum(['text', 'muted', 'quote', 'panel']), z.string().regex(/^#[0-9a-f]{6}$/i))
+export const readingSpacing = {
+  compact: { line: 1.55, spacing: 4 },
+  relaxed: { line: 1.72, spacing: 10 },
+}
+
 export const config = z.object({
   themeId: z.string().uuid().nullable().default(null),
   ids: z.boolean().default(false),
@@ -15,9 +20,9 @@ export const config = z.object({
   colors: z.object({ dark: colors.default({}), light: colors.default({}) }).default({ dark: {}, light: {} }),
   colorScheme: z.enum(['dark', 'light']).default(matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'),
   size: z.number().min(12).max(26).default(16),
-  line: z.number().min(1.25).max(2.4).default(1.72),
+  line: z.number().min(1.25).max(2.4).default(readingSpacing.compact.line),
   width: z.number().min(35).max(72).default(56),
-  spacing: z.number().min(0).max(26).default(10),
+  spacing: z.number().min(0).max(26).default(readingSpacing.compact.spacing),
   avatars: z.boolean().default(true),
   time: z.boolean().default(true),
   portrait: z.number().min(30).max(72).default(38),

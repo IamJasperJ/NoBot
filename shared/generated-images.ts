@@ -22,3 +22,12 @@ export type GeneratedImage = z.infer<typeof generatedEntry> & {
   rounds: GeneratedRound[]
   index: number
 }
+
+export type ImagePreview = Omit<GeneratedImage, 'rounds'> & {
+  count: number
+  origin?: string
+  actor?: string
+  avatars: boolean
+  background: boolean
+  images: string[]
+}

@@ -1,4 +1,5 @@
 export const chatEn = {
+  '图片已变化，请重新选择。': 'The image changed. Please select it again.',
   '同步失败，已保留当前页面。': 'Sync failed. Your current view has been kept.',
   '正在等待插件…': 'Waiting for plugins…',
   '插件正在生成草稿…': 'Plugin is generating a draft…',

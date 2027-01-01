@@ -9,3 +9,13 @@ export type Activity = {
 }
 
 export type WorkspaceChange = 'plugins' | 'tasks' | 'media'
+
+export interface PluginTiming {
+  stage: string
+  count: number
+  failures: number
+  lastMs: number
+  maxMs: number
+  maxSyncMs: number
+  lastFailure?: number
+}

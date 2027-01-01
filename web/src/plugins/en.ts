@@ -1,4 +1,13 @@
 export const pluginsEn = {
+  运行诊断: 'Runtime diagnostics',
+  本次启用以来的调用记录: 'Calls since activation',
+  暂无调用记录: 'No calls yet',
+  次调用: 'calls',
+  次失败: 'failures',
+  最近耗时: 'Last',
+  最长耗时: 'Max',
+  最长同步执行: 'Max synchronous time',
+  上次失败: 'Last failure',
   保存当前预设: 'Save current profile',
   本次使用的预设: 'Profile for this action',
   删除所选预设: 'Delete selected profile',

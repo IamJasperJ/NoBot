@@ -186,7 +186,7 @@ export function connectPanel(
         const { token } = await authorize()
         if (previewing(port)) return reply(id, { error: t('插件数据访问被拒绝。') })
         const args = includeProfiles ? { ...value.data, includeProfiles: true } : value.data
-        const response = await request(`${base}/draft`, 'POST', { token, revision, args }, requestSignal)
+        const response = await request(`${base}/draft`, 'POST', { token, revision, args, details: true }, requestSignal)
         reply(id, { value: response })
       } catch (error) {
         reply(id, {

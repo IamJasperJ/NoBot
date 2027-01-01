@@ -14,6 +14,7 @@ import { type PanelProps, request, useAction } from '../api.ts'
 import { Icon, IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
 import { useChoices } from './Choices.tsx'
+import { Diagnostics } from './Diagnostics.tsx'
 import { PluginPanel } from './Panel.tsx'
 import { ProfilesField } from './Profiles.tsx'
 import { Resources } from './Resources.tsx'
@@ -262,6 +263,7 @@ export function Editor({ plugin, props, draft, change, back }: Props) {
             special={special}
           />
         </fieldset>
+        {!term && plugin.active && <Diagnostics id={plugin.id} revision={plugin.revision} />}
       </div>
       {(!toggleOnly || retry) && (
         <footer className="plugin-actions">

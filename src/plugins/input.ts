@@ -1,10 +1,12 @@
-import { contentText } from '@earendil-works/pi-ai'
+import { draftResult } from '../../shared/drafts.ts'
 import { imagePrefix, isImageUrl } from '../../shared/images.ts'
 import { type InputSource, maxActionInput } from '../../shared/plugins.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
 import { DomainError } from '../i18n/index.ts'
 import { completionOptions } from '../providers/completions.ts'
 import { defaultModel } from '../providers/models.ts'
+import { readReply } from '../runtime/agent.ts'
+import { GenerationTrace } from '../runtime/diagnostics.ts'
 import { imageInput } from '../runtime/image-input.ts'
 import { worldRules } from '../worlds/world.ts'
 
@@ -14,6 +16,13 @@ export function actionCast(store: ChatStore, chat: ChatCursor, actor?: string) {
   const character = actor ? actors.find((a) => a.id === actor) : actors.length === 1 ? actors[0] : undefined
   if (actor && !character) throw new DomainError('INVALID_ACTOR')
   return { character, user: cast.find((p) => p.controller === 'human') }
+}
+
+// Every message action reads up to the selected public message. Do not move the live cursor.
+export function actionScope(store: ChatStore, chat: ChatCursor, message?: number) {
+  if (message === undefined) return chat
+  store.timeline.actionMessage(chat, message)
+  return { ...chat, leaf: message }
 }
 
 // Fetch only an explicitly selected source. Never include hidden entries, discarded branches or private comments.
@@ -75,7 +84,7 @@ export async function rewriteInput(
   const name = store.options(chat).model || store.preferences.read().model || defaultModel
   const { models, modelRequest } = store.catalog
   const { model, apiKey, connection, transport } = await modelRequest(name)
-  const options = { apiKey, signal, fetch: transport, maxTokens: Math.min(1024, model.maxTokens) }
+  const options = { apiKey, signal, fetch: transport, maxRetries: 0, maxTokens: Math.min(1024, model.maxTokens) }
   if (avatar && !model.input.includes('image')) throw new DomainError('PLUGIN_VISION_REQUIRED')
   const context = {
     messages: imageInput(store.images)([
@@ -91,10 +100,14 @@ export async function rewriteInput(
             ...completionOptions(model, { connection, transport }),
           })
         : await models.completeSimple(model, context, options)
-    const result = contentText(reply.content).trim()
-    if ((reply.stopReason === 'stop' || reply.stopReason === 'length') && result && result.length <= maxActionInput)
-      return result
-  } catch {
+    const trace = new GenerationTrace()
+    trace.received(reply)
+    const { text } = readReply(reply, false, trace)
+    const result = draftResult(text.trim(), reply.stopReason === 'length')
+    if (result.truncated) throw new DomainError('PLUGIN_REWRITE_TRUNCATED')
+    if (reply.stopReason === 'stop' && result.text.length <= maxActionInput) return result.text
+  } catch (error) {
+    if (error instanceof DomainError) throw error
     // Provider responses may contain private input or authentication details.
   }
   throw new DomainError('PLUGIN_REWRITE_FAILED')

@@ -143,7 +143,7 @@ export function useChatPlugins({
               const existing = message && pictures.forMessage(message.id)
               if (existing) {
                 if (existing.task && existing.task.phase !== 'failed') return
-                return setModal({ ...invocation, ...existing })
+                return void pictures.open(invocation, existing)
               }
               if (message && action.input.messageSource && invocation.initial?.trim()) {
                 const who = actors.find((a) => a.id === message.speakerId) ?? actors[0]

@@ -1,7 +1,7 @@
 import { faArrowDown } from '@fortawesome/free-solid-svg-icons'
 import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Draft } from '../../../shared/generation.ts'
-import type { ImageFeed } from '../../../shared/image-tasks.ts'
+import type { ImagePage } from '../../../shared/image-tasks.ts'
 import type { VisibleMessage } from '../../../src/chats/timeline.ts'
 import { ApiError, type Chat, chatPath, request } from '../api.ts'
 import { historyLoaded } from '../frontend-events.ts'
@@ -18,7 +18,8 @@ interface Props {
   reveal: RefObject<Reveal | null>
   editing?: number
   chat: Chat
-  media?: ImageFeed
+  media?: ImagePage
+  extendMedia: (from: number, before: number) => void
   before?: ReactNode
   editedLine?: Pick<VisibleMessage, 'id'>
   removed?: ReadonlySet<number>
@@ -37,6 +38,7 @@ export function History({
   reveal,
   editing,
   media,
+  extendMedia,
   before,
   editedLine,
   removed,
@@ -87,6 +89,7 @@ export function History({
       const result = await request<VisibleMessage[]>(`${chatPath(chat)}/messages?before=${first.id}`)
       if (!box.current || version.current !== current) return
       preserve()
+      if (result.length) extendMedia(result[0]?.parentId ? result[0].id : 0, first.id)
       for (const line of result) origins.set(line, chat.cursor.revision)
       replace((list) => [...result, ...list])
       historyLoaded(chat.cursor.id, result.filter((m) => m.kind !== 'comment' && !m.excluded).length)

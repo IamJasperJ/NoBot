@@ -285,6 +285,7 @@ export default function ChatView({
           editing={editing?.id}
           chat={chat}
           media={pictures.data}
+          extendMedia={pictures.extend}
           before={pictures.render(null)}
           editedLine={timeline.editedLine}
           removed={timeline.removed}

@@ -61,6 +61,7 @@ export type ChatChange =
   | 'configured'
   | 'participants'
   | 'turn'
+  | 'regenerated'
   | 'appended'
   | 'extended'
   | 'edited'

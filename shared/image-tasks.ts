@@ -1,4 +1,4 @@
-import type { GeneratedImage, GeneratedRound } from './generated-images.ts'
+import type { GeneratedImage, GeneratedRound, ImagePreview } from './generated-images.ts'
 import type { ActionOptions } from './plugins.ts'
 
 export type ImageTask = Omit<GeneratedImage, 'rounds' | 'index'> & {
@@ -15,3 +15,5 @@ export function executing(task: ImageTask) {
 }
 
 export type ImageFeed = { images: GeneratedImage[]; tasks: ImageTask[] }
+
+export type ImagePage = { images: ImagePreview[]; tasks: ImageTask[] }

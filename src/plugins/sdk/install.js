@@ -30,6 +30,7 @@ function install(host) {
     ...context,
     ...api,
     generateDraft: ctx.generateDraft,
+    generateDraftResult: ctx.generateDraftResult,
     cancelDraft: ctx.cancelDraft,
     executeProgram: ctx.executeProgram,
     prefetchMessages: ctx.prefetchMessages,

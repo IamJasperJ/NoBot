@@ -23,7 +23,7 @@ import type { SecretUpdate } from '../storage/plugin-settings.ts'
 import { checkOverrides, configuration, configurationError, secretBindings, secretSnapshot } from './configuration.ts'
 import type { DiscoveryIssue } from './directory.ts'
 import { actionCard, type Preparation, prepareImageInput } from './image-input.ts'
-import { actionIdentity, rewriteInput, sourceText } from './input.ts'
+import { actionIdentity, actionScope, rewriteInput, sourceText } from './input.ts'
 import { type ImageSubmit, type Instance, type PluginLoader, prepareInstance, retire } from './instance.ts'
 import { profileAccess } from './profiles.ts'
 import { pluginTask } from './task.ts'
@@ -125,6 +125,11 @@ export class PluginHost {
       imageTool: entry.instance.imageTool,
       signal: entry.instance.interaction.signal,
     }
+  }
+  timings(id: string) {
+    const entry = this.entries.get(id)
+    if (!entry) throw new DomainError('PLUGIN_NOT_FOUND')
+    return { revision: entry.state.revision, stages: entry.instance?.metrics.snapshot() ?? [] }
   }
   list() {
     return Array.from(this.entries.values(), (e) => this.view(e))
@@ -254,9 +259,9 @@ export class PluginHost {
     const placement = messageId === undefined ? 'chat' : 'message'
     const input = entry?.manifest.actions.find((a) => a.id === action && a.placement === placement)?.input
     if (!entry?.instance || !input || this.closing.signal.aborted) throw new DomainError('PLUGIN_ACTION_INVALID')
-    if (messageId !== undefined) this.store.timeline.actionMessage(chat, messageId)
+    const scope = actionScope(this.store, chat, messageId)
     if ('source' in request && input.sources?.includes(request.source))
-      return sourceText(this.store, chat, request.source, actor)
+      return sourceText(this.store, scope, request.source, actor)
     if ('rewrite' in request && input.rewrite) {
       const caller = AbortSignal.any([parent, entry.instance.interaction.signal, this.closing.signal])
       const custom = input.rewriteField ? entry.state.values[input.rewriteField] : undefined
@@ -304,7 +309,7 @@ export class PluginHost {
     if (source && !enabled?.sources?.includes(source)) throw new DomainError('PLUGIN_ACTION_INVALID')
     checkOverrides(entry.manifest.settings, entry.state.values, enabled?.overrides, options.overrides)
     const identity = {
-      ...actionIdentity(this.store, chat, actor, avatars),
+      ...actionIdentity(this.store, message ? { ...chat, leaf: message.id } : chat, actor, avatars),
       ...(enabled?.cardExtension && { card: actionCard(this.store, chat, actor, enabled.cardExtension) }),
       source,
       overrides: Object.freeze(overrides),

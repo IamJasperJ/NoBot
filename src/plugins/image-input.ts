@@ -10,7 +10,7 @@ import {
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
 import { DomainError } from '../i18n/index.ts'
 import { worldRules } from '../worlds/world.ts'
-import { actionCast, actionIdentity, rewriteInput } from './input.ts'
+import { actionCast, actionIdentity, actionScope, rewriteInput } from './input.ts'
 
 type Spec = NonNullable<PluginAction['input']>
 export type ImageInputHandler = (event: Record<string, unknown>, signal: AbortSignal) => unknown
@@ -66,7 +66,7 @@ export function actionMaterial(
 ) {
   const fields = spec.materials?.[source]
   if (!fields) throw new DomainError('PLUGIN_ACTION_INVALID')
-  if (messageId) store.timeline.actionMessage(chat, messageId)
+  const scope = actionScope(store, chat, messageId)
   const { character, user } = actionCast(store, chat, actor)
   const restricted = !worldRules(chat.worldId).isDefault
   const describe = (person: typeof character) => {
@@ -77,7 +77,7 @@ export function actionMaterial(
   const place = fields.scene && restricted ? store.atlas.get(chat.worldId, chat.id) : undefined
   const lines = fields.lines
     ? store.timeline
-        .page(messageId ? { ...chat, leaf: messageId } : chat, undefined, fields.lines)
+        .page(scope, undefined, fields.lines)
         .filter((m) => !m.excluded && m.kind !== 'comment' && m.content.trim())
         .map((m) => ({
           speaker: m.speakerName,

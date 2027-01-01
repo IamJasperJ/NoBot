@@ -322,7 +322,7 @@ export async function activateGuest(
     } finally {
       module.dispose()
     }
-    await invoke(-1, context.config)
+    await context.metrics.observe('activate', () => invoke(-1, context.config))
   } catch (error) {
     close()
     throw error instanceof DomainError ? error : failure()

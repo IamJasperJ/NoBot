@@ -98,6 +98,10 @@ export const errors = {
   REGEX_CONFLICT: ['正则规则已更新，请刷新后重试。', 'Regular expression rules changed. Refresh and try again.'],
   REGEX_LIMIT: ['每个会话最多保存 32 条正则规则。', 'Each chat can have at most 32 regular expression rules.'],
   PLUGIN_ACTION_INVALID: ['此插件动作不可用。', 'This plugin action is unavailable.'],
+  PLUGIN_REWRITE_TRUNCATED: [
+    '整理提示词时达到输出上限，未提交绘图。请缩短素材后重试。',
+    'The rewritten prompt reached the output limit. No image was submitted. Shorten the source and try again.',
+  ],
   PLUGIN_ACTION_FAILED: ['插件动作执行失败。', 'The plugin action failed.'],
   PLUGIN_PREPARATION_REJECTED: ['准备输入失败。{reason}', 'Could not prepare the input. {reason}'],
   INVALID_VARIABLE: ['变量名称、值或作用域无效。', 'Invalid variable name, value or scope.'],

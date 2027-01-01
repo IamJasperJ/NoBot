@@ -28,3 +28,14 @@ export const draftRequest = z.discriminatedUnion('mode', [
 ])
 export type DraftRequest = z.infer<typeof draftRequest>
 export type DraftInput = z.input<typeof panelDraftRequest>
+
+export type DraftResult = {
+  text: string
+  finishReason: 'stop' | 'length'
+  truncated: boolean
+  usage?: { inputTokens: number; outputTokens: number; cacheRead: number; cacheWrite: number; reasoningTokens?: number }
+}
+
+export function draftResult(text: string, truncated: boolean, usage?: DraftResult['usage']): DraftResult {
+  return { text, truncated, finishReason: truncated ? 'length' : 'stop', ...(usage && { usage }) }
+}

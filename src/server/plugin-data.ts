@@ -1,6 +1,6 @@
 import type { Hono } from 'hono'
 import { z } from 'zod'
-import { draftRequest } from '../../shared/drafts.ts'
+import { draftRequest, draftResult } from '../../shared/drafts.ts'
 import { panelAccess, panelCall, pluginId } from '../../shared/plugins.ts'
 import { scriptSelection } from '../prompt/script-sources.ts'
 import { chatId, cursor, input, rev, type Services, uuid, worldId } from './input.ts'
@@ -58,7 +58,10 @@ export function pluginDataRoutes(app: Hono, services: Services) {
     return c.json({ ok: true })
   })
   app.post(`${base}/draft`, async (c) => {
-    const { token, revision, args } = await input(c, turn.extend({ args: draftRequest }))
+    const { token, revision, args, details } = await input(
+      c,
+      turn.extend({ args: draftRequest, details: z.literal(true).optional() }),
+    )
     const chat = cursor(c, services, revision)
     const plugin = pluginId.parse(c.req.param('pluginId'))
     const grant = panels.draftSignal(chat, plugin, token, args.mode === 'context')
@@ -67,7 +70,13 @@ export function pluginDataRoutes(app: Hono, services: Services) {
     const state = await services.jobs.requestDraft(chat, args, signal, plugin)
     if (signal.aborted || state.phase === 'cancelled') return c.json({ error: services.t('已取消') }, 409)
     if (state.phase !== 'completed') return c.json({ error: state.error }, 502)
-    return c.json({ revision, result: state.drafts.at(-1)!.text, truncated: state.truncated || undefined })
+    const result = draftResult(state.drafts.at(-1)!.text, state.truncated, state.usage)
+    return c.json({
+      revision,
+      result: result.text,
+      truncated: result.truncated || undefined,
+      ...(details && { finishReason: result.finishReason, usage: result.usage }),
+    })
   })
   app.post(`${base}/dialogue`, async (c) => {
     const { token, revision } = await input(c, turn)

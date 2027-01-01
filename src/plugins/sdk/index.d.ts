@@ -1,4 +1,4 @@
-import type { DraftInput } from '../../../shared/drafts.ts'
+import type { DraftInput, DraftResult } from '../../../shared/drafts.ts'
 import type { InjectionApi } from './injections.js'
 import type { MessageApi } from './messages.js'
 import type { VariableApi } from './variables.js'
@@ -200,6 +200,7 @@ export interface NoBotSdk extends NativeApi {
   initialize(): Promise<void>
   flush(): Promise<void>
   generateDraft(request: DraftInput): Promise<string>
+  generateDraftResult(request: DraftInput): Promise<DraftResult>
   cancelDraft(): Promise<boolean>
   executeProgram(name: string, source: string): Promise<string>
   prefetchMessages(first?: number): Promise<void>

@@ -8,12 +8,12 @@ import {
   faTrashCan,
   faXmark,
 } from '@fortawesome/free-solid-svg-icons'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef } from 'react'
-import type { GeneratedImage } from '../../../shared/generated-images.ts'
-import { executing as active, type ImageFeed, type ImageTask } from '../../../shared/image-tasks.ts'
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { GeneratedImage, ImagePreview } from '../../../shared/generated-images.ts'
+import { executing as active, type ImagePage, type ImageTask } from '../../../shared/image-tasks.ts'
 import type { ActionOptions, PluginValues, PluginView } from '../../../shared/plugins.ts'
-import { type Chat, chatPath, contentRevision, type PanelProps, request } from '../api.ts'
+import { type Chat, chatPath, type PanelProps, request } from '../api.ts'
 import { useConfirm } from '../Confirm.tsx'
 import { Icon, IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
@@ -23,7 +23,7 @@ import { MessageRow } from './Message.tsx'
 
 const phases = { prepare: '正在读取素材…', rewrite: '正在整理提示词…', generate: '正在生成图片…' } as const
 
-type Item = { image?: GeneratedImage; task?: ImageTask }
+type Item = { image?: ImagePreview; task?: ImageTask }
 
 export function useGeneratedImages(
   chat: Chat,
@@ -39,16 +39,49 @@ export function useGeneratedImages(
   const path = chatPath(chat)
   const url = `${path}/generated-images`
   const { revision } = chat.cursor
-  const queryKey = [url, contentRevision(chat)]
-  const feed = useQuery<ImageFeed>({
+  const first = chat.messages[0]
+  const initial = () => ({
+    revision: chat.navigation?.revision,
+    latest: first?.parentId ? first.id : 0,
+    older: [] as { from: number; before: number }[],
+  })
+  const [ranges, setRanges] = useState(initial)
+  if (
+    ranges.revision !== chat.navigation?.revision ||
+    (ranges.latest > 0 && (first?.id ?? 0) < ranges.latest && !ranges.older.length)
+  )
+    setRanges(initial())
+  const queryKey = [url, chat.mediaRevision]
+  const latestUrl = `${url}?from=${ranges.latest}`
+  function extend(from: number, before: number) {
+    setRanges((current) => {
+      const bound = current.older.at(-1)?.from ?? current.latest
+      if (bound === 0 || from >= bound || before > bound) return current
+      return { ...current, older: [...current.older, { from, before: bound }] }
+    })
+  }
+  const earlier = useQueries({
+    queries: ranges.older.map(({ from, before }) => ({
+      queryKey: [...queryKey, from, before],
+      queryFn: ({ signal }: { signal: AbortSignal }) =>
+        request<ImagePage>(`${url}?from=${from}&before=${before}`, 'GET', undefined, signal),
+      staleTime: Infinity,
+      gcTime: 0,
+    })),
+    combine: (pages) => ({
+      images: pages.flatMap((p) => p.data?.images ?? []),
+      error: pages.find((p) => p.error)?.error,
+    }),
+  })
+  const feed = useQuery<ImagePage>({
     queryKey,
     queryFn: async ({ signal }) => {
-      const prev = cache.getQueryState<ImageFeed>(queryKey)
+      const prev = cache.getQueryState<ImagePage>(queryKey)
       const watch = prev?.isInvalidated ? undefined : prev?.data?.tasks.filter(active)
-      if (!watch?.length || !prev?.data) return request<ImageFeed>(url, 'GET', undefined, signal)
+      if (!watch?.length || !prev?.data) return request<ImagePage>(latestUrl, 'GET', undefined, signal)
       const tickets = watch.map((job) => job.ticket).join(',')
-      const update = await request<{ tasks: ImageTask[]; images?: GeneratedImage[] }>(
-        `${url}?watch=${tickets}`,
+      const update = await request<{ tasks: ImageTask[]; images?: ImagePreview[] }>(
+        `${latestUrl}&watch=${tickets}`,
         'GET',
         undefined,
         signal,
@@ -58,24 +91,56 @@ export function useGeneratedImages(
     refetchInterval: ({ state }) => (state.data?.tasks.some(active) ? 1000 : false),
     gcTime: 0,
   })
+  const data = useMemo(
+    () => (feed.data ? { tasks: feed.data.tasks, images: [...feed.data.images, ...earlier.images] } : undefined),
+    [feed.data, earlier.images],
+  )
+  const detail = useRef<AbortController | null>(null)
+  useEffect(() => () => detail.current?.abort(), [url, revision])
+  async function open(invocation: Invocation, item: Item, repeat = false) {
+    if (disabled) return
+    detail.current?.abort()
+    const controller = new AbortController()
+    detail.current = controller
+    try {
+      const current = item.image
+      const image = current
+        ? await request<GeneratedImage>(`${url}/${current.id}`, 'GET', undefined, controller.signal)
+        : undefined
+      if (controller.signal.aborted) return
+      const action = { ...invocation, image, task: item.task }
+      if (repeat && current && image) {
+        const round = image.rounds[image.index]!
+        if (
+          image.index !== current.index ||
+          image.rounds.length !== current.count ||
+          round.result.images[0] !== current.images[0]
+        ) {
+          await refresh()
+          throw new Error(t('图片已变化，请重新选择。'))
+        }
+        if (!round.options.avatars) return await start(action, round.value, round.options, { repeat: true })
+      }
+      edit(action)
+    } catch (error) {
+      if (!controller.signal.aborted) onError(error)
+    }
+  }
   const waiting = useRef(new Map<string, string | undefined>())
   useEffect(() => {
-    const data = feed.data
     if (!data) return
     for (const [id, previous] of waiting.current) {
       if (data.tasks.some((task) => task.id === id)) continue
       const image = data.images.find((i) => i.id === id)
-      const round = image?.rounds[image.index]
-      if (round?.result.background && round.result.images[0] && round.result.images[0] !== previous)
-        background(round.result.images[0])
+      if (image?.background && image.images[0] && image.images[0] !== previous) background(image.images[0])
     }
     waiting.current = new Map(
       data.tasks.filter(active).map((task) => {
         const prior = data.images.find((i) => i.id === task.id)
-        return [task.id, prior?.rounds[prior.index]?.result.images[0]]
+        return [task.id, prior?.images[0]]
       }),
     )
-  }, [feed.data, background])
+  }, [data, background])
   const swipe = useRef<{ id: string; x: number; y: number } | null>(null)
   const submitting = useRef(false)
   const refresh = () => cache.invalidateQueries({ queryKey: [url] })
@@ -117,7 +182,7 @@ export function useGeneratedImages(
       trigger?.accepted()
       edit(null)
       await cache.cancelQueries({ queryKey })
-      cache.setQueryData<ImageFeed>(queryKey, (old) => ({
+      cache.setQueryData<ImagePage>(queryKey, (old) => ({
         images: old?.images ?? [],
         tasks: [...(old?.tasks ?? []).filter((item) => item.id !== job.id), job],
       }))
@@ -131,8 +196,8 @@ export function useGeneratedImages(
 
   // The job and its persisted image share the same ID. Keep the last successful image visible while it is being redrawn.
   const items = new Map<string, Item>()
-  for (const image of feed.data?.images ?? []) items.set(image.id, { image })
-  for (const task of feed.data?.tasks ?? []) items.set(task.id, { ...items.get(task.id), task })
+  for (const image of data?.images ?? []) items.set(image.id, { image })
+  for (const task of data?.tasks ?? []) items.set(task.id, { ...items.get(task.id), task })
   const groups = new Map<number | null, Item[]>()
   for (const item of items.values()) {
     const entry = item.image ?? item.task!
@@ -151,15 +216,12 @@ export function useGeneratedImages(
       const { id, pluginId, actionId, messageId } = entry
       const plugin = plugins?.find((p) => p.active && p.id === pluginId)
       const action = plugin?.actions.find((a) => a.id === actionId && a.input?.images)
-      const invocation = plugin && action ? { plugin, action, revision, messageId, image, task } : undefined
-      const round = image?.rounds[image.index]
-      const actor = task?.options.actor ?? round?.options.actor
+      const invocation = plugin && action ? { plugin, action, revision, messageId, task } : undefined
+      const actor = task?.options.actor ?? image?.actor
       const member = chat.members.find((m) => m.id === actor)
       const pending = task && active(task)
       const redraw = () => {
-        if (!invocation || !round || disabled || task) return
-        if (round.options.avatars) return edit(invocation)
-        void start(invocation, round.value, round.options, { repeat: true })
+        if (invocation && image && !task) void open(invocation, { image }, true)
       }
       const cancel = () => task && void change(`${url}/tasks/${task.ticket}`, 'DELETE')
       const select = (index: number) => void change(`${url}/${id}`, 'PUT', { index })
@@ -189,14 +251,14 @@ export function useGeneratedImages(
               const dx = point.clientX - start.x
               if (Math.abs(dx) < 42 || Math.abs(dx) < 1.5 * Math.abs(point.clientY - start.y)) return
               const next = image.index + (dx < 0 ? 1 : -1)
-              if (image.rounds[next]) select(next)
+              if (next >= 0 && next < image.count) select(next)
               else if (action?.input?.swipeGenerate && !task) {
-                if (next < 0 && image.rounds.length > 1) select(image.rounds.length - 1)
-                if (next === image.rounds.length) redraw()
+                if (next < 0 && image.count > 1) select(image.count - 1)
+                if (next === image.count) redraw()
               }
             }}
           >
-            <MessageImages images={round?.result.images} />
+            <MessageImages images={image?.images} />
             {task && task.phase !== 'failed' && task.phase !== 'review' && (
               <div className="image-placeholder" role="status">
                 <svg
@@ -221,7 +283,12 @@ export function useGeneratedImages(
             )}
           </div>
           {task?.phase === 'review' && invocation && (
-            <button className="image-review" type="button" disabled={disabled} onClick={() => edit(invocation)}>
+            <button
+              className="image-review"
+              type="button"
+              disabled={disabled}
+              onClick={() => void open(invocation, { image, task })}
+            >
               <strong>{t('确认提示词')}</strong>
               <span>{task.value}</span>
             </button>
@@ -229,7 +296,7 @@ export function useGeneratedImages(
           {task?.error && <small role="alert">{task.error}</small>}
           {!pending && (
             <div className="image-controls">
-              {image && image.rounds.length > 1 && (
+              {image && image.count > 1 && (
                 <>
                   <IconButton
                     icon={faChevronLeft}
@@ -238,12 +305,12 @@ export function useGeneratedImages(
                     onClick={() => select(image.index - 1)}
                   />
                   <small>
-                    {image.index + 1} / {image.rounds.length}
+                    {image.index + 1} / {image.count}
                   </small>
                   <IconButton
                     icon={faChevronRight}
                     label={t('下一轮')}
-                    disabled={image.index + 1 === image.rounds.length}
+                    disabled={image.index + 1 === image.count}
                     onClick={() => select(image.index + 1)}
                   />
                 </>
@@ -254,14 +321,14 @@ export function useGeneratedImages(
                     icon={faPencil}
                     label={t('编辑提示词')}
                     disabled={disabled}
-                    onClick={() => edit(invocation)}
+                    onClick={() => void open(invocation, { image, task })}
                   />
-                  {round && !task && !round.options.avatars && (
+                  {image && !task && !image.avatars && (
                     <IconButton icon={faRotateRight} label={t('再来一张')} disabled={disabled} onClick={redraw} />
                   )}
                 </>
               )}
-              {round?.result.images.map((src, i) => (
+              {image?.images.map((src, i) => (
                 <a key={src} href={src} download title={t('下载图片')} aria-label={`${t('下载图片')} ${i + 1}`}>
                   <Icon icon={faDownload} size={14} />
                 </a>
@@ -293,8 +360,10 @@ export function useGeneratedImages(
   return {
     start,
     render,
-    data: feed.data,
-    error: feed.error,
+    data,
+    open,
+    extend,
+    error: feed.error ?? earlier.error,
     busy: (id: number) => groups.get(id)?.some((item) => item.task?.messageId === id && item.task.phase !== 'failed'),
     forMessage: (id: number) => groups.get(id)?.find((item) => (item.image ?? item.task)?.messageId === id),
   }

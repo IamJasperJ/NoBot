@@ -237,3 +237,21 @@ test('The finish stage can reject rewritten text without exposing model output o
   assert.deepEqual(stages, ['prepare', 'finish'])
   assert.equal(mock.state.callCount, 1)
 })
+
+test('A truncated rewrite cannot spend an image request or silently change the original input', async (t) => {
+  const { store, chat, plugins } = fixture(t)
+  const mock = install(t)
+  mock.setResponses([fauxAssistantMessage('partial', { stopReason: 'length' })])
+  store.preferences.update({ model: 'deepseek/image-rewrite' })
+  await plugins.register(manifest, () => ({
+    activate({ action }) {
+      action('draw', () => assert.fail('unexpected action'))
+    },
+  }))
+  await plugins.update('demo', { revision: 0, enabled: true, values: {} })
+  await assert.rejects(
+    plugins.prepare('demo', 'draw', chat, undefined, new AbortController().signal, undefined, { rewrite: 'before' }),
+    { code: 'PLUGIN_REWRITE_TRUNCATED' },
+  )
+  assert.equal(mock.state.callCount, 1)
+})

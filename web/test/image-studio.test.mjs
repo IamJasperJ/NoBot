@@ -210,7 +210,7 @@ test('Stopping an image task leaves no generated image after reload', async (t) 
   await button('停止等待').click()
   assert.equal((await stopped).status(), 200)
   await button('停止等待').waitFor({ state: 'hidden' })
-  const fetched = page.waitForResponse('**/generated-images')
+  const fetched = page.waitForResponse('**/generated-images?from=*')
   await page.reload()
   assert.deepEqual(await (await fetched).json(), { images: [], tasks: [] })
   await page.getByLabel('消息草稿').waitFor()
@@ -240,9 +240,9 @@ test('Image tools refresh the feed on submission without polling during text gen
   await post('/worlds/1/chats', { roster: { actors: [], muted: [] }, options: { model: 'compatible/test' } })
   let loads = 0
   page.on('request', (req) => {
-    if (req.url().endsWith('/generated-images')) loads++
+    if (new URL(req.url()).pathname.endsWith('/generated-images')) loads++
   })
-  const initial = page.waitForResponse('**/generated-images')
+  const initial = page.waitForResponse('**/generated-images?from=*')
   await page.goto(base)
   await initial
   await page.getByLabel('消息草稿').fill('Draw it')
@@ -251,15 +251,50 @@ test('Image tools refresh the feed on submission without polling during text gen
   const before = loads
   await new Promise((resolve) => setTimeout(resolve, 1400))
   assert.equal(loads, before)
-  const feed = page.waitForResponse('**/generated-images')
+  const feed = page.waitForResponse('**/generated-images?from=*')
   send(
     { tool_calls: [{ index: 0, id: 'tool_1', type: 'function', function: { name: 'draw', arguments: '{}' } }] },
     'tool_calls',
   )
   const data = await (await feed).json()
-  assert.equal((data.tasks[0] ?? data.images[0]?.rounds[0])?.origin, 'tool')
+  assert.equal((data.tasks[0] ?? data.images[0])?.origin, 'tool')
   const finish = await pending[1].promise
   finish({ content: 'Picture ready' }, 'stop')
   await page.locator('#chat article[data-id] .prose').filter({ hasText: 'Picture ready' }).waitFor()
   await page.locator('#chat .image-task img').first().waitFor()
+})
+
+test('Image pages follow the history window and only the editor fetches full rounds', async (t) => {
+  const { base, post, page } = await fixture(t, undefined, studio)
+  await post('/plugins/studio', { revision: 0, enabled: true, values: {} }, 'PUT')
+  const actor = await post('/characters', { name: 'Guide' })
+  const history = Array.from({ length: 65 }, (_, i) =>
+    JSON.stringify({ name: 'Guide', is_user: false, mes: `line ${i}` }),
+  ).join('\n')
+  const chat = await post('/worlds/1/chats', { roster: { actors: [actor.id], muted: [] }, options: {}, history })
+  const path = `/worlds/1/chats/${chat.id}`
+  const ticket = await post(`${path}/plugin-actions/studio/illustrate/images`, {
+    revision: chat.revision,
+    messageId: 1,
+    input: 'private prompt',
+  })
+  const loaded = []
+  page.on('response', (r) => {
+    if (r.url().includes('/generated-images')) loaded.push(new URL(r.url()))
+  })
+  await page.goto(base)
+  const button = (name) => page.getByRole('button', { name, exact: true })
+  await button('加载更早的消息').waitFor()
+  await page.waitForFunction(async () => (await (await fetch('/api/activity')).json()).length === 0)
+  await button('加载更早的消息').click()
+  const image = page.locator('article[data-id="1"] .image-task')
+  await image.scrollIntoViewIfNeeded()
+  await image.locator('img').waitFor()
+  assert.ok(loaded.some((u) => u.searchParams.has('before')))
+  assert.ok(!loaded.some((u) => u.pathname.endsWith(ticket.id)))
+  await image.getByRole('button', { name: '编辑提示词' }).click()
+  const field = page.getByRole('dialog').getByLabel('画面提示词')
+  await field.waitFor()
+  assert.equal(await field.inputValue(), 'private prompt')
+  assert.equal(loaded.filter((u) => u.pathname.endsWith(ticket.id)).length, 1)
 })

@@ -50,7 +50,10 @@ export function imageJobs(store: ChatStore, host: PluginHost, runs: Generations,
     job.finish()
   }
   const off = store.hooks.on('chat.changed', ({ chatId, change }) => {
-    if (!isNavigation(change) && !['deleted', 'messagesRemoved', 'truncated', 'visibility', 'turn'].includes(change))
+    if (
+      !isNavigation(change) &&
+      !['deleted', 'messagesRemoved', 'truncated', 'visibility', 'regenerated'].includes(change)
+    )
       return
     for (const job of jobs.values())
       if (job.chat.id === chatId && (change === 'deleted' || !visible(job.chat, job))) remove(job)

@@ -44,6 +44,7 @@ export async function chatView(
     objects: store.atlas.points(chat).map(({ detail: _, ...item }) => item),
     cursor: chat,
     navigation: store.navigation(chat),
+    mediaRevision: store.mediaVersion(chat),
     options: store.options(chat),
     scriptPreset: store.prompts.scriptBinding(chat),
     bookRevision: store.lore.bookRevision(chat.worldId),

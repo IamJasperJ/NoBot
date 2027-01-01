@@ -4,6 +4,7 @@ import {
   type GeneratedRound,
   generatedEntry,
   generatedRound,
+  type ImagePreview,
   maxGeneratedRounds,
 } from '../../shared/generated-images.ts'
 import { imagePrefix } from '../../shared/images.ts'
@@ -38,7 +39,7 @@ const onBranch = `(g.anchor_id IS NULL OR EXISTS(
     SELECT 1 FROM selected WHERE owner_id=g.chat_id AND g.anchor_id BETWEEN first_id AND last_id))
   AND (g.message_id IS NULL OR (m.excluded=0 AND m.kind<>'comment'))`
 
-function read(row: Record<string, SQLOutputValue>): GeneratedImage {
+function header(row: Record<string, SQLOutputValue>) {
   return {
     id: String(row.id),
     anchorId: row.anchor_id === null ? null : Number(row.anchor_id),
@@ -46,11 +47,13 @@ function read(row: Record<string, SQLOutputValue>): GeneratedImage {
     pluginId: String(row.plugin_id),
     actionId: String(row.action_id),
     createdAt: Number(row.created_at),
-    rounds: JSON.parse(String(row.rounds)),
     index: Number(row.selected),
   }
 }
 
+function read(row: Record<string, SQLOutputValue>): GeneratedImage {
+  return { ...header(row), rounds: JSON.parse(String(row.rounds)) }
+}
 export class GeneratedImages {
   private readonly db: DatabaseSync
 
@@ -90,6 +93,35 @@ export class GeneratedImages {
       ORDER BY g.anchor_id,g.created_at,g.rowid`)
       .all(path)
       .map(read)
+  }
+
+  // Resolve only the selected display metadata within a loaded range. No prompt or override crosses this boundary.
+  page(chat: ChatCursor, from: number, before?: number): ImagePreview[] {
+    const path = this.path(chat)
+    if (!path) throw new DomainError('CHAT_NOT_FOUND')
+    return this.db
+      .prepare(`${segments}
+      SELECT g.id,g.anchor_id,g.message_id,g.plugin_id,g.action_id,g.created_at,g.selected,
+        json_array_length(g.rounds) AS count,
+        json_extract(g.rounds,'$['||g.selected||'].result.images') AS images,
+        json_extract(g.rounds,'$['||g.selected||'].origin') AS origin,
+        json_extract(g.rounds,'$['||g.selected||'].options.actor') AS actor,
+        json_extract(g.rounds,'$['||g.selected||'].options.avatars') AS avatars,
+        json_extract(g.rounds,'$['||g.selected||'].result.background') AS background
+      FROM generated_images g LEFT JOIN messages m ON g.anchor_id=m.id
+      WHERE g.chat_id=$chat AND ((g.anchor_id >= $from AND g.anchor_id<$before) OR ($from=0 AND g.anchor_id IS NULL))
+        AND ${onBranch}
+      ORDER BY g.anchor_id,g.created_at,g.rowid`)
+      .all({ ...path, from, before: before ?? Number.MAX_SAFE_INTEGER })
+      .map((row) => ({
+        ...header(row),
+        count: Number(row.count),
+        images: JSON.parse(String(row.images)),
+        ...(row.origin !== null && { origin: String(row.origin) }),
+        ...(row.actor !== null && { actor: String(row.actor) }),
+        avatars: !!row.avatars,
+        background: !!row.background,
+      }))
   }
 
   // Prompt hooks need only the selected round, not every redraw, image or plugin override.

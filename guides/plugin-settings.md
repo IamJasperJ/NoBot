@@ -220,3 +220,20 @@ interface PluginProfiles {
 - 账号内的 `GET /api/activity` 只提供任务编号、类型、执行状态、归属、时间等元数据。使用 `DELETE /api/activity/:id` 停止或撤销可见任务。静默草稿仍然只能由发起者接收正文，不能通过聊天重连读取。账号变更流只发出失效通知。
 - 绘图等待确认和失败均不消耗执行名额。等待确认受 30 分钟有效期和 32 项总量限制，执行中的任务最多 8 个。插件重新激活、退出、目标被删除或离开当前分支时，宿主撤销关联票据。客户端应在图片请求中带上 `pluginRevision`，避免继续使用过期的编辑器。过期操作需要重新检查设置及授权，不自动重试。
 - 会话导航由提交后的变更决定。`branch.changed` 带有 `kind` 与 `revision`，区分 `branch`、`alternative`、`greeting` 和 `checkpointOpened`。SDK 在更新可读历史后通知 `nobot.navigation`。切换剧情位置不代表用户新增或删除了消息。需要处理显示的插件可以订阅 `message.rendered`，但它可能随滚动多次触发，不能用于计费或累加剧情数值。
+
+## 生成结果与配图
+
+低层 `NoBot.data('generation.draft', request)` 保留原来的 `result` 和 `truncated`。需要区分完整输出和截断的脚本使用 `NoBot.generateDraftResult(request)`。旧的 `generateDraft` 仍返回字符串。取消或请求失败时 Promise 拒绝，不保存草稿。
+
+```js
+const result = await NoBot.generateDraftResult({
+  mode: 'raw',
+  messages: [{ role: 'user', content: 'Describe the lighting in one paragraph.' }],
+})
+if (result.truncated) throw new Error('Draft is incomplete')
+const { text, finishReason, usage } = result
+```
+
+消息动作以目标消息为素材截止点。配图整理收到被截断的文本时会在执行绘图前终止。聊天客户端通过 `generated-images?from=起始ID&before=截止ID` 分页，范围左闭右开，0 包含首条消息之前的独立图片。列表仅带选中图像、展示属性与轮次数。编辑器使用 `generated-images/:id` 读取完整轮次，服务器复核当前分支。原无参数接口仍保留。
+
+在插件设置底部展开「运行诊断」可以查看当前激活实例各回调阶段的次数、失败数、最近及最长耗时。同步时间只计入进入 QuickJS 到首次返回的时间，完整耗时还包括异步等待。统计按账号与插件实例隔离，重新激活后重置，不保存调用参数、结果或错误原文。

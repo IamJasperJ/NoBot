@@ -18,6 +18,7 @@ import type { VariableDocuments } from '../variables/documents.ts'
 import { type ActionHandler, Actions } from './actions.ts'
 import { Bindings } from './bindings.ts'
 import { type ImageInputHandler, imageHistory } from './image-input.ts'
+import { PluginMetrics } from './metrics.ts'
 import { profileReader } from './profiles.ts'
 import { pluginTask } from './task.ts'
 
@@ -39,6 +40,7 @@ export type ImageSubmit = (
   input: string,
 ) => void
 export interface PluginContext {
+  readonly metrics: PluginMetrics
   readonly profiles: ReturnType<typeof profileReader>
   readonly imageInput: (id: string, handler: ImageInputHandler) => void
   readonly imageTool: (action: string, tool: HookTool, scope?: HookScope) => () => void
@@ -64,6 +66,7 @@ export interface PluginModule {
 }
 export type PluginLoader = () => PluginModule | Promise<PluginModule>
 export interface Instance {
+  metrics: PluginMetrics
   redact: (text: string) => string
   panel?: PluginPanel & { contextAutomation?: true }
   resource?: ResourceHandler
@@ -94,6 +97,7 @@ export async function prepareInstance(
   submit?: ImageSubmit,
 ) {
   const instance: Instance = {
+    metrics: new PluginMetrics(),
     redact(text) {
       for (const key of protectedValues(secrets.values())) text = text.replaceAll(key, '***')
       return store.catalog.redactKeys(text)
@@ -116,6 +120,7 @@ export async function prepareInstance(
       deadline.throwIfAborted()
       await module.activate({
         hooks: instance.bindings.hooks,
+        metrics: instance.metrics,
         imageInput: (id, handler) => {
           check()
           if (instance.inputs.has(id) || !manifest.actions.some((a) => a.id === id && a.input?.images))

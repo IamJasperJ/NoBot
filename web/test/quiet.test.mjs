@@ -19,7 +19,7 @@ async function setup(t, script = false) {
     }
     res.writeHead(200, { 'content-type': 'text/event-stream' })
     res.end(
-      `data: ${JSON.stringify({ id: 'test', model: 'test', choices: [{ index: 0, delta: { role: 'assistant', content: 'Just a draft' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`,
+      `data: ${JSON.stringify({ id: 'test', model: 'test', choices: [{ index: 0, delta: { role: 'assistant', content: 'Just a draft' }, finish_reason: body.includes('Truncated') ? 'length' : 'stop' }] })}\n\ndata: [DONE]\n\n`,
     )
   })
   const options = { model: 'compatible/test' }
@@ -75,6 +75,14 @@ test('Only an explicit per-call confirmation can add full profiles to a script d
   await next
   assert.doesNotMatch(JSON.stringify(received[1]), /PRIVATE_CARD/)
   assert.match(JSON.stringify(received[1]), /PUBLIC_CARD/)
+  const details = marker.evaluate(() =>
+    NoBot.generateDraftResult({ mode: 'raw', messages: [{ role: 'user', content: 'Truncated' }] }),
+  )
+  await answer(page, label, '允许本次生成')
+  const result = await details
+  assert.equal(result.truncated, true)
+  assert.equal(result.finishReason, 'length')
+  assert.equal(result.text, 'Just a draft')
 })
 test('A quiet command offers a draft without saving a turn or replacing unrelated input', async (t) => {
   const { page, chat, read, received, button } = await setup(t)

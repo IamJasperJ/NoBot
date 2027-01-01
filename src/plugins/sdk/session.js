@@ -158,6 +158,15 @@ export function createSession(host) {
     })
     return task
   }
+  async function generateDraftResult(request) {
+    if (draft) throw Error('Generation is unavailable while preparing a turn')
+    if (!state) await initialize()
+    if (!can('generation.draft')) throw Error('Missing generation.draft permission')
+    await flush()
+    if (draft || state.busy) throw Error('Chat is busy')
+    const { result, finishReason, usage, truncated } = await host.data('generation.draft', request, revision)
+    return { text: result, finishReason, truncated: !!truncated, usage }
+  }
   return {
     can,
     read,
@@ -194,13 +203,9 @@ export function createSession(host) {
         macroContext = undefined
       }
     },
+    generateDraftResult,
     async generateDraft(request) {
-      if (draft) throw Error('Generation is unavailable while preparing a turn')
-      if (!state) await initialize()
-      if (!can('generation.draft')) throw Error('Missing generation.draft permission')
-      await flush()
-      if (draft || state.busy) throw Error('Chat is busy')
-      return (await host.data('generation.draft', request, revision)).result
+      return (await generateDraftResult(request)).text
     },
     async cancelDraft() {
       return (await host.data('generation.draft', { cancel: true }, revision)).result

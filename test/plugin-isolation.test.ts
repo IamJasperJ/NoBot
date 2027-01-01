@@ -63,6 +63,13 @@ test('QuickJS isolates globals, files and secrets between accounts and plugin in
       false,
     ])
     assert.equal(JSON.parse((await admin.api(files, 'POST', inspect)).text)[0], 2)
+    const inspectCount = async (user: typeof admin) => {
+      const report = await user.api('/plugins/journal/diagnostics')
+      assert.doesNotMatch(JSON.stringify(report), /only-the-first|process|require/)
+      return report.stages.find((s: { stage: string }) => s.stage === 'resource').count
+    }
+    assert.equal(await inspectCount(admin), 2)
+    assert.equal(await inspectCount(member), 1)
     const name = 'scene.json'
     const write = (text: string) => ({ op: 'write', name, text })
     const [first, second] = await Promise.all([

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { type TestContext, test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
@@ -255,4 +256,40 @@ test('A rolled back navigation leaves no marker, a committed checkpoint is disti
   const later = store.switchTo(mark.cursor, next.leaf!, false).cursor
   const restored = store.play.open(later, mark.id)
   assert.deepEqual(store.navigation(restored), { kind: 'checkpointOpened', revision: restored.revision })
+})
+
+test('An earlier message supplies the same material to the editor and the image request', async (t) => {
+  const { store, chat, call, start, feed, gate } = await fixture(t)
+  const now = store.play.append(chat, { kind: 'player', text: 'FUTURE' }).cursor
+  const res = await call('plugin-actions/studio/illustrate/prepare', 'POST', {
+    revision: now.revision,
+    messageId: chat.leaf,
+    task: { source: 'raw' },
+  })
+  assert.deepEqual(await res.json(), { text: 'A quiet lake' })
+  gate.resolve()
+  await start({ source: 'raw', messageId: chat.leaf }, 'illustrate')
+  await setImmediate()
+  assert.equal((await feed()).images[0]!.rounds[0]!.value, 'A quiet lake')
+})
+
+test('A bounded image page omits prompts, parameters and unselected media but preserves editable detail', async (t) => {
+  const { store, chat, call, url } = await fixture(t)
+  const sample = { value: 'x'.repeat(1100), options: {}, result: { images: [url], generationText: 'a'.repeat(1200) } }
+  for (let i = 0; i < 100; i++) {
+    const entry = { id: randomUUID(), pluginId: 'art', actionId: 'paint', anchorId: chat.leaf, createdAt: i }
+    for (let r = 0; r < 4; r++) store.generatedImages.append(chat, entry, sample)
+  }
+  const legacy = await (await call('generated-images')).text()
+  const page = await (await call('generated-images?from=0')).text()
+  assert.ok(Buffer.byteLength(page) < Buffer.byteLength(legacy) / 15)
+  assert.doesNotMatch(page, /generationText|options|rounds|xxxxxxxx/)
+  const items = JSON.parse(page).images
+  assert.equal(items.length, 100)
+  assert.equal(items[0].count, 4)
+  const detail = (await (await call(`generated-images/${items[0].id}`)).json()) as { rounds: unknown[] }
+  assert.equal(detail.rounds.length, 4)
+  const latest = store.play.append(chat, { kind: 'player', text: 'Next' }).cursor
+  assert.equal(store.generatedImages.page(latest, latest.leaf!).length, 0)
+  assert.equal(store.generatedImages.page(latest, 0, latest.leaf!).length, 100)
 })

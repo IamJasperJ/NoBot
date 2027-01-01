@@ -82,6 +82,10 @@ export class ChatStore {
   private db: DatabaseSync
   readonly hooks: HookBus
   readonly files: ChatFiles
+  private readonly mediaVersions = new Map<number, number>()
+  mediaVersion(chat: ChatCursor) {
+    return this.mediaVersions.get(chat.id) ?? 0
+  }
   private readonly selections = new Map<number, Navigation>()
   navigation(chat: ChatCursor) {
     return this.selections.get(chat.id)
@@ -128,8 +132,12 @@ export class ChatStore {
     this.hooks = new HookBus(db)
     // Preserve the navigation cause across plugin grant renewals. Only committed moves advance this marker.
     this.hooks.on('chat.changed', ({ chatId, revision, change }) => {
-      if (change === 'deleted') this.selections.delete(chatId)
-      else if (isNavigation(change)) this.selections.set(chatId, { revision, kind: change })
+      if (change === 'deleted') {
+        this.mediaVersions.delete(chatId)
+        this.selections.delete(chatId)
+      } else if (isNavigation(change)) this.selections.set(chatId, { revision, kind: change })
+      if (isNavigation(change) || ['messagesRemoved', 'truncated', 'visibility', 'regenerated'].includes(change))
+        this.mediaVersions.set(chatId, revision)
     })
     this.files = new ChatFiles(this, db)
     this.lore = new LoreStore(db, this.hooks)
@@ -694,7 +702,7 @@ export class ChatStore {
           for (const sibling of reply.siblings) save(sibling)
         }
       }
-      return this.advance(chat, parent, creating ? 'created' : 'turn')
+      return this.advance(chat, parent, creating ? 'created' : retryParent !== undefined ? 'regenerated' : 'turn')
     })
   }
 

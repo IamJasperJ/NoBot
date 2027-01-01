@@ -43,7 +43,15 @@ export function bindSession(session: Session | undefined, changed: (resource: Wo
       const response = await fetch('/api/access', { cache: 'no-store' }).catch(() => undefined)
       if (response?.ok && (await response.json()).session?.id !== session.id) location.reload()
     }
-    events.onopen = () => changed('tasks')
+    let connected = false
+    events.onopen = () => {
+      changed('tasks')
+      if (connected) {
+        changed('plugins')
+        changed('media')
+      }
+      connected = true
+    }
     events.onmessage = (event) => {
       if (['tasks', 'plugins', 'media', 'models'].includes(event.data)) changed(event.data)
       if (event.data === 'signed-out') {

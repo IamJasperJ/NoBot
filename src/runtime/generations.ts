@@ -263,7 +263,7 @@ export class Generations {
     signal.addEventListener('abort', stop, { once: true })
     try {
       await run.finished
-      return { ...run.state, truncated: run.truncated }
+      return { ...run.state, truncated: run.truncated, usage: run.reports.at(-1)?.usage }
     } finally {
       signal.removeEventListener('abort', stop)
     }

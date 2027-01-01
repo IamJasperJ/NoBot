@@ -59,12 +59,14 @@ export function bindPlugin(context: PluginContext, value: unknown, invoke: Invok
   const { method, key, index, scope } = subscription.parse(value)
   const { hooks } = context
   const name = () => z.string().min(1).max(200).parse(key)
-  const run = (input: unknown, signal?: AbortSignal) => invoke(index, input, signal)
+  const stage = method === 'use' ? stages.parse(key) : method === 'on' ? name() : method
+  const run = (input: unknown, signal?: AbortSignal) =>
+    context.metrics.observe(stage, () => invoke(index, input, signal, method === 'action'))
   switch (method) {
     case 'action':
       return context.action(
         name(),
-        (input) => invoke(index, input, input.signal, true) as ReturnType<Parameters<PluginContext['action']>[1]>,
+        (input) => run(input, input.signal) as ReturnType<Parameters<PluginContext['action']>[1]>,
       )
     case 'imageInput':
       return context.imageInput(name(), run)

@@ -4,7 +4,7 @@ import { pluginId } from '../../shared/plugins.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import type { PluginHost } from '../plugins/host.ts'
 import { imageJobs, submission } from '../runtime/image-jobs.ts'
-import { cursor, input, key, pageSize, rev, type Services, sendPage, uuid } from './input.ts'
+import { cursor, id, input, key, pageSize, rev, type Services, sendPage, uuid } from './input.ts'
 
 export function imageRoutes(app: Hono, host: PluginHost, services: Services) {
   const images = services.store.generatedImages
@@ -15,10 +15,17 @@ export function imageRoutes(app: Hono, host: PluginHost, services: Services) {
 
   app.get(feed, (c) => {
     const chat = cursor(c, services)
-    const tasks = jobs.list(chat)
+    const from = c.req.query('from')
+    const before = c.req.query('before')
+    const tasks = before === undefined ? jobs.list(chat) : []
     // While all waiting jobs are still present, do not resend prompts and parameters for every historical image.
     const watching = c.req.query('watch')?.split(',')
     if (watching?.every((ticket) => tasks.some((task) => task.ticket === ticket))) return c.json({ tasks })
+    if (from !== undefined)
+      return c.json({
+        images: images.page(chat, rev.parse(Number(from)), before === undefined ? undefined : id.parse(Number(before))),
+        tasks,
+      })
     return c.json({ images: images.list(chat), tasks })
   })
 
@@ -35,6 +42,7 @@ export function imageRoutes(app: Hono, host: PluginHost, services: Services) {
     return sendPage(c, images.gallery(chat, character, plugin, limit + 1, after), limit)
   })
 
+  app.get(`${feed}/:id`, (c) => c.json(images.find(cursor(c, services), uuid(c))))
   app.delete(`${feed}/tasks/:id`, (c) => {
     const chat = cursor(c, services)
     jobs.cancel(chat, uuid(c))
@@ -45,12 +53,16 @@ export function imageRoutes(app: Hono, host: PluginHost, services: Services) {
     const chat = cursor(c, services)
     const target = uuid(c)
     if (jobs.list(chat).some((task) => task.id === target)) throw new Conflict('IMAGE_TASK_BUSY')
-    return c.json(images.remove(chat, target))
+    const result = images.remove(chat, target)
+    services.jobs.activity.notify('media')
+    return c.json(result)
   })
 
   app.put(`${feed}/:id`, async (c) => {
     const { index } = await input(c, z.strictObject({ index: rev }))
-    return c.json(images.select(cursor(c, services), uuid(c), index))
+    const result = images.select(cursor(c, services), uuid(c), index)
+    services.jobs.activity.notify('media')
+    return c.json(result)
   })
 
   app.post(`${root}/plugin-actions/:pluginId/:actionId/images`, async (c) => {

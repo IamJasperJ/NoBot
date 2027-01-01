@@ -1,6 +1,7 @@
 import { contentText, type Message } from '@earendil-works/pi-ai'
+import type { ChatCursor, ChatStore } from '../chats/store.ts'
 import type { Timeline } from '../chats/timeline.ts'
-import type { PromptContext, SpeakerContext } from '../hooks/bus.ts'
+import { type PromptContext, promptCursor, type SpeakerContext } from '../hooks/bus.ts'
 import type { HookFlow } from '../hooks/flow.ts'
 import { blockPatch, bounded, contribution, invalid, type Line, priority, sync } from '../hooks/stages.ts'
 import { DomainError } from '../i18n/index.ts'
@@ -9,6 +10,7 @@ import type { Block } from './blocks.ts'
 import { isDialogue } from './history.ts'
 
 export interface Customization {
+  chat?: ChatCursor
   replies?: ReturnType<Timeline['replies']>
   flow: HookFlow
   context: SpeakerContext
@@ -23,6 +25,43 @@ function lines(messages: Message[]): readonly Line[] {
         : [],
     ),
   )
+}
+
+// Select one contiguous replacement for the turn, including all group speakers.
+// Resolve against the actual parent of a retry. Never consume the last line of a continuation.
+export function historyPrefix(store: ChatStore, chat: ChatCursor, flow: HookFlow) {
+  if (!chat.leaf || !flow.has('historyPrefix')) return
+  const scope = { chatId: chat.id, worldId: chat.worldId }
+  for (const { callback, scope: owner } of flow.matching('historyPrefix', scope)) {
+    const plugin = owner.pluginId
+    if (!plugin) invalid()
+    const record = store.contextRecords.latest(chat, plugin, chat.leaf)
+    if (!record?.remaining) continue
+    const { through, data, remaining } = record
+    return {
+      remaining,
+      render(history: Message[], omitted: ReadonlySet<number>): Block {
+        const recent: Message[] = []
+        for (let i = history.length - 1; i >= 0 && recent.length < 3; i--) {
+          if (!omitted.has(i)) recent.push(history[i]!)
+        }
+        const messages = lines(recent.reverse())
+        const text = sync('historyPrefix', () => callback(Object.freeze({ ...scope, through, data, messages })))
+        if (typeof text !== 'string' || !text.trim() || text.length > 12000) invalid()
+        return {
+          id: `prefix/${plugin}`,
+          source: String(through),
+          text,
+          role: 'system',
+          placement: 'before',
+          required: true,
+          locked: true,
+          order: 0,
+          priority: 100,
+        }
+      },
+    }
+  }
 }
 
 // A filter may narrow the visible set, never recover excluded messages or duplicate an entry.
@@ -128,7 +167,12 @@ export function customize(hooks: Customization, history: Message[], result: Comp
     finish()
     return
   }
-  const info: PromptContext = Object.freeze({ ...context, preview, messages: lines(history) })
+  const info: PromptContext = Object.freeze({
+    ...context,
+    preview,
+    messages: lines(history),
+    [promptCursor]: hooks.chat && Object.freeze({ ...hooks.chat }),
+  })
   if (!deferred.length) {
     for (const provider of immediate)
       append(

@@ -97,12 +97,14 @@ export class GeneratedImages {
     return this.db
       .prepare(`${segments}
       SELECT json_extract(g.rounds,'$['||g.selected||'].value') AS value,
+        json_extract(g.rounds,'$['||g.selected||'].result.generationText') AS generationText,
         json_extract(g.rounds,'$['||g.selected||'].options.actor') AS actor,
         json_extract(g.rounds,'$['||g.selected||'].origin') AS origin
-      FROM generated_images g LEFT JOIN messages m ON m.id=g.anchor_id
+      FROM generated_images g JOIN chats c ON c.id=g.chat_id AND c.world_id=$world AND c.revision=$revision
+      LEFT JOIN messages m ON m.id=g.anchor_id
       WHERE g.chat_id=$chat AND g.plugin_id=$plugin AND ${onBranch}
       ORDER BY g.created_at,g.rowid`)
-      .all({ chat: chat.id, world: chat.worldId, leaf: chat.leaf, plugin })
+      .all({ chat: chat.id, world: chat.worldId, leaf: chat.leaf, revision: chat.revision, plugin })
   }
 
   gallery(chat: ChatCursor, character: string, plugin: string, limit: number, after?: number) {

@@ -496,7 +496,7 @@ export default function ChatView({
               panel={modal}
               path={path}
               actors={actors.map((a) => ({ id: a.id, name: a.data.name }))}
-              submit={(value, options, extended) => plugins.invoke(modal, value, options, extended)}
+              submit={(value, options, intent) => plugins.invoke(modal, value, options, intent)}
               cancel={() => plugins.cancel(modal)}
               refine={() => setModal({ ...modal, result: undefined })}
               background={background}

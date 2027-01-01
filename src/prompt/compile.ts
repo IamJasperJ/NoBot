@@ -14,7 +14,7 @@ import type { SpeakerVariables } from '../variables/runtime.ts'
 import { buildBlocks, planPrompts } from './blocks.ts'
 import type { Calibration } from './calibration.ts'
 import type { Round } from './context.ts'
-import { type Customization, customize, requirePrepared } from './customize.ts'
+import { type Customization, customize, type historyPrefix, requirePrepared } from './customize.ts'
 import type { PromptState } from './dialogue-view.ts'
 import { draftPrompt } from './drafts.ts'
 import type { GenerationPlan } from './generation.ts'
@@ -29,6 +29,7 @@ import type { Result } from './work.ts'
 import { prepareWorldInfo } from './world-info.ts'
 
 export interface PromptInput extends HistoryInput {
+  prefix?: ReturnType<typeof historyPrefix>
   injections?: readonly PromptInjection[]
   promptFilter?: PromptFilter
   promptVariables?: boolean
@@ -116,6 +117,7 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
     task && (typeof task === 'string' || task.mode === 'raw')
       ? draftPrompt(round, task, info, input.player, input.hint)
       : buildBlocks(round, index, history, operation, info, input.policy.structured, plan, injections)
+  if (input.prefix) result.blocks.push(input.prefix.render(history, omitted))
   if (input.draft?.mode === 'context') {
     result.blocks.push({
       id: 'quiet',

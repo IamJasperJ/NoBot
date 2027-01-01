@@ -101,6 +101,33 @@ export function activate({ resource, config, action, profiles }) {
 - 密钥及其绑定地址不能参与派生选择、预设或隐式写入。触发授权开关可由用户在全局设置中主动选择布尔组合，不允许预设、快捷赋值或单次动作代为授权。
 - 动作通过 `input.overrides` 声明可写字段。表单会投影到该范围，涉及未授权键的组合和操作不会出现。应用动作预设需要拥有整组键的覆盖权。单次修改不写回全局配置。
 
+## 字段约束与选项联动
+
+下面的字段可直接放入清单的 `settings` 数组。旧插件不声明这些可选属性时仍沿用原有校验。
+
+```json
+[
+  {"key":"steps","label":"步数","type":"number","min":1,"max":200,"integer":true,"default":32},
+  {"key":"scale","label":"引导系数","type":"number","min":0,"max":30,"default":5},
+  {"key":"portrait","label":"肖像模板","type":"text","template":true,"nonBlank":true,"default":"描述人物外观。"},
+  {"key":"prefix","label":"前缀","type":"text","default":""},
+  {"key":"model","label":"模型","type":"select","options":["standard","compact","other"],"default":"standard"},
+  {
+    "key":"quality","label":"画质","type":"select","options":["auto","low","medium","high"],"default":"auto",
+    "optionRules":[
+      {"when":{"model":"compact"},"options":["auto","low"]},
+      {"when":{"model":["standard","compact"]},"options":["auto","medium","high"]}
+    ]
+  }
+]
+```
+
+- `number.integer` 仅接受整数。滑杆范围和步长只约束拖动，手填以字段范围为准。整数尺寸可以是 600，允许小数的引导系数可以是 5.1，合法的 0 会原样保留。
+- `text.nonBlank` 拒绝空串和全空白。校验通过后保留原有首尾空白和换行。未声明此约束的普通文本仍可清空。
+- `select.optionRules` 按顺序取首个命中的规则，未命中时显示完整的 `options`。上例的 `compact` 仅显示 `auto` 和 `low`，`other` 显示四项。每条规则的 `when` 至少引用一个其他非密钥字段，多个字段同时满足才生效。值可为字符串、布尔值、数字或其数组，数组内任一值匹配即可。选项列表必须是原列表的非空、无重复子集。所有默认值必须能一起通过校验。
+- 修改模型后，有冲突的选项仍显示原值并标注不兼容。用户修正前无法保存或提交。旧配置升级后若不满足新约束，宿主保留可编辑的配置并暂停激活。新增字段仅在缺值时使用默认值。
+- 全局保存与单次提交都在服务端复核。字段约束失败时返回 HTTP 400，响应包括可读的 `error` 和字段路径 `field`，如 `values.steps` 或 `overrides.quality`。单次校验基于已保存值和本次覆盖合并后的结果。
+
 ## 分组、摘要与预设位置
 
 每个分组有独立的 `id` 和 `label`。`presentation` 决定字段如何显示。
@@ -113,9 +140,30 @@ export function activate({ resource, config, action, profiles }) {
 
 搜索命中模板时临时展开分组并缩小下拉列表。切换模板保留当前草稿。「恢复默认模板」只恢复当前项，清空搜索后可用「重置分组」恢复组内可写字段。单次动作只列出获得覆盖权限的模板，不改变全局配置。
 
+全局「重置分组」写入清单默认值。单次「还原本组」从本轮 `overrides` 移除组内获准修改的键，其他组保持不变。「还原插件参数」清空本轮全部覆盖。比如全局步数为 32，单次修改步数和画风后只还原采样组，插件收到的覆盖可以只剩 `{"style":"ink"}`。插件可以据此区分显式设置和继承。
+
 折叠摘要有两种写法。字段列表如 `"summary":["width","height"]` 仅显示可见普通字段，不能包含密钥或授权开关。`"summary":{"choice":"mode"}` 则引用**同组**带 `"id":"mode"` 的组合选择器。ID 在组内唯一。显示匹配项的标签，未匹配显示「自定义」。被隐藏或未获完整权限的组合不显示摘要。摘要不会存入业务配置。
 
 `{"type":"profiles"}` 在整个布局至多出现一次，直接放在分组的 `items` 中。必须声明 `resources.profileSet` 或旧版 `resources.profiles`。旧版使用这个控件时不要再显式放置其字符串存储字段。未放置时，独立预设仍在表单顶部，旧版仍在存储字段处。单次动作必须可覆盖所有预设键才能显示选择器，仅可选择，不能管理预设库。被过滤掉的控件不会在其他位置重新出现。
+
+## 图片动作与历史
+
+聊天中的「再来一张」和编辑器从历史轮次「再来一张」都会把所选轮的原始输入和单次参数传给 `imageInput` 的 `prepare` 阶段，并置 `repeat: true`。复用后编辑提交不带重画标记。插件自行决定如何处理种子、模型或工作流。原轮使用过头像时必须重新授权。插件返回 `review: true` 后，用户确认提交会沿用任务票据，插件收到 `retry: true`，宿主不会重复弹出画前确认。
+
+准备阶段可返回 `{value, instruction?, avatar?, review?, overrides?}`。返回 `overrides` 时提交需要保留的完整单次覆盖，宿主在改写模型调用前检查这些键及有效值。不要把其他继承值写进覆盖。需要模型改写时，`finish` 阶段的正常结果仍是最终输入字符串。
+
+在 `prepare` 或 `finish` 阶段，插件可显式返回 `{error: "未选择工作流，请先选择并保存。"}`。这个对象只允许一个字段，错误文案须为单行非空文本，最多 440 个 UTF-16 代码单元，不能以 `{` 或 `[` 开头。宿主过滤已知凭据，在任务占位条目显示失败，停止后续步骤。准备阶段原有的 `null` 仍表示没有可用素材。请只提供面向用户的提示，不要转发异常、工作流、请求正文或凭据。未捕获的异常不会原样展示。
+
+图片动作可以在成功结果中附带生成时的最终文本，格式为 `{images, generationText?, text?, background?}`。其中 `generationText` 由插件在应用完本轮画风、前后缀等规则后提供，须非空白，最长 40000 个 UTF-16 代码单元。该字段与可编辑的 `round.value` 分开，随轮次存入 `round.result.generationText`。宿主不从当前配置推算旧轮次的最终文本。
+
+```js
+host.hooks.addImagePrompt('recent-image', (history) => {
+  const last = history.at(-1)
+  if (last?.generationText) return last.generationText
+})
+```
+
+历史回调只看到同账号、同插件、当前请求分支上的已选轮次，条目为 `{value, generationText?, origin?, char, user}`。重新生成旧回复时按目标的父消息截取路径。未选轮次、完整参数、头像、文件和密钥不在回调参数内。旧图没有 `generationText`，插件可显式决定跳过或使用原文。宏和模板展开仍由插件负责。
 
 ## 服务端只读预设接口
 

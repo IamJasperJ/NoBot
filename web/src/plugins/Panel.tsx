@@ -84,8 +84,12 @@ function PanelInstance({ plugin, panel, values, patch, props, session, restart }
     }
     const result = pluginValues.safeParse(data.values)
     const locked = protectedFields(plugin.settings, plugin.actions)
-    const allowed = plugin.settings.filter((f) => panel.fields.includes(f.key) && !locked.has(f.key))
-    if (!patch || !result.success || !resolveValues(allowed, result.data)) {
+    if (
+      !patch ||
+      !result.success ||
+      Object.keys(result.data).some((key) => !panel.fields.includes(key) || locked.has(key)) ||
+      !resolveValues(plugin.settings, { ...values, ...result.data })
+    ) {
       fail(t('插件界面请求修改未授权或无效的设置。'))
       return
     }
@@ -201,6 +205,7 @@ export function PluginPanel(input: Props) {
   const ask = useConfirm()
   const launch = input.props.launchPanel
   const permissions = input.panel.permissions ?? []
+  const preauthorized = input.panel.direct || input.panel.contextAutomation
   const { presentation } = input.panel
   const docked = presentation === 'panel'
   const running =
@@ -222,9 +227,9 @@ export function PluginPanel(input: Props) {
       {launch && (!docked || !!input.panel.events?.length || permissions.length > 0) && (
         <button
           type="button"
-          disabled={(!!input.panel.direct || !docked) && !input.props.chat}
+          disabled={(!!preauthorized || !docked) && !input.props.chat}
           onClick={async () => {
-            if (input.panel.direct) {
+            if (preauthorized) {
               launch(input.plugin.id, input.plugin.revision, permissions, presentation)
               return
             }
@@ -282,6 +287,9 @@ export function PluginPanel(input: Props) {
               : '打开会话后才可授权数据访问。',
           )}
         </small>
+      )}
+      {input.panel.contextAutomation && (
+        <small>{t('运行期间可读取当前分支的公开对话、更新本插件的上下文并调用当前模型，可能产生费用。')}</small>
       )}
       {open && <Frame key={input.plugin.revision} {...input} />}
     </section>

@@ -1,6 +1,7 @@
 import { faChevronLeft, faMagnifyingGlass } from '@fortawesome/free-solid-svg-icons'
 import { useQueryClient } from '@tanstack/react-query'
 import { useId, useState } from 'react'
+import { invalidFields } from '../../../shared/plugin-form.ts'
 import {
   type PluginSetting,
   type PluginUpdate,
@@ -84,6 +85,7 @@ export function Editor({ plugin, props, draft, change, back }: Props) {
   const resources = plugin.resources
   const discovery = useChoices(plugin, values, stale || !!secrets)
   const normalized = resolveValues(plugin.settings, values)
+  const issues = normalized ? [] : invalidFields(plugin.settings, values)
   function patch(values: PluginValues) {
     if (change({ values })) return true
     props.notify(t('设置已变更，已保留当前草稿。请重新选择。'), 'warning')
@@ -259,22 +261,31 @@ export function Editor({ plugin, props, draft, change, back }: Props) {
             query={term}
             special={special}
           />
-          {!normalized && <small role="alert">{t('请检查设置中的无效值。')}</small>}
         </fieldset>
       </div>
       {(!toggleOnly || retry) && (
         <footer className="plugin-actions">
-          <small>
-            {draft
-              ? t('未保存')
-              : `${plugin.enabled ? t('已启用') : t('已停用')} · ${plugin.active ? t('运行中') : t('未运行')}`}
-          </small>
+          {!normalized ? (
+            <small role="alert">
+              {t('请检查设置中的无效值。')} {issues.map((field) => field.label).join(' · ')}
+            </small>
+          ) : (
+            <small>
+              {draft
+                ? t('未保存')
+                : `${plugin.enabled ? t('已启用') : t('已停用')} · ${plugin.active ? t('运行中') : t('未运行')}`}
+            </small>
+          )}
           {draft && (
             <button type="button" disabled={pending} onClick={() => change()}>
               {t('取消')}
             </button>
           )}
-          <button type="submit" className="primary" disabled={pending || writing || stale || (!draft && !retry)}>
+          <button
+            type="submit"
+            className="primary"
+            disabled={!normalized || pending || writing || stale || (!draft && !retry)}
+          >
             {retry ? t('重试') : t('保存修改')}
           </button>
         </footer>

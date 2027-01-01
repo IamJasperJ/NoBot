@@ -66,7 +66,7 @@ export function pluginDataRoutes(app: Hono, services: Services) {
     const state = await services.jobs.requestDraft(chat, args, signal)
     if (signal.aborted || state.phase === 'cancelled') return c.json({ error: services.t('已取消') }, 409)
     if (state.phase !== 'completed') return c.json({ error: state.error }, 502)
-    return c.json({ revision, result: state.drafts.at(-1)!.text })
+    return c.json({ revision, result: state.drafts.at(-1)!.text, truncated: state.truncated || undefined })
   })
   app.post(`${base}/dialogue`, async (c) => {
     const { token, revision } = await input(c, turn)

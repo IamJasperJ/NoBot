@@ -43,6 +43,7 @@ import { worldRules } from '../worlds/world.ts'
 import { listAlternatives, requireAlternative } from './alternatives.ts'
 import { ancestors } from './branch-path.ts'
 import { ClipStore } from './clips.ts'
+import { ContextRecords } from './context-records.ts'
 import { GeneratedImages } from './generated-images.ts'
 import { type GreetingChoice, type GreetingMember, greetingsFor } from './greetings.ts'
 import type { ChatOptions, Roster } from './group.ts'
@@ -92,6 +93,7 @@ export class ChatStore {
   readonly lore: LoreStore
   readonly regex: RegexStore
   readonly timeline: Timeline
+  readonly contextRecords: ContextRecords
   readonly generatedImages: GeneratedImages
   readonly storage: StorageInventory
   readonly mediaHolds: MediaHolds
@@ -132,6 +134,7 @@ export class ChatStore {
     this.groups = new GroupProfiles(db)
     this.regex = new RegexStore(db)
     this.timeline = new Timeline(db, this.hooks)
+    this.contextRecords = new ContextRecords(db, this.timeline, (chat) => this.advance(chat, chat.leaf, 'configured'))
     this.generatedImages = new GeneratedImages(db)
     this.storage = new StorageInventory(db)
     this.mediaHolds = new MediaHolds(db)

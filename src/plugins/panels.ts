@@ -159,8 +159,8 @@ export class PanelSessions {
   }
 
   draftSignal(chat: ChatCursor, id: string, token: string, context: boolean) {
-    const { grant } = this.authorize(chat, token, 'generation.draft', id)
-    if (context && !grant.permissions.has('messages.read')) denied()
+    const { grant, panel } = this.authorize(chat, token, 'generation.draft', id)
+    if (context && (panel.contextAutomation || !grant.permissions.has('messages.read'))) denied()
     this.assertWritable(chat, token)
     return AbortSignal.any([grant.signal, grant.lifetime.signal])
   }

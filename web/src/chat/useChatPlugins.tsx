@@ -22,7 +22,7 @@ import { type Chat, chatPath, type PanelProps, request, useData } from '../api.t
 import { IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
 import { line as glyph } from '../icons.ts'
-import type { ActionPanel, Invocation } from '../plugins/Action.tsx'
+import type { ActionPanel, EditorIntent, Invocation } from '../plugins/Action.tsx'
 import { type Action, ActionList } from './ActionList.tsx'
 import type { DraftBuffer } from './drafts.ts'
 import { useGeneratedImages } from './GeneratedImages.tsx'
@@ -84,10 +84,9 @@ export function useChatPlugins({
     pluginRequest.current = null
     setModal({ ...action, pending: false })
   }
-  async function invoke(action: Invocation, input?: string, options?: ActionOptions, extended?: boolean) {
+  async function invoke(action: Invocation, input?: string, options?: ActionOptions, intent?: EditorIntent) {
     if (pluginRequest.current || disabled) return
-    if (action.action.input?.images)
-      return pictures.start(action, input, options ?? {}, { edited: !!(extended || action.image || action.task) })
+    if (action.action.input?.images) return pictures.start(action, input, options ?? {}, intent)
     const controller = new AbortController()
     pluginRequest.current = controller
     setModal({ ...action, pending: true, result: undefined, error: undefined })

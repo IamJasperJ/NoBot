@@ -15,6 +15,52 @@ import { modelFixture } from './model-fixture.ts'
 const install = modelFixture([{ id: 'thinking', reasoning: true }, { id: 'plain' }])
 const ask = { type: 'ask', text: 'Hello' } as const
 
+test('A buffered summary can request no reasoning without changing the low-effort conversation', async (t) => {
+  const store = new ChatStore(new DatabaseSync(':memory:'))
+  t.after(() => store.close())
+  const requests: Record<string, unknown>[] = []
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    requests.push(JSON.parse(String(init.body)))
+    return Response.json({
+      choices: [{ index: 0, message: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }],
+    })
+  })
+  const endpoint = await store.catalog.endpoints.saveEndpoint({
+    name: 'Gateway',
+    baseUrl: 'https://mock.invalid/v1',
+    protocol: 'compatible',
+    auth: 'none',
+    contextWindow: 200000,
+    maxTokens: 30000,
+  })
+  const model = `${endpoint.id}/gateway-alias`
+  const { preset } = store.prompts.get('tavern')
+  const profile = store.prompts.create({
+    ...preset,
+    generation: { maxTokens: 30000 },
+    completion: { reasoningEffort: 'low', showThoughts: true, stream: false },
+  })
+  const chat = store.start(1, { actors: [], muted: [] }, { promptPreset: profile.id })
+  const session = new ChatSession(store, chat)
+  await session.generate(model, {
+    type: 'quiet',
+    request: {
+      mode: 'raw',
+      messages: [{ role: 'user', content: 'Summarize the previous chapter.' }],
+      reasoningEffort: 'none',
+      maxTokens: 4096,
+    },
+  })
+  await session.ask(model, ask.text)
+  assert.deepEqual(
+    requests.map((p) => [p.stream, p.reasoning_effort, p.include_reasoning, p.max_tokens]),
+    [
+      [false, 'none', false, 4096],
+      [false, 'low', true, 30000],
+    ],
+  )
+})
+
 test('A declared reasoning budget survives exchange, preview and dispatch without leaking across models', async (t) => {
   const store = new ChatStore(new DatabaseSync(':memory:'))
   t.after(() => store.close())
@@ -63,6 +109,20 @@ test('A declared reasoning budget survives exchange, preview and dispatch withou
   await session.ask(model, ask.text)
   assert.deepEqual(sent[0]?.reasoning, expected)
   assert.equal(sent[0]?.reasoning_effort, undefined)
+  const raw = {
+    type: 'quiet' as const,
+    request: {
+      mode: 'raw' as const,
+      messages: [{ role: 'user' as const, content: 'Summarize this passage.' }],
+      reasoningEffort: 'none' as const,
+      maxTokens: 128,
+    },
+  }
+  // This endpoint only accepts low and high. Do not turn the opt-out into an enabled level.
+  assert.deepEqual(session.preview(model, raw).requestParams?.reasoning, { exclude: true })
+  await session.generate(model, raw)
+  assert.deepEqual(sent[1]?.reasoning, { exclude: true })
+  assert.deepEqual(session.preview(model, ask).requestParams?.reasoning, expected)
   const unsupported = session.preview(`${endpoint.id}/effort`, ask)
   assert.ok(unsupported.unsupportedGeneration.includes('reasoningMaxTokens'))
   assert.deepEqual(unsupported.requestParams?.reasoning, { exclude: true })

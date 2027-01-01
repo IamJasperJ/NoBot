@@ -35,6 +35,26 @@ const plan = z.strictObject({
   overrides: pluginValues.optional(),
 })
 
+// Only an explicit, single-line diagnostic can leave the preparation boundary.
+const rejection = z.strictObject({
+  error: z
+    .string()
+    .max(440)
+    .regex(/^[^\p{Cc}\u2028\u2029]+$/u)
+    .trim()
+    .min(1)
+    .refine((s) => !s.startsWith('{') && !s.startsWith('[')),
+})
+const preparation = z.union([plan, rejection])
+const finish = z.union([actionInput, rejection])
+
+type PreparationPolicy = {
+  allowAvatar: boolean
+  validate: (overrides?: PluginValues) => void
+  redact: (message: string) => string
+  progress?: (text: string) => void
+}
+
 // Bound the material to the target message and exclude hidden entries and private comments.
 export function actionMaterial(
   store: ChatStore,
@@ -97,28 +117,33 @@ export async function prepareImageInput(
   handler: ImageInputHandler,
   request: Preparation,
   signal: AbortSignal,
-  allowAvatar: boolean,
-  progress?: (text: string) => void,
+  policy: PreparationPolicy,
 ) {
+  const reject = (reason: string): never => {
+    throw new DomainError('PLUGIN_PREPARATION_REJECTED', { reason: policy.redact(reason).slice(0, 440) })
+  }
   const { actor, source, value } = request
   if (source && !spec.sources?.includes(source)) throw new DomainError('PLUGIN_ACTION_INVALID')
   const material = !value && source ? actionMaterial(store, chat, spec, source, actor, messageId) : undefined
   const result = await handler({ stage: 'prepare', ...request, material }, signal)
   if (result === null) throw new DomainError('PLUGIN_SOURCE_UNAVAILABLE')
   signal.throwIfAborted()
-  const prepared = plan.parse(result)
+  const prepared = preparation.parse(result)
+  if ('error' in prepared) return reject(prepared.error)
+  policy.validate(prepared.overrides)
   if (!prepared.instruction) return prepared
-  if (!spec.rewrite || (prepared.avatar && (!spec.avatars || !allowAvatar)))
+  if (!spec.rewrite || (prepared.avatar && (!spec.avatars || !policy.allowAvatar)))
     throw new DomainError('PLUGIN_ACTION_INVALID')
-  progress?.(prepared.value)
+  policy.progress?.(prepared.value)
   const avatar = prepared.avatar ? actionCast(store, chat, actor)[prepared.avatar]?.data.avatar : undefined
   if (prepared.avatar && (!avatar || !isImageUrl(avatar))) throw new DomainError('PLUGIN_AVATAR_REQUIRED')
   const instruction = actionIdentity(store, chat, actor).expand(prepared.instruction)
   const reply = await rewriteInput(store, chat, prepared.value, instruction, signal, avatar ?? undefined)
-  const output = actionInput.safeParse(
+  const output = finish.safeParse(
     await handler({ stage: 'finish', source, parameters: request.parameters, reply }, signal),
   )
   if (!output.success) throw new DomainError('PLUGIN_REWRITE_FAILED')
+  if (typeof output.data !== 'string') return reject(output.data.error)
   return { ...prepared, value: output.data }
 }
 
@@ -130,7 +155,13 @@ export function imageHistory(store: ChatStore, chat: ChatCursor, plugin: string)
     const name = row.actor === null ? '' : actors.get(String(row.actor))
     if (name === undefined) return []
     return [
-      { origin: row.origin === null ? undefined : String(row.origin), value: String(row.value), char: name, user },
+      {
+        origin: row.origin === null ? undefined : String(row.origin),
+        value: String(row.value),
+        ...(typeof row.generationText === 'string' && { generationText: row.generationText }),
+        char: name,
+        user,
+      },
     ]
   })
 }

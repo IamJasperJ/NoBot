@@ -8,6 +8,11 @@ import { packageText } from './sandbox/files.ts'
 import { activateGuest, type SandboxScope } from './sandbox/runtime.ts'
 
 export type DiscoveryIssue = { directory: string; reason: 'invalid' | 'duplicate' }
+type DiscoveryOptions = SandboxScope & {
+  directory?: string
+  directPanels?: ReadonlySet<string>
+  contextPanels?: ReadonlySet<string>
+}
 
 function packageDirectory(root: string, name: string) {
   const folder = join(root, name)
@@ -19,11 +24,7 @@ function packageDirectory(root: string, name: string) {
 
 export async function loadPlugins(
   host: PluginHost,
-  {
-    directory = join(import.meta.dirname, '../../plugins'),
-    directPanels = new Set(),
-    ...scope
-  }: SandboxScope & { directory?: string; directPanels?: ReadonlySet<string> },
+  { directory = join(import.meta.dirname, '../../plugins'), directPanels, contextPanels, ...scope }: DiscoveryOptions,
 ) {
   const root = resolve(directory)
   const issues: DiscoveryIssue[] = []
@@ -65,11 +66,14 @@ export async function loadPlugins(
         throw new DomainError('PLUGIN_DUPLICATE')
       packageDirectory(root, name)
       // Recheck the directory and entry point before import to catch symlinks substituted after discovery.
-      // Direct mode is host policy, never a permission a manifest can request.
-      const direct = name === manifest.id && directPanels.has(name)
+      // Only host policy can authorize an installation, never a manifest or guest script.
+      const direct = name === manifest.id && directPanels?.has(name)
+      const contextAutomation = name === manifest.id && contextPanels?.has(name)
+      if (direct && contextAutomation) throw new DomainError('PLUGIN_CAPABILITY_DENIED')
       await host.register(
         manifest,
         () => ({
+          contextAutomation,
           panelScript: (file) => packageText(packageDirectory(root, name), file, 2 * 1024 * 1024),
           activate: (context) => activateGuest(context, manifest, packageDirectory(root, name), scope),
         }),

@@ -16,7 +16,7 @@ import { DomainError } from '../i18n/index.ts'
 import { isDraft, planTurn } from '../play/plan.ts'
 import { compilePrompt, type PromptReport } from '../prompt/compile.ts'
 import { prepareRound } from '../prompt/context.ts'
-import { selectHistory } from '../prompt/customize.ts'
+import { historyPrefix, selectHistory } from '../prompt/customize.ts'
 import { generationSteps } from '../prompt/generation.ts'
 import { isDialogue, prepareDialogue, retainHistory } from '../prompt/history.ts'
 import { capturePrefix } from '../prompt/prefix.ts'
@@ -379,7 +379,8 @@ export class ChatSession {
     }
     // Regeneration may need former participants. Other requests use only the active roster.
     // Select speakers and build prompts from the same snapshot.
-    const raw = input.type === 'quiet' && input.request.mode === 'raw'
+    const draftRequest = input.type === 'quiet' ? input.request : undefined
+    const raw = draftRequest?.mode === 'raw'
     const members = this.chat && !raw ? this.store.participants.list(this.chat, input.type !== 'retry') : []
     const plan = planTurn(this.store, this.chat, input, members, flow, preview)
     const chat = plan.parent && this.chat ? { ...this.chat, leaf: plan.parent } : this.chat
@@ -395,11 +396,17 @@ export class ChatSession {
       input.type === 'ask',
       members,
       draftPreset,
-      input.type === 'quiet' ? input.request : undefined,
+      draftRequest,
     )
     const variableTurn = chat && !isDraft(input) ? this.store.variables.begin(chat) : undefined
     const { counter, policy } = round
+    const preset = round.selected.preset
+    const completionSettings =
+      raw && draftRequest.reasoningEffort === 'none'
+        ? { ...preset.completion, reasoningEffort: 'none' as const, reasoningMaxTokens: undefined, showThoughts: false }
+        : preset.completion
     const { store, historyLimit, historyMode } = this
+    const prefix = chat && !isDraft(input) ? historyPrefix(store, chat, flow) : undefined
     // 试算仅参考设备信息。完整预览和正式生成才可使用已授权的浏览器投影。
     const browser: GenerationContext | undefined =
       input.type === 'quiet'
@@ -425,13 +432,11 @@ export class ChatSession {
       const generation = yield* generationSteps(
         selected,
         preferences,
-        input.type === 'quiet' && input.request.maxTokens !== undefined
-          ? { ...settings, maxTokens: input.request.maxTokens }
-          : settings,
+        draftRequest?.maxTokens !== undefined ? { ...settings, maxTokens: draftRequest.maxTokens } : settings,
         counter,
-        round.selected.preset.samplingMode ?? (round.shared ? 'extended' : 'standard'),
+        preset.samplingMode ?? (round.shared ? 'extended' : 'standard'),
         policy.structured,
-        round.selected.preset.completion,
+        completionSettings,
       )
       const meter = generation.createMeter()
       const { available } = generation.budget
@@ -455,6 +460,7 @@ export class ChatSession {
       }
       const hooks = {
         flow,
+        chat,
         context,
         preview,
         replies: chat && flow.has('blocks') ? store.timeline.replies(chat) : undefined,
@@ -506,6 +512,7 @@ export class ChatSession {
         // Only a whole-history hook needs all rows up front. Such a hook can
         // inspect ordering and must be invoked exactly once per speaker.
         loaded = yield* store.promptHistory(chat, historyLimit, historyMode, {
+          remaining: prefix?.remaining,
           available,
           calibration: calibration?.adjustment,
           scanDepth: round.historyDepth,
@@ -542,6 +549,7 @@ export class ChatSession {
       const sample =
         calibration && !visible.some((m) => imageRefs(m)?.length || m.role === 'toolResult') ? calibration : undefined
       const prompt = yield* compilePrompt(round, index, {
+        prefix,
         calibration: sample?.adjustment,
         state: renderer.state,
         injections: browser?.injections,
@@ -570,7 +578,7 @@ export class ChatSession {
         text,
         files: index === 0 && input.type === 'ask' ? input.files : undefined,
         images: index === 0 && input.type === 'ask' ? input.images : undefined,
-        draft: input.type === 'quiet' ? input.request : undefined,
+        draft: draftRequest,
         hint: input.type === 'impersonate' ? input.hint : undefined,
         player: input.type === 'impersonate' ? plan.speakers[0]?.user : undefined,
       })

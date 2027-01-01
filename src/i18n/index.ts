@@ -13,9 +13,9 @@ export class DomainError extends Error {
   readonly code: ErrorCode
   readonly values: Values
 
-  readonly detail?: { label: string; name: string }
+  readonly detail?: { label: string; name: string; field?: string }
 
-  constructor(code: ErrorCode, values: Values = {}, detail?: { label: string; name: string }) {
+  constructor(code: ErrorCode, values: Values = {}, detail?: DomainError['detail']) {
     super(interpolate(errors[code][1], values))
     this.name = new.target.name
     this.code = code

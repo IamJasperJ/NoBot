@@ -322,6 +322,11 @@ test('Explicit template groups, choice summaries and profile placement follow th
   await toggle(dialog, 'Library')
   await dialog.getByLabel('My profiles').waitFor()
   assert.equal(await dialog.getByRole('button', { name: '删除预设' }).count(), 0)
+  const template = dialog.getByRole('textbox', { name: 'Template 0', exact: true })
+  await template.fill('Temporary')
+  const group = dialog.locator('section.plugin-section').filter({ hasText: 'Library' })
+  await group.getByRole('button', { name: '还原本组' }).click()
+  assert.equal(await template.inputValue(), 'First')
 })
 
 test('Lazy profile reads keep unrelated changes and reject a whole patch if a target changed', async (t) => {

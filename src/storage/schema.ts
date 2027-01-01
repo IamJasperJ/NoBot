@@ -3,6 +3,7 @@ import { assetSchema } from '../characters/asset-schema.ts'
 import { personaCandidateSchema } from '../characters/persona-candidates.ts'
 import { clipSchema } from '../chats/clips.ts'
 import { commandInputSchema } from '../chats/command-input.ts'
+import { contextRecordSchema } from '../chats/context-records.ts'
 import { generatedImageSchema } from '../chats/generated-images.ts'
 import { groupSchema } from '../chats/group-schema.ts'
 import { illustrationSchema } from '../chats/illustrations.ts'
@@ -101,6 +102,7 @@ const auxiliarySchema =
   personaCandidateSchema +
   greetingSchema +
   commandInputSchema +
+  contextRecordSchema +
   versionSchema +
   bookIdentitySchema +
   bookOwnerSchema +

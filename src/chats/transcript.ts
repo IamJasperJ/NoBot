@@ -14,6 +14,8 @@ import { fileColumn } from './text-files.ts'
 
 export type HistoryRow = { id: number; visible: Message }
 export interface HistoryWindow {
+  // A prefix can be replaced independently of the configured message and token limits.
+  remaining?: number
   project?: (page: HistoryRow[], offset: number, source?: HistorySource) => Steps<(Message | undefined)[]>
   whole?: boolean
   trackPositions?: boolean
@@ -73,8 +75,9 @@ export function* transcriptPages(
   let cursor: number | null = chat.leaf
   let measured = 0
   let remaining = window?.available ?? Infinity
-  const count = limit === null || limit < 0 ? Infinity : limit
-  const automatic = window && !window.whole && count === Infinity
+  const configured = limit === null || limit < 0 ? Infinity : limit
+  const count = Math.min(configured, window?.remaining ?? Infinity)
+  const automatic = window && !window.whole && configured === Infinity
   const scanDepth = window?.scanDepth ?? 0
   let truncated = false
   while (cursor !== null) {

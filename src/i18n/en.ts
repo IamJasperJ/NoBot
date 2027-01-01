@@ -99,6 +99,7 @@ export const errors = {
   REGEX_LIMIT: ['每个会话最多保存 32 条正则规则。', 'Each chat can have at most 32 regular expression rules.'],
   PLUGIN_ACTION_INVALID: ['此插件动作不可用。', 'This plugin action is unavailable.'],
   PLUGIN_ACTION_FAILED: ['插件动作执行失败。', 'The plugin action failed.'],
+  PLUGIN_PREPARATION_REJECTED: ['准备输入失败。{reason}', 'Could not prepare the input. {reason}'],
   INVALID_VARIABLE: ['变量名称、值或作用域无效。', 'Invalid variable name, value or scope.'],
   VARIABLE_LIMIT: ['会话变量数量或总长度超出限制。', 'Chat variable count or total size exceeded.'],
   PLUGIN_NOT_FOUND: ['未找到此插件。', 'Plugin not found.'],
@@ -639,7 +640,14 @@ export type ErrorCode = keyof typeof errors
 
 // HTTP and streaming responses also include messages that are never thrown as errors.
 export const en: Record<string, string> = {
+  '请输入整数。': 'Enter an integer.',
+  '内容不能只包含空白字符。': 'Enter non-blank text.',
+  '请输入范围内的有效数值。': 'Enter a valid number within the allowed range.',
+  '当前选项与其他设置不兼容，请重新选择。': 'Choose an option compatible with the other settings.',
+  '字段值无效。': 'Invalid field value.',
   世界书条目: 'World book entry',
+  '模型将全部 {tokens} 个输出 token 用于推理，没有生成正文。请关闭推理或提高本次输出上限。':
+    'The model spent all {tokens} output tokens on reasoning and returned no text. Disable reasoning or raise the output limit.',
   '等待 {seconds} 秒仍未收到首次流式输出，已停止本次生成。':
     'No initial stream output arrived within {seconds} seconds. Generation stopped.',
   '流式回复连续 {seconds} 秒没有新进展，已停止本次生成。':

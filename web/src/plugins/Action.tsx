@@ -2,7 +2,7 @@ import { faChevronLeft, faChevronRight, faRotateLeft } from '@fortawesome/free-s
 import { useEffect, useRef, useState } from 'react'
 import type { GeneratedImage, GeneratedRound } from '../../../shared/generated-images.ts'
 import type { ImageTask } from '../../../shared/image-tasks.ts'
-import { valid } from '../../../shared/plugin-form.ts'
+import { invalidFields } from '../../../shared/plugin-form.ts'
 import {
   type ActionOptions,
   type InputSource,
@@ -41,6 +41,8 @@ export type ActionPanel = Invocation & {
   error?: string
 }
 
+export type EditorIntent = { repeat: true } | { edited: boolean }
+
 const sources: Record<InputSource, string> = {
   last: '最后一条消息',
   raw: '最后消息原文',
@@ -75,7 +77,7 @@ type Props = {
   panel: ActionPanel
   path: string
   actors: { id: string; name: string }[]
-  submit: (value: string, options: ActionOptions, extended?: boolean) => Promise<void>
+  submit: (value: string, options: ActionOptions, intent: EditorIntent) => Promise<void>
   cancel?: () => void
   save: (images: string[]) => void
   attach: (images: string[]) => void
@@ -125,8 +127,7 @@ export function ActionContent({ panel, path, actors, submit, cancel, save, refin
   }, [panel.pending])
 
   const target = input?.sources || input?.avatars ? actor : undefined
-  const mergedValues: PluginValues = { ...plugin.values, ...overrides }
-  const discovery = useChoices(plugin, mergedValues)
+  const draftValues = { ...plugin.values, ...overrides }
   const inline = (f: PluginSetting) => !plugin.settingsUI && f.type === 'text' && f.inline
   const patch = (next: PluginValues) => {
     if (!Object.keys(next).every((key) => input?.overrides?.includes(key))) {
@@ -136,20 +137,29 @@ export function ActionContent({ panel, path, actors, submit, cancel, save, refin
     change((current) => ({ ...current, ...next }))
     return true
   }
-  const visibleFields = plugin.settings.filter(
-    (f): f is Exclude<PluginSetting, { type: 'secret' }> =>
-      f.type !== 'secret' && !!input?.overrides?.includes(f.key) && visibleSetting(f, mergedValues, plugin.settings),
+  const allowedFields = plugin.settings.filter(
+    (f): f is Exclude<PluginSetting, { type: 'secret' }> => f.type !== 'secret' && !!input?.overrides?.includes(f.key),
   )
+  const visibleFields = allowedFields.filter((f) => visibleSetting(f, draftValues, plugin.settings))
   const active: PluginValues = {}
   for (const field of visibleFields) {
     const current = overrides[field.key]
     if (current !== undefined) active[field.key] = current
   }
   const modifiedCount = Object.keys(active).length
-  const invalid =
-    !value.trim() ||
-    value.length > maxActionInput ||
-    visibleFields.some((field) => !valid(field, mergedValues[field.key]))
+  // Retain hidden edits in the draft, but resolve choices against the values the action will receive.
+  const mergedValues = { ...plugin.values, ...active }
+  const discovery = useChoices(plugin, mergedValues)
+  const issues = invalidFields(plugin.settings, mergedValues)
+  const invalid = !value.trim() || value.length > maxActionInput || issues.length > 0
+
+  function restoreGroup(keys: string[]) {
+    change((current) => {
+      const next = { ...current }
+      for (const key of keys) if (input?.overrides?.includes(key)) delete next[key]
+      return next
+    })
+  }
 
   const canUndo = previous && (previous.value !== value || previous.source !== source)
 
@@ -178,7 +188,7 @@ export function ActionContent({ panel, path, actors, submit, cancel, save, refin
   }
 
   async function runSubmit(repeat?: GeneratedRound) {
-    if (pending.current || panel.pending || (!repeat && invalid)) return
+    if (pending.current || panel.pending || (repeat ? task : invalid)) return
     const text = repeat?.value ?? value
     const options = repeat?.options ?? buildOptions()
     if (repeat && options.avatars && (!avatars || options.actor !== target)) {
@@ -187,7 +197,7 @@ export function ActionContent({ panel, path, actors, submit, cancel, save, refin
     }
     fail('')
     share(false)
-    await submit(text, options, extended)
+    await submit(text, options, repeat ? { repeat: true } : { edited: !!(extended || image || task) })
   }
 
   async function prepare(task: { source: InputSource } | { rewrite: string; mode?: InputSource }) {
@@ -394,7 +404,7 @@ export function ActionContent({ panel, path, actors, submit, cancel, save, refin
         <SettingInput
           key={field.key}
           field={field}
-          value={mergedValues[field.key] ?? field.default}
+          values={mergedValues}
           change={(v) => change({ ...overrides, [field.key]: v })}
         />
       ))}
@@ -410,7 +420,8 @@ export function ActionContent({ panel, path, actors, submit, cancel, save, refin
               values={mergedValues}
               patch={patch}
               discovery={discovery}
-              allowed={visibleFields.filter((f) => !inline(f)).map((f) => f.key)}
+              allowed={allowedFields.filter((f) => !inline(f)).map((f) => f.key)}
+              onRestoreGroup={restoreGroup}
             />
             {discovery.resources.map(
               (g) =>
@@ -430,6 +441,13 @@ export function ActionContent({ panel, path, actors, submit, cancel, save, refin
       {!input?.images && input.description && <small>{input.description}</small>}
       {value.length > maxActionInput && <small role="alert">{t('请缩短输入内容。')}</small>}
       <div className="stack plugin-submit">
+        {issues.length > 0 && (
+          <small role="alert">
+            {t('请检查设置中的无效值。')} {issues.map((f) => f.label).join(' · ')}
+            {issues.some((f) => !visibleFields.some((field) => field.key === f.key)) &&
+              t('请调整关联选项或在插件设置中修改。')}
+          </small>
+        )}
         {(error || panel.error) && <small role="alert">{error || panel.error}</small>}
         <button type="submit" className="primary" disabled={invalid || busy}>
           {input.submit ?? t('执行')}
@@ -464,7 +482,7 @@ export function ActionContent({ panel, path, actors, submit, cancel, save, refin
             <button type="button" disabled={busy} onClick={() => reuse(round)}>
               {t('复用本轮参数')}
             </button>
-            <button type="button" disabled={busy || panel.pending} onClick={() => void runSubmit(round)}>
+            <button type="button" disabled={busy || panel.pending || !!task} onClick={() => void runSubmit(round)}>
               {t('再来一张')}
             </button>
           </div>

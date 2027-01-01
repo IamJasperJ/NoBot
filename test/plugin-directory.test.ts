@@ -22,7 +22,7 @@ export async function activate({ hooks, config, files }) {
 function setup(t: TestContext) {
   const tmp = mkdtempSync(join(tmpdir(), 'nobot-plugin-directory-'))
   const root = join(tmp, 'plugins')
-  const { plugins, store, close } = createWorkspace(new ChatStore(new DatabaseSync(':memory:')))
+  const { plugins, panels, store, close } = createWorkspace(new ChatStore(new DatabaseSync(':memory:')))
   t.after(async () => {
     await close()
     rmSync(tmp, { recursive: true, force: true })
@@ -39,7 +39,7 @@ function setup(t: TestContext) {
     return path
   }
   const read = () => store.hooks.snapshot().input({ worldId: 1, chatId: null, preview: false, text: 'hello' })
-  return { tmp, root, plugins, store, add, logs, read }
+  return { tmp, root, plugins, panels, store, add, logs, read }
 }
 
 test('Discovery accepts a missing root and imports local ESM code only when enabled', async (t) => {
@@ -143,4 +143,60 @@ test('A different installation cannot opt into direct access by declaring the br
   const view = await plugins.update('tavern-bridge', { revision: 0, enabled: true, values: {} })
   assert.ok(view.panel)
   assert.equal(view.panel.direct, undefined)
+})
+
+const contextModule = `
+export function activate({ panel, config }) {
+  const permissions = ['messages.read', 'context.read', 'context.write', 'generation.draft']
+  if (config.prefix === 'extra') permissions.push('messages.write')
+  panel({ title: 'Context', html: '<main></main>', permissions })
+}
+`
+
+test('Context automation allows raw drafts only and preserves grant lifetimes on reload', async (t) => {
+  const { root, plugins, panels, store, add } = setup(t)
+  const id = 'story-summary'
+  add(id, id, contextModule)
+  store.pluginSettings.write(id, 0, { enabled: true, values: {} })
+  assert.deepEqual(await loadPlugins(plugins, { ...options(root), contextPanels: new Set([id]) }), [])
+  const panel = plugins.list()[0]?.panel
+  assert.ok(panel?.contextAutomation && panel.permissions)
+  assert.equal(panel.direct, undefined)
+  const chat = store.start(1, { actors: [], muted: [] })
+  const denied = { code: 'PLUGIN_ACCESS_DENIED' }
+  assert.throws(() => panels.open(chat, id, 1, ['messages.write']), denied)
+  const { token } = panels.open(chat, id, 1, panel.permissions)
+  assert.throws(() => panels.draftSignal(chat, id, token, true), denied)
+  const raw = panels.draftSignal(chat, id, token, false)
+  await assert.rejects(plugins.update(id, { revision: 1, enabled: true, values: { prefix: 'extra' } }), {
+    code: 'PLUGIN_CAPABILITY_DENIED',
+  })
+  assert.equal(raw.aborted, false)
+  const next = await plugins.update(id, { revision: 1, enabled: true, values: { prefix: 'next' } })
+  assert.equal(next.panel?.contextAutomation, true)
+  assert.equal(raw.aborted, true)
+  assert.throws(() => panels.draftSignal(chat, id, token, false), denied)
+  const renewed = panels.open(chat, id, next.revision, panel.permissions)
+  const signal = panels.draftSignal(chat, id, renewed.token, false)
+  panels.revoke(renewed.token, chat.worldId, chat.id, id)
+  assert.equal(signal.aborted, true)
+})
+
+test('A manifest ID, ordinary installation or direct script panel cannot grant context automation', async (t) => {
+  const { root, plugins, add } = setup(t)
+  add('renamed', 'story-summary', contextModule)
+  add('third-party', 'third-party', contextModule)
+  add('tavern-bridge', 'tavern-bridge', contextModule)
+  const issues = await loadPlugins(plugins, {
+    ...options(root),
+    contextPanels: new Set(['story-summary']),
+    directPanels: new Set(['tavern-bridge']),
+  })
+  assert.deepEqual(issues, [])
+  for (const id of ['story-summary', 'third-party', 'tavern-bridge']) {
+    const view = await plugins.update(id, { revision: 0, enabled: true, values: {} })
+    assert.ok(view.panel)
+    assert.equal(view.panel.contextAutomation, undefined)
+    assert.equal(!!view.panel.direct, id === 'tavern-bridge')
+  }
 })

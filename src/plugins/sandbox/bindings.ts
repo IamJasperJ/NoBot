@@ -41,6 +41,7 @@ const stages = z.enum([
   'speakers',
   'generation',
   'history',
+  'historyPrefix',
   'lore',
   'blocks',
   'request',

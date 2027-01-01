@@ -52,6 +52,7 @@ export class Workspaces {
       workspace.plugins.issues = await loadPlugins(workspace.plugins, {
         directory: this.pluginDir,
         directPanels: new Set(['tavern-bridge']),
+        contextPanels: new Set(['story-summary']),
         data: privateDirectory(directory, 'plugins'),
         admin: user.admin,
       })

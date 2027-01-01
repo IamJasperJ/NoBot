@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { Operation } from '../../shared/generation.ts'
+import type { JsonValue } from '../../shared/variables.ts'
 import type { Timeline } from '../chats/timeline.ts'
 import { DomainError } from '../i18n/index.ts'
 import type { ManualLine } from '../play/schema.ts'
@@ -74,6 +75,7 @@ export interface Stages {
     GenerationSettings
   >
   history: Filter<Speaking & { messages: readonly Line[] }, readonly number[]>
+  historyPrefix: (input: Readonly<Chat & { through: number; data: JsonValue; messages: readonly Line[] }>) => string
   lore: Filter<Speaking & { entries: readonly HookLore[] }, readonly string[]>
   blocks: Filter<
     Speaking & { blocks: readonly HookBlock[]; replies?: ReturnType<Timeline['replies']> },

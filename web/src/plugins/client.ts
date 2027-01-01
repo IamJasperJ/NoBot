@@ -36,6 +36,7 @@ export function connectPanel(
   const controller = new AbortController()
   const { signal } = controller
   const direct = plugin.panel?.direct
+  const contextAutomation = plugin.panel?.contextAutomation
   const namespace = chat.scriptPreset?.restricted && session.preset ? `${plugin.id}/${session.preset}` : plugin.id
   const device = direct || plugin.panel?.entry ? deviceStorage(namespace, session.world, signal) : undefined
   let grant: Promise<{ token: string }> | undefined
@@ -55,7 +56,7 @@ export function connectPanel(
   }
   function authorize() {
     signal.throwIfAborted()
-    if (direct && grant && Date.now() - renewed > 25 * 60000) revoke()
+    if ((direct || contextAutomation) && grant && Date.now() - renewed > 25 * 60000) revoke()
     if (!grant) {
       renewed = Date.now()
       grant = request<{ token: string }>(`${base}/grants`, 'POST', {
@@ -163,7 +164,10 @@ export function connectPanel(
         return reply(id, { value: { result: running, revision } })
       }
       const value = panelDraftRequest.safeParse(args)
-      if (!value.success || (value.data.mode === 'context' && !session.permissions.includes('messages.read')))
+      if (
+        !value.success ||
+        (value.data.mode === 'context' && (contextAutomation || !session.permissions.includes('messages.read')))
+      )
         return reply(id, { error: t('插件数据访问被拒绝。') })
       if (draft || writing) return reply(id, { error: t('请刷新后重试。') })
       draft = new AbortController()
@@ -176,7 +180,8 @@ export function connectPanel(
                 includeProfiles = enabled
               }
             : undefined
-        if (!(await handlers.confirm(op, value.data, profiles)) || requestSignal.aborted)
+        const preauthorized = contextAutomation && value.data.mode === 'raw'
+        if ((!preauthorized && !(await handlers.confirm(op, value.data, profiles))) || requestSignal.aborted)
           return reply(id, { error: t('已取消') })
         const { token } = await authorize()
         if (previewing(port)) return reply(id, { error: t('插件数据访问被拒绝。') })
@@ -208,7 +213,8 @@ export function connectPanel(
     pending++
     if (write) writing = true
     try {
-      if (write && !direct && !(await handlers.confirm(op, args))) return reply(id, { error: t('已取消') })
+      const preauthorized = direct || (contextAutomation && op === 'context.write')
+      if (write && !preauthorized && !(await handlers.confirm(op, args))) return reply(id, { error: t('已取消') })
       const { token } = await authorize()
       signal.throwIfAborted()
       const previous = history

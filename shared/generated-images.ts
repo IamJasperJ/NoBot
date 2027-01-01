@@ -1,12 +1,12 @@
 import { z } from 'zod'
-import { actionInput, actionOptions, actionResult, pluginId } from './plugins.ts'
+import { actionInput, actionOptions, imageActionResult, pluginId } from './plugins.ts'
 
 export const maxGeneratedRounds = 12
 export const generatedRound = z.strictObject({
   value: actionInput,
   origin: pluginId.optional(),
   options: actionOptions,
-  result: actionResult.options[1],
+  result: imageActionResult,
 })
 export type GeneratedRound = z.infer<typeof generatedRound>
 

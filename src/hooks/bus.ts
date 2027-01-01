@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import type { Operation } from '../../shared/generation.ts'
+import type { ChatCursor } from '../chats/store.ts'
 import { DomainError } from '../i18n/index.ts'
 import { builtinCommands } from '../play/commands.ts'
 import type { MessageKind } from '../play/schema.ts'
@@ -27,6 +28,8 @@ export type { PromptContribution, Stages } from './stages.ts'
 const position = Symbol('hook group order')
 export interface HookScope {
   [position]?: number
+  // Assigned by the host. Guest scopes cannot choose a storage owner.
+  pluginId?: string
   worldId?: number
   chatId?: number
   characterId?: string
@@ -82,7 +85,10 @@ export interface ReplyContext extends SpeakerContext {
   text: string
 }
 
+// Host adapters need the exact branch being compiled. Symbol keys stay out of guest JSON.
+export const promptCursor = Symbol('prompt cursor')
 export interface PromptContext extends SpeakerContext {
+  readonly [promptCursor]?: Readonly<ChatCursor>
   preview: boolean
   messages: readonly Readonly<{ role: 'user' | 'assistant'; text: string }>[]
 }

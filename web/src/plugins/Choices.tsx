@@ -1,6 +1,6 @@
 import { useQueries } from '@tanstack/react-query'
 import { useId, useMemo, useState } from 'react'
-import { valid } from '../../../shared/plugin-form.ts'
+import { fieldError } from '../../../shared/plugin-form.ts'
 import type { PluginValues, PluginView, ResourceResult } from '../../../shared/plugins.ts'
 import { request } from '../api.ts'
 import { useT } from '../i18n.ts'
@@ -16,7 +16,7 @@ export function useChoices(plugin: PluginView, values: PluginValues, blocked = f
       blocked ||
       !plugin.active ||
       changedAddress ||
-      Object.entries(inputs).some(([k, v]) => !valid(plugin.settings.find((f) => f.key === k)!, v))
+      Object.keys(inputs).some((k) => !!fieldError(plugin.settings.find((f) => f.key === k)!, values))
     return {
       disabled,
       queryKey: ['plugin-choices', plugin.id, plugin.revision, g.id, inputs],

@@ -2,16 +2,10 @@ import { randomUUID } from 'node:crypto'
 import type { Hono } from 'hono'
 import { z } from 'zod'
 import type { ImageTask } from '../../shared/image-tasks.ts'
-import {
-  actionInput,
-  actionOptions,
-  pluginId,
-  pluginValues,
-  resolveValues,
-  visibleSetting,
-} from '../../shared/plugins.ts'
+import { actionInput, actionOptions, pluginId, pluginValues, visibleSetting } from '../../shared/plugins.ts'
 import type { ChatCursor } from '../chats/store.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
+import { checkOverrides } from '../plugins/configuration.ts'
 import type { PluginHost } from '../plugins/host.ts'
 import { cursor, id, input, key, pageSize, rev, type Services, sendPage, uuid } from './input.ts'
 
@@ -135,12 +129,10 @@ export function imageRoutes(app: Hono, host: PluginHost, services: Services) {
           messageId)) ||
       (!value && !options.source) ||
       (options.avatars && !spec.avatars) ||
-      (options.overrides &&
-        (!resolveValues(tool.settings, options.overrides) ||
-          Object.keys(options.overrides).some((k) => !spec.overrides?.includes(k)))) ||
       (options.source && !spec.sources?.includes(options.source))
     )
       throw new DomainError('PLUGIN_ACTION_INVALID')
+    checkOverrides(tool.settings, tool.values, spec.overrides, options.overrides)
     if (messageId) store.timeline.actionMessage(chat, messageId)
     const prior =
       target || messageId

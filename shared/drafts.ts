@@ -11,6 +11,8 @@ const role = z.enum(['system', 'user', 'assistant'])
 const context = z.strictObject({ mode: z.literal('context'), prompt: text, role: role.default('user'), maxTokens })
 const raw = z.strictObject({
   mode: z.literal('raw'),
+  // A utility draft may opt out of preset thinking, but cannot request a larger reasoning budget.
+  reasoningEffort: z.literal('none').optional(),
   messages: z
     .array(z.strictObject({ role, content: text }))
     .min(1)

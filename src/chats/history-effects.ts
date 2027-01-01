@@ -17,6 +17,7 @@ export function invalidateHistory(db: DatabaseSync, chat: number, change: Change
   db.prepare(`INSERT OR IGNORE INTO summary_reviews(message_id)
     SELECT message_id FROM story_summaries WHERE message_id IN (${ids}) AND text IS NOT NULL`).run(...args)
   db.prepare(`DELETE FROM lore_activations WHERE message_id IN (${ids})`).run(...args)
+  db.prepare(`DELETE FROM plugin_context_records WHERE chat_id=? AND message_id IN (${ids})`).run(chat, ...args)
   if (change.kind !== 'continue')
     db.prepare(`DELETE FROM variable_changes WHERE chat_id=? AND generated AND message_id IN (${ids})`).run(chat)
   if (change.kind === 'edit') db.exec('DELETE FROM temp.history_effects')
@@ -31,6 +32,7 @@ function collectAnchors(db: DatabaseSync, chat: number, root: number) {
     SELECT message_id FROM story_summaries s WHERE chat_id=$chat AND message_id>=$root AND text IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM summary_reviews WHERE message_id=s.message_id)
     UNION SELECT message_id FROM variable_changes WHERE chat_id=$chat AND message_id>=$root AND generated
+    UNION SELECT message_id FROM plugin_context_records WHERE chat_id=$chat AND message_id>=$root
     UNION SELECT a.message_id FROM lore_activations a CROSS JOIN messages m ON m.id=a.message_id
       WHERE m.chat_id=$chat AND a.message_id BETWEEN $root AND (SELECT max(id) FROM messages WHERE chat_id=$chat)
   ), branch(id) AS (

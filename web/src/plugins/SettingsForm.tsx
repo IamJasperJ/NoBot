@@ -11,6 +11,9 @@ import {
   type ChoiceUI,
   type FieldAction,
   type FieldUI,
+  fieldError,
+  fieldOptions,
+  invalidFields,
   protectedFields,
   type SectionUI,
   templateSection,
@@ -41,23 +44,41 @@ type Props = {
   discovery: Discovery
   query?: string
   allowed?: string[]
+  onRestoreGroup?: (keys: string[]) => void
   special?: (field: PluginSetting, change: (value: string) => void) => ReactNode
 }
-export function SettingInput({
-  field: f,
-  ui,
-  value,
-  options,
-  change,
-}: {
+type InputProps = {
   field: Exclude<PluginSetting, { type: 'secret' }>
   ui?: FieldUI
-  value: PluginValues[string]
+  values: PluginValues
   options?: string[]
   change: (v: PluginValues[string]) => void
-}) {
+}
+export function SettingInput({ children, ...props }: InputProps & { children?: ReactNode }) {
+  const t = useT()
+  const { field, values } = props
+  const error = fieldError(field, values)
+  const errorId = useId()
+  return (
+    <>
+      {children ?? <Control {...props} errorId={error ? errorId : undefined} />}
+      {error && (
+        <small id={errorId} role="alert">
+          {field.label} · {t(error)}
+          {field.type === 'number' &&
+            error === '请输入范围内的有效数值。' &&
+            ` ${field.min ?? '−∞'} – ${field.max ?? '∞'}`}
+        </small>
+      )}
+    </>
+  )
+}
+
+function Control({ field: f, ui, values, options, change, errorId }: InputProps & { errorId?: string }) {
+  const t = useT()
   const id = useId()
   const name = `setting.${f.key}`
+  const value = values[f.key] ?? f.default
   if (f.type === 'boolean') return <Toggle label={f.label} value={value === true} change={change} />
   if (f.type === 'number' && ui?.range)
     return (
@@ -73,7 +94,8 @@ export function SettingInput({
     )
   if (f.type === 'text' && !f.multiline && (ui?.control === 'combobox' || options))
     return <Combo name={name} label={f.label} items={options} value={String(value)} change={change} />
-  const input = { id, name, value: String(value) }
+  const input = { id, name, value: String(value), 'aria-invalid': !!errorId, 'aria-describedby': errorId }
+  const choices = f.type === 'select' ? fieldOptions(f, values) : []
   return (
     <label className="field" htmlFor={id}>
       {f.label}
@@ -89,7 +111,12 @@ export function SettingInput({
         />
       ) : f.type === 'select' ? (
         <select {...input} onChange={(e) => change(e.target.value)}>
-          {f.options.map((o) => (
+          {!choices.includes(input.value) && (
+            <option disabled value={input.value}>
+              {input.value} · {t('不兼容')}
+            </option>
+          )}
+          {choices.map((o) => (
             <option key={o} value={o}>
               {o}
             </option>
@@ -193,7 +220,7 @@ function layout(plugin: PluginView, allowed?: string[]) {
   }
   for (const group of groups)
     if (!group.presentation) group.presentation = templateSection(group, fields) ? 'templates' : 'fields'
-  return { fields, groups }
+  return { fields, groups, derivedOnly: new Set([...derived].filter((k) => !included.has(k))) }
 }
 
 export function DefaultProfiles({
@@ -226,13 +253,23 @@ function ProfileControl({ plugin, values, patch, allowed }: Pick<Props, 'plugin'
   )
 }
 
-export function SettingsForm({ plugin, values, query = '', allowed, discovery, patch, special }: Props) {
+export function SettingsForm({
+  plugin,
+  values,
+  query = '',
+  allowed,
+  discovery,
+  patch,
+  special,
+  onRestoreGroup,
+}: Props) {
   const t = useT()
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [failure, fail] = useState('')
-  const { fields, groups } = useMemo(() => layout(plugin, allowed), [plugin, allowed])
+  const { fields, groups, derivedOnly } = useMemo(() => layout(plugin, allowed), [plugin, allowed])
   const locked = protectedFields(plugin.settings, plugin.actions)
   const matches = (...parts: (string | undefined)[]) => !query || parts.some((p) => p?.toLowerCase().includes(query))
+  const errors = new Set(invalidFields(plugin.settings, values).map((f) => f.key))
   const visible = (k: string) => visibleSetting(fields.get(k)!, values, plugin.settings)
   const writable = (k: string) => !locked.has(k) && (!allowed || allowed.includes(k))
   function permitted(action: FieldAction) {
@@ -286,8 +323,8 @@ export function SettingsForm({ plugin, values, query = '', allowed, discovery, p
   }
   function field(ui: FieldUI, single = false) {
     const f = fields.get(ui.field)!
-    const value = current(f.key)
     const change = (v: PluginValues[string]) => patch({ [f.key]: v })
+    const custom = special?.(f, change)
     const wide =
       ui.span === 2 ||
       (!ui.span &&
@@ -309,24 +346,22 @@ export function SettingsForm({ plugin, values, query = '', allowed, discovery, p
       <div key={f.key} className={wide ? 'plugin-wide' : ''}>
         <div className="plugin-field-line">
           <div>
-            {special?.(f, change) ??
-              (f.type !== 'secret' && (
-                <SettingInput
-                  field={f}
-                  ui={ui}
-                  value={value}
-                  options={locked.has(f.key) ? undefined : discovery.choices[source]}
-                  change={change}
-                />
-              ))}
+            {f.type === 'secret' ? (
+              custom
+            ) : (
+              <SettingInput
+                field={f}
+                ui={ui}
+                values={values}
+                options={locked.has(f.key) ? undefined : discovery.choices[source]}
+                change={change}
+              >
+                {custom}
+              </SettingInput>
+            )}
           </div>
           {actions.map((a, i) => actionButton(a, f, i))}
         </div>
-        {f.type !== 'secret' && !valid(f, value) && (
-          <small role="alert">
-            {t('请填写合法的值')} {f.type === 'number' && `${f.min ?? '−∞'} – ${f.max ?? '∞'}`}
-          </small>
-        )}
         {f.description &&
           (ui.help === 'collapsed' ? (
             <details>
@@ -342,17 +377,24 @@ export function SettingsForm({ plugin, values, query = '', allowed, discovery, p
   const sections = groups.map((group) => {
     const match = (k: string) => {
       const f = fields.get(k)!
-      return visible(k) && matches(group.label, k, f.label, f.description)
+      return (
+        (!allowed && errors.has(k)) ||
+        (visible(k) && (errors.has(k) || matches(group.label, k, f.label, f.description)))
+      )
     }
     const rendered: ReactNode[] = []
     let selectedLabel: string | undefined
     const keys = new Set<string>()
+    // A temporary override can become hidden after a change to another field.
+    const restore = new Set<string>()
     for (const item of group.items) {
       if ('field' in item) {
+        restore.add(item.field)
         if (!match(item.field)) continue
         keys.add(item.field)
         if (group.presentation !== 'templates') rendered.push(field(item, group.items.length === 1))
       } else if (item.type === 'row') {
+        for (const i of item.items) restore.add(i.field)
         const row = item.items.filter((i) => match(i.field))
         if (!row.length) continue
         for (const i of row) keys.add(i.field)
@@ -363,14 +405,17 @@ export function SettingsForm({ plugin, values, query = '', allowed, discovery, p
         )
       } else if (item.type === 'profiles') {
         const spec = plugin.resources?.profileSet ?? plugin.resources?.profiles
-        if (spec && matches(group.label, spec.label))
+        if (spec && matches(group.label, spec.label)) {
+          for (const key of spec.keys) restore.add(key)
           rendered.push(
             <div key="profile-slot" className="plugin-wide">
               <ProfileControl plugin={plugin} values={values} patch={patch} allowed={allowed} />
             </div>,
           )
+        }
       } else {
         const targets = Object.keys(item.options[0]!.values)
+        for (const k of targets) restore.add(k)
         if (
           !targets.every(visible) ||
           (!matches(group.label, item.label, ...item.options.map((o) => o.label)) && !targets.some(match))
@@ -392,6 +437,7 @@ export function SettingsForm({ plugin, values, query = '', allowed, discovery, p
     const defaults = Object.fromEntries(
       members.flatMap((f) => (f.type !== 'secret' && writable(f.key) ? [[f.key, f.default]] : [])),
     )
+    const reset = onRestoreGroup ? [...restore].filter(writable) : Object.keys(defaults)
     const body =
       group.presentation === 'templates' ? (
         <TemplateFields
@@ -404,7 +450,7 @@ export function SettingsForm({ plugin, values, query = '', allowed, discovery, p
       ) : (
         <div className="plugin-fields">{rendered}</div>
       )
-    const invalid = members.some((f) => f.type !== 'secret' && !valid(f, values[f.key] ?? f.default))
+    const invalid = members.some((f) => errors.has(f.key))
     const open = !!query || invalid || (expanded[group.id] ?? group.defaultOpen ?? true)
     const summary = Array.isArray(group.summary)
       ? group.summary
@@ -429,8 +475,12 @@ export function SettingsForm({ plugin, values, query = '', allowed, discovery, p
             <h4>{t(group.label)}</h4>
           )}
           {group.collapsible && !open && summary && <small>{summary}</small>}
-          {group.collapsible && open && !query && !!Object.keys(defaults).length && (
-            <IconButton icon={faRotateLeft} label={t('重置分组')} onClick={() => patch(defaults)} />
+          {(group.collapsible || onRestoreGroup) && open && !query && !!reset.length && (
+            <IconButton
+              icon={faRotateLeft}
+              label={t(onRestoreGroup ? '还原本组' : '重置分组')}
+              onClick={() => (onRestoreGroup ? onRestoreGroup(reset) : patch(defaults))}
+            />
           )}
         </div>
         {(!group.collapsible || open) && body}
@@ -440,6 +490,9 @@ export function SettingsForm({ plugin, values, query = '', allowed, discovery, p
   return (
     <div className="plugin-sections">
       {failure && <small role="alert">{failure}</small>}
+      {[...derivedOnly]
+        .filter((k) => errors.has(k) && (!allowed || visible(k)))
+        .map((key) => field({ field: key }, true))}
       {sections}
       {query && !sections.some(Boolean) && <p>{t('没有匹配的设置')}</p>}
     </div>

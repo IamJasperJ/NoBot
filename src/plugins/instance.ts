@@ -1,5 +1,6 @@
 import {
   actionInput,
+  type DataPermission,
   type PluginManifest,
   type PluginPanel,
   type PluginPanelInput,
@@ -9,9 +10,10 @@ import {
   type ResourceResult,
 } from '../../shared/plugins.ts'
 import type { ChatStore } from '../chats/store.ts'
-import type { HookScope, Hooks } from '../hooks/bus.ts'
+import { type HookScope, type Hooks, promptCursor } from '../hooks/bus.ts'
 import type { HookTool } from '../hooks/tools.ts'
 import { DomainError } from '../i18n/index.ts'
+import { protectedValues } from '../providers/endpoints.ts'
 import type { VariableDocuments } from '../variables/documents.ts'
 import { type ActionHandler, Actions } from './actions.ts'
 import { Bindings } from './bindings.ts'
@@ -20,6 +22,13 @@ import { profileReader } from './profiles.ts'
 import { pluginTask } from './task.ts'
 
 type ResourceHandler = (request: ResourceRequest, signal: AbortSignal) => Promise<ResourceResult> | ResourceResult
+
+const contextPermissions: readonly DataPermission[] = [
+  'messages.read',
+  'context.read',
+  'context.write',
+  'generation.draft',
+]
 
 export type ImageSubmit = (
   plugin: string,
@@ -49,12 +58,14 @@ export interface PluginContext {
   readonly signal: AbortSignal
 }
 export interface PluginModule {
+  contextAutomation?: boolean
   panelScript?: (name: string) => string
   activate(context: PluginContext): void | Promise<void>
 }
 export type PluginLoader = () => PluginModule | Promise<PluginModule>
 export interface Instance {
-  panel?: PluginPanel
+  redact: (text: string) => string
+  panel?: PluginPanel & { contextAutomation?: true }
   resource?: ResourceHandler
   inputs: Map<string, ImageInputHandler>
   imageTool?: boolean
@@ -83,9 +94,13 @@ export async function prepareInstance(
   submit?: ImageSubmit,
 ) {
   const instance: Instance = {
+    redact(text) {
+      for (const key of protectedValues(secrets.values())) text = text.replaceAll(key, '***')
+      return store.catalog.redactKeys(text)
+    },
     inputs: new Map(),
     actions: new Actions(manifest.actions),
-    bindings: new Bindings(store.hooks.api, order),
+    bindings: new Bindings(store.hooks.api, { ...order, pluginId: manifest.id }),
     lifetime: new AbortController(),
     interaction: new AbortController(),
   }
@@ -137,9 +152,9 @@ export async function prepareInstance(
           if (!manifest.actions.some((a) => a.input?.images)) throw new DomainError('PLUGIN_ACTION_INVALID')
           return instance.bindings.hooks.addPrompt(
             id,
-            ({ chatId, worldId }) => {
-              if (chatId === null) return
-              const text = fn(imageHistory(store, store.cursor(chatId, worldId), manifest.id))
+            ({ [promptCursor]: chat }) => {
+              if (!chat) return
+              const text = fn(imageHistory(store, chat, manifest.id))
               if (text) return { role: 'assistant', text, placement: 1 }
             },
             scope,
@@ -186,6 +201,21 @@ export async function prepareInstance(
           instance.panel = panel
         },
       })
+      // Recheck the panel on every activation, including configuration changes and startup.
+      if (module.contextAutomation) {
+        const panel = instance.panel
+        if (
+          panel?.presentation !== 'panel' ||
+          panel.entry ||
+          panel.start ||
+          panel.filters?.length ||
+          panel.events?.length ||
+          !panel.permissions?.length ||
+          panel.permissions.some((op) => !contextPermissions.includes(op))
+        )
+          throw new DomainError('PLUGIN_CAPABILITY_DENIED')
+        panel.contextAutomation = true
+      }
     })
     // The host owns profiles. Only plugin-backed resource operations need a handler.
     const resources = manifest.resources

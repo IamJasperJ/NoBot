@@ -178,15 +178,16 @@ test('Draft requests require a live grant and cannot access chat context through
     })
   assert.equal((await call(context)).ok, false)
   assert.equal(mock.state.callCount, 0)
-  mock.setResponses([say('one'), say('two')])
+  mock.setResponses([say('one'), say('partial', { stopReason: 'length' }), say('two')])
   const raw = { mode: 'raw', messages: [{ role: 'user', content: 'Literal' }] }
   assert.deepEqual(await (await call(raw)).json(), { revision: chat.revision, result: 'one' })
+  assert.deepEqual(await (await call(raw)).json(), { revision: chat.revision, result: 'partial', truncated: true })
   panels.revoke(token, 1, chat.id, id)
   assert.equal((await call(raw)).ok, false)
   const granted = panels.open(chat, id, 1, ['messages.read', 'generation.draft'])
   assert.deepEqual(await (await call(context, granted.token)).json(), { revision: chat.revision, result: 'two' })
   assert.deepEqual(store.cursor(chat.id), chat)
-  assert.equal(mock.state.callCount, 2)
+  assert.equal(mock.state.callCount, 3)
 })
 
 test('Private drafts hold the chat lock without publishing a reconnectable job or report', async (t) => {

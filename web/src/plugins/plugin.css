@@ -555,7 +555,8 @@
 .plugin-options [aria-selected="true"] {
   background: color-mix(in srgb, var(--quote) 15%, transparent);
 }
-.plugin-fields [role="alert"],
+.plugin-actions [role="alert"],
+.plugin-sections [role="alert"],
 .plugin-profiles [role="alert"] {
   color: var(--danger);
 }

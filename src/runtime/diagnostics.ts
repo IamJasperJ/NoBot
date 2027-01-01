@@ -199,6 +199,16 @@ export function failureMessage(
   report?: PromptReport,
 ) {
   if (error instanceof DomainError) {
+    if (
+      error.code === 'MODEL_OUTPUT_LIMIT' &&
+      details.outputTokens &&
+      details.reasoningTokens === details.outputTokens &&
+      !details.textChars
+    )
+      return t('模型将全部 {tokens} 个输出 token 用于推理，没有生成正文。请关闭推理或提高本次输出上限。').replace(
+        '{tokens}',
+        String(details.outputTokens),
+      )
     if (error.code === 'GENERATION_TIMEOUT' && details.timeout) {
       const { phase, seconds } = details.timeout
       const message = {

@@ -18,24 +18,79 @@ export function referencesDocument(saved: PluginValues[string] | undefined, name
   return typeof saved === 'string' && saved.trim().toLowerCase() === name.trim().toLowerCase()
 }
 
-export function valid(f: PluginSetting, value: unknown) {
+type SelectField = Extract<PluginSetting, { type: 'select' }>
+type When = NonNullable<PluginSetting['when']>
+
+export function matchesConditions(when: When, values: PluginValues, fields?: readonly PluginSetting[]) {
+  return Object.entries(when).every(([key, expected]) => {
+    const field = values[key] === undefined ? fields?.find((f) => f.key === key) : undefined
+    const value = values[key] ?? (field?.type !== 'secret' ? field?.default : undefined)
+    return Array.isArray(expected) ? expected.some((v) => v === value) : expected === value
+  })
+}
+
+// Ordered rules select a subset without changing a saved or partially edited value.
+export function fieldOptions(field: SelectField, values: PluginValues) {
+  return field.optionRules?.find((rule) => matchesConditions(rule.when, values))?.options ?? field.options
+}
+
+function issue(f: PluginSetting, value: unknown, values?: PluginValues) {
   switch (f.type) {
     case 'boolean':
-      return typeof value === 'boolean'
+      if (typeof value !== 'boolean') return '字段值无效。'
+      return
     case 'text':
-      return typeof value === 'string' && value.length <= 4000
+      if (typeof value !== 'string' || value.length > 4000) return '字段值无效。'
+      if (f.nonBlank && !value.trim()) return '内容不能只包含空白字符。'
+      return
     case 'number':
-      return (
-        typeof value === 'number' &&
-        Number.isFinite(value) &&
-        value >= (f.min ?? -Infinity) &&
-        value <= (f.max ?? Infinity)
+      if (
+        typeof value !== 'number' ||
+        !Number.isFinite(value) ||
+        value < (f.min ?? -Infinity) ||
+        value > (f.max ?? Infinity)
       )
+        return '请输入范围内的有效数值。'
+      if (f.integer && !Number.isInteger(value)) return '请输入整数。'
+      return
     case 'select':
-      return typeof value === 'string' && f.options.includes(value)
+      if (typeof value !== 'string' || !f.options.includes(value)) return '字段值无效。'
+      if (values && !fieldOptions(f, values).includes(value)) return '当前选项与其他设置不兼容，请重新选择。'
+      return
     case 'secret':
-      return false
+      return '字段值无效。'
   }
+}
+
+// Standalone values in a partial profile may not include all option dependencies.
+export function valid(field: PluginSetting, value: unknown) {
+  return issue(field, value) === undefined
+}
+
+export function fieldError(field: PluginSetting, values: PluginValues) {
+  if (field.type === 'secret') return
+  return issue(field, values[field.key] ?? field.default, values)
+}
+
+export function invalidFields(fields: readonly PluginSetting[], values: PluginValues) {
+  return fields.filter((field) => fieldError(field, values) !== undefined)
+}
+
+export function validOptionRules(field: SelectField, settings: PluginSetting[]) {
+  return (
+    field.optionRules?.every(
+      ({ when, options }) =>
+        Object.keys(when).length > 0 &&
+        new Set(options).size === options.length &&
+        options.every((option) => field.options.includes(option)) &&
+        Object.entries(when).every(([key, expected]) => {
+          const dep = settings.find((f) => f.key === key)
+          return (
+            dep && key !== field.key && (Array.isArray(expected) ? expected : [expected]).every((v) => valid(dep, v))
+          )
+        }),
+    ) ?? true
+  )
 }
 
 export function protectedFields(settings: PluginSetting[], actions: PluginAction[]) {
@@ -127,7 +182,7 @@ export function matchesProfile(settings: PluginSetting[], allowed: string[], val
     Object.keys(values).length === allowed.length &&
     allowed.every((k) => {
       const f = settings.find((x) => x.key === k)
-      return f && Object.hasOwn(values, k) && valid(f, values[k])
+      return f && f.type !== 'secret' && Object.hasOwn(values, k) && !fieldError(f, values)
     })
   )
 }

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import type { DataPermission } from '../../shared/plugins.ts'
+import { isJsonValue, type JsonValue } from '../../shared/variables.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { loreSettings } from '../lore/settings.ts'
@@ -13,6 +14,11 @@ import { messageData } from './message-data.ts'
 import { variableData } from './variable-data.ts'
 
 const revision = z.number().int().nonnegative()
+const contextPage = z.strictObject({ limit: z.number().int().min(1).max(128) })
+const contextEdit = z.strictObject({
+  through: z.number().int().positive(),
+  data: z.custom<JsonValue>((value) => isJsonValue(value) && JSON.stringify(value).length <= 128000),
+})
 // An omitted field must never receive a definition's creation default during a partial update.
 const shape = definitionSchema.shape
 const promptEdit = z.strictObject({
@@ -86,6 +92,15 @@ export function pluginData(
   const activePreset = () => store.options(chat).promptPreset ?? store.prompts.worldPreset(worldId)
   const books = () => store.books.list(worldId, id).filter((book) => book.linked || book.worldLinked)
   switch (op) {
+    case 'context.read':
+    case 'context.write': {
+      if (!permissions.has(op) || !permissions.has('messages.read') || !permissions.has('context.read'))
+        throw new DomainError('PLUGIN_ACCESS_DENIED')
+      const records = store.contextRecords
+      if (op === 'context.read') return records.page(chat, pluginId, contextPage.parse(args).limit)
+      const { through, data } = contextEdit.parse(args)
+      return records.write(chat, pluginId, through, data).revision
+    }
     case 'commands.write': {
       const completed = executeProgram(store, chat, programRequest.parse(args), '', permissions)
       if (completed.type === 'run' && completed.operation.type === 'quiet')

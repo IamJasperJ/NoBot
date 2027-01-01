@@ -2,15 +2,17 @@ import { z } from 'zod'
 import {
   discovery,
   fileOptions,
+  invalidFields,
   key,
+  matchesConditions,
   type PluginValues,
   pluginValues,
   profileSet,
   protectedFields,
   settingsUI,
   text,
-  valid,
   validForm,
+  validOptionRules,
 } from './plugin-form.ts'
 
 export { type PluginValues, pluginValues }
@@ -22,14 +24,8 @@ export const pluginId = z
   .string()
   .regex(/^[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)*$/)
   .max(80)
-const condition = z.union([
-  z.string().max(120),
-  z.boolean(),
-  z
-    .array(z.union([z.string().max(120), z.boolean()]))
-    .min(1)
-    .max(20),
-])
+const scalar = z.union([z.string().max(120), z.boolean(), z.number().finite()])
+const condition = z.union([scalar, z.array(scalar).min(1).max(20)])
 const field = {
   key,
   label: text,
@@ -39,12 +35,14 @@ const field = {
 }
 const number = z.number().finite()
 const option = z.string().min(1).max(120)
+const options = z.array(option).min(1).max(100)
 const setting = z.discriminatedUnion('type', [
   z.strictObject({ ...field, type: z.literal('boolean'), default: z.boolean() }),
   z.strictObject({
     ...field,
     type: z.literal('text'),
     default: z.string().max(4000),
+    nonBlank: z.boolean().optional(),
     multiline: z.boolean().optional(),
     byCharacter: z
       .array(z.strictObject({ key, label: text }))
@@ -66,10 +64,21 @@ const setting = z.discriminatedUnion('type', [
     ...field,
     type: z.literal('number'),
     default: number,
+    integer: z.boolean().optional(),
     min: number.optional(),
     max: number.optional(),
   }),
-  z.strictObject({ ...field, type: z.literal('select'), default: option, options: z.array(option).min(1).max(100) }),
+  z.strictObject({
+    ...field,
+    type: z.literal('select'),
+    default: option,
+    options,
+    optionRules: z
+      .array(z.strictObject({ when: z.record(key, condition), options }))
+      .min(1)
+      .max(100)
+      .optional(),
+  }),
 ])
 export type PluginSetting = z.infer<typeof setting>
 export const maxActionInput = 40000
@@ -81,10 +90,13 @@ const actionText = z
   .string()
   .max(80000)
   .refine((value) => !!value.trim())
-export const actionResult = z.union([
-  z.strictObject({ text: actionText }),
-  z.strictObject({ images: messageImages, text: actionText.optional(), background: z.boolean().optional() }),
-])
+export const imageActionResult = z.strictObject({
+  images: messageImages,
+  text: actionText.optional(),
+  background: z.boolean().optional(),
+  generationText: actionInput.optional(),
+})
+export const actionResult = z.union([z.strictObject({ text: actionText }), imageActionResult])
 export type PluginActionResult = z.infer<typeof actionResult>
 
 export const inputSource = z.enum(['last', 'raw', 'portrait', 'scene', 'character', 'persona', 'background', 'recent'])
@@ -234,12 +246,11 @@ export const pluginManifest = z
       new Set(actions.map((a) => a.id)).size === actions.length &&
       validActionSettings(actions, settings) &&
       new Set(settings.map((f) => f.key)).size === settings.length &&
+      !!resolveValues(settings, {}) &&
       settings.every(
         (f) =>
-          (f.type === 'secret'
-            ? !f.urlKey || settings.some((s) => s.key === f.urlKey && s.type === 'text')
-            : valid(f, f.default)) &&
-          (f.type !== 'select' || new Set(f.options).size === f.options.length) &&
+          (f.type !== 'secret' || !f.urlKey || settings.some((s) => s.key === f.urlKey && s.type === 'text')) &&
+          (f.type !== 'select' || (new Set(f.options).size === f.options.length && validOptionRules(f, settings))) &&
           Object.keys(f.when ?? {}).every(
             (dep) => dep !== f.key && settings.some((s) => s.key === dep && s.type !== 'secret'),
           ),
@@ -289,6 +300,8 @@ export const dataPermissions = [
   'global.write',
   'messages.read',
   'messages.write',
+  'context.read',
+  'context.write',
   'variables.read',
   'variables.write',
   'preset.read',
@@ -384,28 +397,25 @@ export type PluginView = PluginManifest &
     active: boolean
     error?: string
     secrets?: string[]
-    panel?: Omit<PluginPanel, 'html'> & { direct?: boolean }
+    panel?: Omit<PluginPanel, 'html'> & { direct?: boolean; contextAutomation?: true }
   }
 
 export function visibleSetting(field: Pick<PluginSetting, 'when'>, values: PluginValues, fields: PluginSetting[]) {
-  if (!field.when) return true
-  for (const [dep, expected] of Object.entries(field.when)) {
-    const target = fields.find((f) => f.key === dep)
-    const current = values[dep] ?? (target && target.type !== 'secret' ? target.default : undefined)
-    if (Array.isArray(expected) ? !expected.some((v) => v === current) : current !== expected) return false
-  }
-  return true
+  return !field.when || matchesConditions(field.when, values, fields)
 }
 
-// Apply the same constraints to saved and submitted settings. New versions may add fields with defaults.
-export function resolveValues(fields: PluginSetting[], values: PluginValues): PluginValues | undefined {
+// Complete the draft before checking dependencies. Validation must preserve invalid saved values for correction.
+export function settingValues(fields: PluginSetting[], values: PluginValues) {
   const result: PluginValues = {}
-  if (Object.keys(values).some((name) => !fields.some((f) => f.key === name && f.type !== 'secret'))) return
   for (const f of fields) {
     if (f.type === 'secret') continue
-    const value = values[f.key] ?? f.default
-    if (!valid(f, value)) return
-    result[f.key] = value
+    result[f.key] = values[f.key] ?? f.default
   }
+  return result
+}
+
+export function resolveValues(fields: PluginSetting[], values: PluginValues): PluginValues | undefined {
+  const result = settingValues(fields, values)
+  if (Object.keys(values).some((key) => !Object.hasOwn(result, key)) || invalidFields(fields, result).length) return
   return result
 }

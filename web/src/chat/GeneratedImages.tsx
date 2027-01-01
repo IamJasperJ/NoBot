@@ -17,7 +17,7 @@ import { type Chat, chatPath, contentRevision, type PanelProps, request } from '
 import { useConfirm } from '../Confirm.tsx'
 import { Icon, IconButton } from '../IconButton.tsx'
 import { useT } from '../i18n.ts'
-import type { Invocation } from '../plugins/Action.tsx'
+import type { EditorIntent, Invocation } from '../plugins/Action.tsx'
 import { MessageImages } from './Images.tsx'
 import { MessageRow } from './Message.tsx'
 
@@ -93,7 +93,7 @@ export function useGeneratedImages(
     action: Invocation,
     input: string | undefined,
     options: ActionOptions,
-    intent?: { parameters?: PluginValues; edited?: boolean; repeat?: boolean },
+    intent?: EditorIntent | { parameters?: PluginValues },
     trigger?: { accepted: () => void; requestText?: string },
   ) {
     if (disabled || submitting.current) return

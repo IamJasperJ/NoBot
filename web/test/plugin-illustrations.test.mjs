@@ -59,6 +59,7 @@ test('Plugin commands require confirmation and local illustrations can be revisi
   await button('Create', pic).click()
   await pic.getByText('A village / 640').waitFor()
   await button('设为会话背景 2', pic).click()
+  await page.getByText('已设置当前会话背景', { exact: true }).waitFor()
   assert(await page.evaluate(() => Object.keys(localStorage).some((k) => k.startsWith('nobot.background.'))))
   await button('添加为消息配图', pic).click()
   await button('下一张配图', first).click()

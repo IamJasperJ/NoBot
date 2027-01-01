@@ -1,5 +1,6 @@
 import { type ReactNode, useState } from 'react'
 import { z } from 'zod'
+import { invalidFields } from '../../../shared/plugin-form.ts'
 import type { PluginSetting, PluginValues } from '../../../shared/plugins.ts'
 import type { Chat } from '../api.ts'
 import { useT } from '../i18n.ts'
@@ -82,7 +83,8 @@ export function TemplateFields({
   change: (patch: PluginValues) => void
 }) {
   const t = useT()
-  const [selected, select] = useState('')
+  const issues = invalidFields(fields, values)
+  const [selected, select] = useState(() => issues[0]?.key ?? '')
   const item = fields.find((f) => f.key === selected) ?? fields[0]
   if (item?.type !== 'text') return null
   const text = String(values[item.key] ?? item.default)
@@ -100,6 +102,13 @@ export function TemplateFields({
           {t('恢复默认模板')}
         </button>
       </div>
+      {issues
+        .filter((f) => f.key !== item.key)
+        .map((f) => (
+          <button type="button" key={f.key} onClick={() => select(f.key)}>
+            {t('请检查设置中的无效值。')} {f.label}
+          </button>
+        ))}
       {render(item.key)}
     </div>
   )

@@ -39,6 +39,10 @@ export class Generation {
   private clipped = false
   private subscribers = new Set<Subscriber>()
 
+  get truncated() {
+    return this.clipped
+  }
+
   constructor(
     store: ChatStore,
     chat: ChatCursor,
@@ -247,7 +251,7 @@ export class Generations {
     signal.addEventListener('abort', stop, { once: true })
     try {
       await run.finished
-      return run.state
+      return { ...run.state, truncated: run.truncated }
     } finally {
       signal.removeEventListener('abort', stop)
     }

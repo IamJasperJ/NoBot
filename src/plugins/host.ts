@@ -1,17 +1,18 @@
 import type { z } from 'zod'
 import { type imageTrigger, triggerResult } from '../../shared/image-input.ts'
-import { mutatesDocument, referencesDocument, valid } from '../../shared/plugin-form.ts'
+import { fieldError, invalidFields, mutatesDocument, referencesDocument } from '../../shared/plugin-form.ts'
 import {
   type ActionOptions,
   type InputSource,
   type PluginChange,
   type PluginManifest,
   type PluginUpdate,
+  type PluginValues,
   type PluginView,
   pluginManifest,
   type ResourceRequest,
-  resolveValues,
   resourceResult,
+  settingValues,
   visibleSetting,
 } from '../../shared/plugins.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
@@ -19,7 +20,7 @@ import type { HookScope } from '../hooks/bus.ts'
 import { Conflict, DomainError, type Translator } from '../i18n/index.ts'
 import { logFailure } from '../runtime/log.ts'
 import type { SecretUpdate } from '../storage/plugin-settings.ts'
-import { configuration, secretBindings, secretSnapshot } from './configuration.ts'
+import { checkOverrides, configuration, configurationError, secretBindings, secretSnapshot } from './configuration.ts'
 import type { DiscoveryIssue } from './directory.ts'
 import { actionCard, type Preparation, prepareImageInput } from './image-input.ts'
 import { actionIdentity, rewriteInput, sourceText } from './input.ts'
@@ -62,18 +63,11 @@ export class PluginHost {
     if (this.entries.has(id)) throw new Conflict('PLUGIN_DUPLICATE')
     const state = this.store.pluginSettings.read(id)
     // Retired fields no longer affect activation. A public value becoming a secret still needs review.
-    const saved = Object.fromEntries(
-      settings.flatMap((field) =>
-        field.type !== 'secret' && Object.hasOwn(state.values, field.key)
-          ? [[field.key, state.values[field.key]!]]
-          : [],
-      ),
-    )
+    const values = settingValues(settings, state.values)
     const needsReview = settings.some((field) => field.type === 'secret' && Object.hasOwn(state.values, field.key))
-    const values = needsReview ? undefined : resolveValues(settings, saved)
-    const entry: Entry = { direct, manifest, load, state: { ...state, values: values ?? saved } }
+    const entry: Entry = { direct, manifest, load, state: { ...state, values } }
     this.entries.set(id, entry)
-    if (!values) entry.error = new DomainError('PLUGIN_CONFIG')
+    if (needsReview || invalidFields(settings, values).length) entry.error = configurationError(settings, values)
     else if (state.enabled) {
       try {
         await this.install(entry, entry.state, false)
@@ -103,6 +97,7 @@ export class PluginHost {
           presentation: panel.presentation,
           ...(panel.entry && { entry: panel.entry }),
           ...(entry.direct && { direct: true, start: panel.start }),
+          ...(panel.contextAutomation && { contextAutomation: true }),
           ...(panel.displaySources && { displaySources: panel.displaySources }),
           ...(panel.filters && { filters: panel.filters }),
           ...(panel.events && { events: panel.events }),
@@ -145,9 +140,10 @@ export class PluginHost {
     ) {
       if (!group) throw new DomainError('PLUGIN_CONFIG')
       if (request.revision !== entry.state.revision) throw new Conflict('PLUGIN_SETTINGS_CONFLICT')
-      for (const [key, value] of Object.entries(request.values ?? {})) {
+      const values = { ...entry.state.values, ...request.values }
+      for (const key of Object.keys(request.values ?? {})) {
         const field = entry.manifest.settings.find((f) => f.key === key)
-        if (!group.inputs?.includes(key) || !field || !valid(field, value)) throw new DomainError('PLUGIN_CONFIG')
+        if (!group.inputs?.includes(key) || !field || fieldError(field, values)) throw new DomainError('PLUGIN_CONFIG')
       }
     }
     if ('name' in request && scope?.file) {
@@ -190,13 +186,12 @@ export class PluginHost {
         handler({ stage: 'trigger', ...data, settings: entry.manifest.settings }, signal),
       ),
     )
-    if (
-      result.kind === 'settings' &&
-      (!data.command ||
-        Object.keys(result.patch).some((k) => !spec.commandSettings?.includes(k)) ||
-        !resolveValues(entry.manifest.settings, result.patch))
-    )
-      throw new DomainError('PLUGIN_ACTION_INVALID')
+    if (result.kind === 'settings') {
+      if (!data.command) throw new DomainError('PLUGIN_ACTION_INVALID')
+      checkOverrides(entry.manifest.settings, entry.state.values, spec.commandSettings, result.patch)
+    }
+    if (result.kind === 'generate')
+      checkOverrides(entry.manifest.settings, entry.state.values, spec.overrides, result.overrides)
     return result
   }
 
@@ -216,13 +211,23 @@ export class PluginHost {
     )?.input
     if (!entry?.instance || !spec?.images) throw new DomainError('PLUGIN_ACTION_INVALID')
     if (!handler) return
+    const { values } = entry.state
+    const validate = (overrides?: PluginValues) =>
+      checkOverrides(entry.manifest.settings, values, spec.overrides, overrides)
+    validate(request.overrides)
+    const { redact } = entry.instance
     const key = spec.avatarSetting
     const allowAvatar =
       !!key &&
       (entry.state.values[key] === true || (request.origin === 'command' && request.parameters?.[key] === true))
     const caller = AbortSignal.any([parent, entry.instance.interaction.signal, this.closing.signal])
     return pluginTask(caller, 120000, (signal) =>
-      prepareImageInput(this.store, chat, messageId, spec, handler, request, signal, allowAvatar, progress),
+      prepareImageInput(this.store, chat, messageId, spec, handler, request, signal, {
+        allowAvatar,
+        validate,
+        redact,
+        progress,
+      }),
     )
   }
 
@@ -286,20 +291,18 @@ export class PluginHost {
     const enabled = entry.manifest.actions.find((a) => a.id === action)?.input
     if ((avatars && !enabled?.avatars) || (actor && !enabled?.sources && !enabled?.avatars))
       throw new DomainError('PLUGIN_ACTION_INVALID')
-    const allowed = enabled?.overrides ?? []
-    if (
-      (source && !enabled?.sources?.includes(source)) ||
-      Object.keys(overrides).some((k) => !allowed.includes(k)) ||
-      !resolveValues(entry.manifest.settings, overrides)
-    )
-      throw new DomainError('PLUGIN_ACTION_INVALID')
+    if (source && !enabled?.sources?.includes(source)) throw new DomainError('PLUGIN_ACTION_INVALID')
+    checkOverrides(entry.manifest.settings, entry.state.values, enabled?.overrides, options.overrides)
     const identity = {
       ...actionIdentity(this.store, chat, actor, avatars),
       ...(enabled?.cardExtension && { card: actionCard(this.store, chat, actor, enabled.cardExtension) }),
       source,
       overrides: Object.freeze(overrides),
     }
-    return entry.instance.actions.execute(id, action, chat, message, signal, identity, input)
+    const { actions, redact } = entry.instance
+    const result = await actions.execute(id, action, chat, message, signal, identity, input)
+    if ('generationText' in result && result.generationText) result.generationText = redact(result.generationText)
+    return result
   }
 
   async update(id: string, raw: PluginUpdate) {

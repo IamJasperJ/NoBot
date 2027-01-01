@@ -1,4 +1,5 @@
 import { observePresentation } from '../panel-floating.js'
+import { exposeCompatibility } from './compatibility.js'
 import { chatContext } from './context.js'
 import { eventApi } from './events.js'
 import { injectionApi } from './injections.js'
@@ -38,6 +39,7 @@ function install(host) {
     flush: ctx.flush,
     runPreset: runner,
   })
-  Object.assign(window, api, { TavernHelper: api, NoBot: sdk })
+  window.NoBot = sdk
+  if (document.documentElement.dataset.api !== 'native') exposeCompatibility(window, api)
 }
 install(window.NoBot)

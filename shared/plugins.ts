@@ -19,6 +19,25 @@ export { type PluginValues, pluginValues }
 
 import { messageImages } from './images.ts'
 
+// Feature discovery never grants access. Permissions are still negotiated at launch.
+export const hostCapabilities = [
+  'actions.review',
+  'settings.optionRules',
+  'images.generationText',
+  'settings.integer',
+  'settings.nonBlank',
+  'generation.draftResult',
+  'messages.state',
+  'panel.sidebar',
+  'panel.subscriptions',
+  'panel.snapshot',
+  'events.navigation',
+  'context.records',
+] as const
+const supported = new Set<string>(hostCapabilities)
+export function missingCapabilities(manifest: { requires?: string[] }) {
+  return manifest.requires?.filter((key) => !supported.has(key)) ?? []
+}
 export const presetRunnerId = 'nobot.scripts'
 export const pluginId = z
   .string()
@@ -210,6 +229,11 @@ function validActionSettings(actions: PluginAction[], settings: PluginSetting[])
 export const pluginManifest = z
   .strictObject({
     apiVersion: z.literal(1),
+    requires: z
+      .array(z.string().regex(/^[a-z][a-zA-Z0-9.-]{0,79}$/))
+      .max(64)
+      .refine((items) => new Set(items).size === items.length)
+      .optional(),
     id: pluginId,
     name: text,
     version: z.string().trim().min(1).max(64),
@@ -329,6 +353,30 @@ export const panelAccess = z
   .array(z.enum(dataPermissions))
   .max(dataPermissions.length)
   .refine((list) => new Set(list).size === list.length)
+// Keep cursor-dependent history and executable preset sources on their dedicated receipt paths.
+export const snapshotKeys = [
+  'variables',
+  'characterVariables',
+  'global',
+  'documents',
+  'storage',
+  'books',
+  'regex',
+  'characterRegex',
+  'globalRegex',
+] as const
+export const snapshotRequest = z.strictObject({
+  revision: z.number().int().nonnegative(),
+  keys: z
+    .array(z.enum(snapshotKeys))
+    .min(1)
+    .max(snapshotKeys.length)
+    .refine((keys) => new Set(keys).size === keys.length),
+})
+const subscriptions = z
+  .array(z.enum([...snapshotKeys, 'messages', 'preset']))
+  .max(snapshotKeys.length + 2)
+  .refine((keys) => new Set(keys).size === keys.length)
 export const panelPresentation = z.enum(['panel', 'floating', 'headless'])
 export type PanelPresentation = z.infer<typeof panelPresentation>
 // A trusted panel can describe a public metadata record that substitutes presentation
@@ -369,12 +417,19 @@ export const pluginPanel = z
       .max(5)
       .optional(),
     permissions: panelAccess.optional(),
+    subscriptions: subscriptions.optional(),
+    sidebar: z.boolean().optional(),
+    api: z.enum(['native', 'compatibility']).optional(),
     displaySources: z.array(displaySource).min(1).max(4).optional(),
     start: z.literal('preset').optional(),
     events: z.array(z.enum(frontendEvents)).max(frontendEvents.length).optional(),
   })
   .refine((p) => (p.html === undefined ? !!p.entry : !!p.html.trim()))
   .refine((p) => p.floating === undefined || !p.presentation || p.presentation === (p.floating ? 'floating' : 'panel'))
+  .refine((p) => !p.sidebar || (!p.floating && !p.start && (!p.presentation || p.presentation === 'panel')))
+  .refine(
+    (p) => !p.subscriptions || (!p.start && p.subscriptions.every((key) => p.permissions?.includes(`${key}.read`))),
+  )
   .refine((p) => !p.start || p.permissions?.includes('preset.read'))
   .refine((p) => !p.displaySources || (p.start === 'preset' && p.filters?.includes('display')))
   .refine(

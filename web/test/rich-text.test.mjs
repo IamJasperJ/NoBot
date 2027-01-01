@@ -162,3 +162,48 @@ test('Remote portraits and landscapes follow the prose measure and their intrins
     }
   }
 })
+
+test('Interactive message on long story backscroll', { timeout: 25000 }, async (t) => {
+  const { page, base, post } = await fixture(t)
+  const actor = await post('/characters', { name: 'Reader' })
+  const body = `<html><body><button onclick="this.textContent='North';NoBot.state.set({choice:'North'});NoBot.suggest('go north')">Choose</button><script>NoBot.onRestore(value=>document.querySelector('button').textContent=value.choice)</script></body></html>`
+  const history = Array.from({ length: 180 }, (_, i) =>
+    JSON.stringify({
+      name: 'Reader',
+      is_user: false,
+      mes: i === 0 ? body : `line ${i} ${'Some text here. '.repeat(20)}`,
+    }),
+  ).join('\n')
+  await post('/worlds/1/chats', { roster: { actors: [actor.id], muted: [] }, options: {}, history })
+  await page.goto(base)
+  const list = page.locator('#chat')
+  for (const number of [120, 180]) {
+    await page.getByRole('button', { name: '加载更早的消息' }).click()
+    await page.locator(`#chat[data-loaded="${number}"]`).waitFor()
+  }
+  await list.evaluate((node) => {
+    node.scrollTop = 0
+  })
+  const box = page.locator('.message-frame iframe')
+  const option = box.contentFrame().getByRole('button')
+  await option.click()
+  const suggestion = page.getByRole('button', { name: /加入草稿.*go north/ })
+  await suggestion.waitFor()
+  assert.equal(await option.textContent(), 'North')
+  await page.getByLabel('消息草稿').focus()
+  await list.evaluate((node) => {
+    node.scrollTop = node.scrollHeight
+  })
+  await box.waitFor({ state: 'detached' })
+  await list.evaluate((node) => {
+    node.scrollTop = 0
+  })
+  await option.waitFor()
+  assert.equal(await option.textContent(), 'North')
+  await suggestion.click()
+  assert.equal(await page.getByLabel('消息草稿').inputValue(), 'go north')
+  await assert.rejects(
+    option.evaluate(() => NoBot.state.set('x'.repeat(17000))),
+    /Invalid message state/,
+  )
+})

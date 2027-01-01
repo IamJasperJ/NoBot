@@ -83,6 +83,15 @@ test('A local plugin exposes text-only chat and message actions only while enabl
     assert.equal(await dialog.locator('b, script').count(), 0)
     await dialog.getByRole('button', { name: '关闭', exact: true }).click()
   }
+  await button('写作工具').click()
+  await button('命令与快捷回复').click()
+  await page.getByRole('searchbox', { name: '搜索命令、快捷回复和插件动作' }).fill('读取会话')
+  await button(`插件动作 · ${chatAction}`).click()
+  await page
+    .getByRole('dialog', { name: chatAction, exact: true })
+    .getByText(String(chat.id), { exact: true })
+    .waitFor()
+  await button('关闭').click()
   await invoke(chatMenu, chatAction, messageAction, String(chat.id))
   await invoke(messageMenu, messageAction, chatAction, `${prefix}第一条`)
   assert.equal(await page.evaluate(() => window.pluginTextRan), undefined)

@@ -60,11 +60,15 @@ function DockedPanel({
   )
 }
 export default function LivePanels({
+  slot,
+  selected,
   sessions,
   props,
   close,
   readingArea,
 }: {
+  slot: HTMLDivElement | null
+  selected?: string
   readingArea: HTMLDivElement | null
   sessions: PanelSession[]
   props: PanelProps
@@ -90,7 +94,9 @@ export default function LivePanels({
     const { plugin } = session
     return plugin ? [{ session, plugin }] : []
   })
-  const grouped = Object.groupBy(views, ({ plugin }) => plugin.panel!.presentation)
+  const grouped = Object.groupBy(views, ({ plugin, session }) =>
+    session.sidebar ? 'sidebar' : plugin.panel!.presentation,
+  )
   function renderFrame({ plugin, session }: (typeof views)[number]) {
     return (
       <Frame
@@ -106,6 +112,16 @@ export default function LivePanels({
   return (
     <>
       {grouped.headless?.map(renderFrame)}
+      {slot &&
+        grouped.sidebar &&
+        createPortal(
+          grouped.sidebar.map((item) => (
+            <section key={item.session.key} hidden={item.session.id !== selected}>
+              {renderFrame(item)}
+            </section>
+          )),
+          slot,
+        )}
       {readingArea &&
         grouped.floating &&
         createPortal(<div className="floating-layer">{grouped.floating.map(renderFrame)}</div>, readingArea)}

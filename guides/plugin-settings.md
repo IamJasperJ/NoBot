@@ -219,7 +219,7 @@ interface PluginProfiles {
 
 - 账号内的 `GET /api/activity` 只提供任务编号、类型、执行状态、归属、时间等元数据。使用 `DELETE /api/activity/:id` 停止或撤销可见任务。静默草稿仍然只能由发起者接收正文，不能通过聊天重连读取。账号变更流只发出失效通知。
 - 绘图等待确认和失败均不消耗执行名额。等待确认受 30 分钟有效期和 32 项总量限制，执行中的任务最多 8 个。插件重新激活、退出、目标被删除或离开当前分支时，宿主撤销关联票据。客户端应在图片请求中带上 `pluginRevision`，避免继续使用过期的编辑器。过期操作需要重新检查设置及授权，不自动重试。
-- 会话导航由提交后的变更决定。`branch.changed` 带有 `kind` 与 `revision`，区分 `branch`、`alternative`、`greeting` 和 `checkpointOpened`。SDK 在更新可读历史后通知 `nobot.navigation`。切换剧情位置不代表用户新增或删除了消息。需要处理显示的插件可以订阅 `message.rendered`，但它可能随滚动多次触发，不能用于计费或累加剧情数值。
+- 会话导航由提交后的变更决定。`branch.changed` 带有 `kind` 与 `revision`，区分 `branch`、`alternative`、`greeting`、`checkpointOpened` 和 `regenerated`。SDK 在更新可读历史后通知 `nobot.navigation`。切换剧情位置不代表用户新增或删除了消息。需要处理显示的插件可以订阅 `message.rendered`，但它可能随滚动多次触发，不能用于计费或累加剧情数值。
 
 ## 生成结果与配图
 
@@ -237,3 +237,62 @@ const { text, finishReason, usage } = result
 消息动作以目标消息为素材截止点。配图整理收到被截断的文本时会在执行绘图前终止。聊天客户端通过 `generated-images?from=起始ID&before=截止ID` 分页，范围左闭右开，0 包含首条消息之前的独立图片。列表仅带选中图像、展示属性与轮次数。编辑器使用 `generated-images/:id` 读取完整轮次，服务器复核当前分支。原无参数接口仍保留。
 
 在插件设置底部展开「运行诊断」可以查看当前激活实例各回调阶段的次数、失败数、最近及最长耗时。同步时间只计入进入 QuickJS 到首次返回的时间，完整耗时还包括异步等待。统计按账号与插件实例隔离，重新激活后重置，不保存调用参数、结果或错误原文。
+
+## 能力协商与侧栏
+
+插件可以在 `manifest.json` 声明 `requires`。每个名称都要匹配当前服务的 `GET /api/plugins/capabilities`。不支持的插件不会执行，插件目录会列出缺少的能力。缺省时仍按原 v1 契约加载。能力检查不授予账号权限。
+
+```json
+{
+  "apiVersion": 1,
+  "id": "example.inspector",
+  "name": "剧情追踪",
+  "version": "1",
+  "requires": ["panel.sidebar", "panel.subscriptions", "panel.snapshot"]
+}
+```
+
+```js
+export function activate({ panel }) {
+  panel({
+    title: '剧情追踪',
+    presentation: 'panel',
+    sidebar: true,
+    api: 'native',
+    permissions: ['variables.read', 'books.read'],
+    subscriptions: ['variables', 'books'],
+    html: `<output></output><script>
+      NoBot.initialize().then(() => {
+        document.querySelector('output').textContent = JSON.stringify(NoBot.getVariables())
+      })
+    </script>`,
+  })
+}
+```
+
+- 在插件设置中勾选「在追踪侧栏打开」，点击「在聊天中运行」。通过已有授权流程后，可在信息追踪的概览和各插件之间切换。折叠或切换视图保留实例，结束运行、切换会话或更改插件配置将回收实例和授权。悬浮、后台、预设自动运行的面板不占侧栏。
+- `api: "native"` 使用 `NoBot` 命名空间。未声明时保留旧 v1 的兼容别名。第三方脚本的额外全局对象、界面模拟和命令翻译仍由适配插件处理。
+- `subscriptions` 决定 SDK 在初始化及资源变化时自动更新的快照。只允许请求已声明的读权限，用户尚未授予的资源不会被读取。省略时继续同步已有可读资源，空数组关闭预读，低层 `NoBot.data` 仍逐项校验权限。
+- `NoBot.snapshot(['variables', 'books'])` 返回同一会话版本的 `{ revision, values }`，结果顺序与入参一致。批量读取可用于变量、私有存储、世界书与正则。消息历史的增量回执和可执行预设仍有独立读取路径。请求中有重复项、写入项、过期版本或无权限项时整批拒绝。
+
+## 交互消息
+
+消息中的独立 HTML 文档在专属隔离页面内运行，不能使用插件面板的数据授权。浏览器标签页保留最近 64 个交互文档的临时状态，单份状态序列化后最多 16,384 个字符。状态按登录、世界、会话、消息、文档位置与内容区分。切换备选或修改文档后不会误用其他文档的值。
+
+```js
+NoBot.onRestore(({ choice }) => {
+  document.querySelector('output').textContent = choice
+})
+function choose(choice) {
+  NoBot.state.set({ choice })
+  NoBot.suggest(choice)
+}
+```
+
+`NoBot.state.get()` 同步读取独立副本。作者应显式保存要恢复的值，宿主不会序列化 DOM 或任意 JavaScript 对象。待加入草稿的建议会跨滚动保留，仍需要用户点击。重新加载或关闭页面会丢弃这些临时值。影响剧情的持久数据应通过已授权的分支变量操作保存。
+
+## 检查当前会话
+
+- 在「写作工具 → 命令与快捷回复」搜索命令、快捷回复或可用的会话动作。选中命令只填入编辑区，选中快捷回复会打开对应模板。插件动作沿用会话菜单的执行和确认方式。
+- 在「会话菜单 → 剧情分支」展开「对比状态」，按需读取共享变量差异和目标分支的手动剧情摘要预览。只读查询不移动当前剧情。角色私有变量及插件内部数据不在此处显示。
+- 在「写作工具 → 预览提示词」查看「插件提示词变更」。记录包含提供者、变更类型以及可用的块名和长度变化。它描述提示词组装过程中可归属的操作，最终入选内容还取决于预算和模型兼容规则。变更记录仅随预览返回，不保留改写前的文本或请求密钥。

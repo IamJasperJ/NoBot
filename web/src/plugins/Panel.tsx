@@ -73,7 +73,7 @@ function PanelInstance({ plugin, panel, values, patch, props, session, restart }
       data &&
       typeof data === 'object' &&
       'type' in data &&
-      (data.type === 'data' || data.type === 'filter' || data.type === 'device')
+      (data.type === 'snapshot' || data.type === 'data' || data.type === 'filter' || data.type === 'device')
     ) {
       void access(channel, data)
       return
@@ -152,6 +152,7 @@ function PanelInstance({ plugin, panel, values, patch, props, session, restart }
       booksRevision: books,
       regexRevision: regex,
       permissions: session?.permissions ?? [],
+      subscriptions: panel.subscriptions,
       revision: session?.chat ? props.chat?.cursor.revision : undefined,
       presetRevision: preset,
       variablesRevision: props.changes.variables,
@@ -204,13 +205,15 @@ export function PluginPanel(input: Props) {
   const [open, setOpen] = useState(false)
   const ask = useConfirm()
   const launch = input.props.launchPanel
+  const [sidebar, dock] = useState(input.panel.sidebar ?? false)
   const permissions = input.panel.permissions ?? []
   const preauthorized = input.panel.direct || input.panel.contextAutomation
   const { presentation } = input.panel
   const docked = presentation === 'panel'
-  const running =
-    !docked &&
-    input.props.runningPanels?.some((s) => s.id === input.plugin.id && s.chat === input.props.chat?.cursor.id)
+  const canLaunch = !docked || !!input.panel.events?.length || permissions.length > 0 || !!input.panel.sidebar
+  const running = input.props.runningPanels?.some(
+    (s) => (!docked || !!s.sidebar) && s.id === input.plugin.id && s.chat === input.props.chat?.cursor.id,
+  )
   if (running)
     return (
       <button type="button" onClick={() => input.props.stopPanel?.(input.plugin.id)}>
@@ -224,13 +227,25 @@ export function PluginPanel(input: Props) {
           {open ? t('关闭插件界面') : input.panel.title}
         </button>
       )}
-      {launch && (!docked || !!input.panel.events?.length || permissions.length > 0) && (
+      {launch && docked && canLaunch && (
+        <label>
+          <input type="checkbox" checked={sidebar} onChange={(e) => dock(e.target.checked)} />
+          {t('在追踪侧栏打开')}
+        </label>
+      )}
+      {launch && canLaunch && (
         <button
           type="button"
-          disabled={(!!preauthorized || !docked) && !input.props.chat}
+          disabled={(!!preauthorized || sidebar || !docked) && !input.props.chat}
           onClick={async () => {
             if (preauthorized) {
-              launch(input.plugin.id, input.plugin.revision, permissions, presentation)
+              launch(
+                input.plugin.id,
+                input.plugin.revision,
+                permissions,
+                presentation,
+                sidebar ? input.panel.title : undefined,
+              )
               return
             }
             let selected: PanelSession['permissions'] = []
@@ -273,7 +288,13 @@ export function PluginPanel(input: Props) {
                 confirmLabel: t('运行'),
               })
             )
-              launch(input.plugin.id, input.plugin.revision, selected, presentation)
+              launch(
+                input.plugin.id,
+                input.plugin.revision,
+                selected,
+                presentation,
+                sidebar ? input.panel.title : undefined,
+              )
           }}
         >
           {t('在聊天中运行')}

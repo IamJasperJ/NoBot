@@ -89,7 +89,7 @@ export function chatContext(ctx, host, events, getVariables) {
     for (const m of current.messages) {
       const old = before.get(m.index)
       baseline.set(m.index, { ...m, entry: chat[m.index] })
-      if (!prior || (navigation && navigation.kind !== 'alternative')) continue
+      if (!prior || (navigation && navigation.kind !== 'alternative' && navigation.kind !== 'regenerated')) continue
       if (m.index >= prior.total) {
         // An automatic panel receives the submitted player message during prompt preparation.
         if (m.role !== 'user') changes.push([types.MESSAGE_RECEIVED, m.index, lifecycle.type ?? 'normal'])

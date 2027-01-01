@@ -196,7 +196,12 @@ test('An earlier reply can be regenerated without losing the original continuati
     (await get()).messages.map((m) => m.content),
     ['Hi', 'Alternative'],
   )
+  const selected = (await get()).cursor
   await menu('剧情分支')
+  const path = page.getByRole('dialog').locator('.variant-row').filter({ hasText: 'Following' })
+  await button('对比状态', path).click()
+  await page.getByText('会话共享变量没有变化', { exact: true }).waitFor()
+  assert.deepEqual((await get()).cursor, selected)
   await page.getByRole('dialog').getByRole('button').filter({ hasText: 'Following' }).click()
   await page.locator('#chat').getByText('Following', { exact: true }).waitFor()
   assert.equal(calls.length, 2)

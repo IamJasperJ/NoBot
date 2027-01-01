@@ -5,6 +5,7 @@ import { profileWrite } from '../../shared/plugin-form.ts'
 import {
   actionInput,
   actionOptions,
+  hostCapabilities,
   inputSource,
   pluginId,
   pluginUpdate,
@@ -29,6 +30,7 @@ export function pluginRoutes(app: Hono, host: PluginHost, services: Services) {
     c.json(host.profiles(pluginId.parse(c.req.param('id'))).write(await input(c, profileWrite))),
   )
   app.get('/api/plugins/:id/diagnostics', (c) => c.json(host.timings(pluginId.parse(c.req.param('id')))))
+  app.get('/api/plugins/capabilities', (c) => c.json({ apiVersion: 1, capabilities: hostCapabilities }))
   app.get('/api/plugins/issues', (c) => c.json(host.issues))
   app.post('/api/plugins/:pluginId/resources', async (c) =>
     c.json(

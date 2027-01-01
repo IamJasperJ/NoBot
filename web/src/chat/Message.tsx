@@ -275,7 +275,7 @@ export function Message({
       content={shown}
       body={
         rendered && line.role === 'assistant' ? (
-          <TaggedText tags={tags} line={line} insert={insert} busy={busy || !!selection} />
+          <TaggedText chat={chat} tags={tags} line={line} insert={insert} busy={busy || !!selection} />
         ) : undefined
       }
       editor={

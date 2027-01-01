@@ -192,6 +192,11 @@ export function chatRoutes(app: Hono, services: Services) {
     return c.json(await store.files.fork(chat, data.messageId, data.title, data.alternativeId), 201)
   })
   app.get(`${path}/branches`, (c) => c.json(store.branches(cursor(c, services))))
+  app.get(`${path}/branches/:id`, (c) => {
+    const chat = cursor(c, services)
+    if (chat.revision !== rev.parse(Number(c.req.query('revision')))) throw new Conflict('CHAT_REVISION_CONFLICT')
+    return c.json(store.compareBranch(chat, id.parse(Number(c.req.param('id')))))
+  })
   app.post(`${path}/branches`, async (c) => {
     const data = await input(c, z.strictObject({ revision: rev, id }))
     return c.json(store.switchTo(cursor(c, services, data.revision), data.id, false).cursor)

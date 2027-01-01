@@ -1,6 +1,12 @@
 import { z } from 'zod'
 import { panelDraftRequest } from '../../../shared/drafts.ts'
-import { type DataPermission, type PluginView, panelCall, promptPermissions } from '../../../shared/plugins.ts'
+import {
+  type DataPermission,
+  type PluginView,
+  panelCall,
+  promptPermissions,
+  snapshotRequest,
+} from '../../../shared/plugins.ts'
 import type { PromptAnswer } from '../../../shared/prompt-channel.ts'
 import { isJsonValue } from '../../../shared/variables.ts'
 import type { Delivery } from '../../../src/plugins/prompt-channel.ts'
@@ -11,6 +17,7 @@ import { attach, type OpenPrompt, previewing, register } from './filters.ts'
 
 const id = z.number().int().positive()
 const incoming = z.discriminatedUnion('type', [
+  snapshotRequest.extend({ type: z.literal('snapshot'), id }),
   panelCall.extend({ type: z.literal('data'), id }),
   z.strictObject({ type: z.literal('device'), id, args: z.unknown() }),
   z.strictObject({ type: z.literal('filter'), name: z.string(), value: z.unknown() }),
@@ -144,6 +151,22 @@ export function connectPanel(
     const data = message.data
     if (data.type === 'filter') {
       if (!register(port, filters, data.name, data.value)) report(new Error(t('插件数据访问被拒绝。')))
+      return
+    }
+    if (data.type === 'snapshot') {
+      const { id, keys, revision } = data
+      if (pending >= 12 || keys.some((k) => !session.permissions.includes(`${k}.read`)))
+        return reply(id, { error: t('插件数据访问被拒绝。') })
+      pending++
+      try {
+        const { token } = await authorize()
+        const value = await request(`${base}/snapshot`, 'POST', { token, keys, revision }, signal)
+        reply(id, { value })
+      } catch (error) {
+        reply(id, { error: error instanceof Error ? error.message : t('插件数据访问被拒绝。') })
+      } finally {
+        pending--
+      }
       return
     }
     if (data.type === 'device') {

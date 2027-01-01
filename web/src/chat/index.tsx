@@ -334,7 +334,10 @@ export default function ChatView({
                   insert={(choice) => {
                     const { text } = buffer.visible()
                     const value = text ? `${text}\n${choice}` : choice
-                    if (value.length > 40000) return notify(t('请缩短输入内容。'), 'warning')
+                    if (value.length > 40000) {
+                      notify(t('请缩短输入内容。'), 'warning')
+                      return false
+                    }
                     update(value, mode)
                     field.current?.focus()
                   }}
@@ -537,6 +540,7 @@ export default function ChatView({
           <ChatDialog
             key={modal.kind}
             view={modal}
+            pluginActions={plugins.actions()}
             chat={chat}
             allowBranches={allow}
             autoBlocked={autoBlocked}

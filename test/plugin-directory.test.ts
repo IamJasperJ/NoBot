@@ -200,3 +200,23 @@ test('A manifest ID, ordinary installation or direct script panel cannot grant c
     assert.equal(!!view.panel.direct, id === 'tavern-bridge')
   }
 })
+
+test('Unsatisfied capabilities are reported without activating the plugin or rewriting its configuration', async (t) => {
+  const { root, add, plugins } = setup(t)
+  const dir = add('sample', 'sample')
+  const manifest = {
+    apiVersion: 1,
+    id: 'sample',
+    name: 'Sample',
+    version: '1',
+    requires: ['actions.review', 'future.quiet'],
+  }
+  writeFileSync(join(dir, 'manifest.json'), JSON.stringify(manifest))
+  const issues = await loadPlugins(plugins, options(root))
+  assert.deepEqual(issues, [{ directory: 'sample', reason: 'unsupported', missing: ['future.quiet'] }])
+  assert.deepEqual(plugins.list(), [])
+  await assert.rejects(
+    plugins.register(manifest, () => ({ activate() {} })),
+    { code: 'PLUGIN_INVALID' },
+  )
+})

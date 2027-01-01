@@ -85,11 +85,13 @@ export function useMessageTags(chat: Chat) {
 }
 
 export function TaggedText({
+  chat,
   tags,
   line,
   insert,
   busy,
 }: {
+  chat: Chat
   tags?: Tag[]
   line: Chat['messages'][number]
   insert: (text: string) => void
@@ -108,7 +110,16 @@ export function TaggedText({
     })
   }, [displayContent, content, tags, metadataDisplay])
   return parts.map(({ text: body, tag, interactive }, i) => {
-    if (interactive) return <MessageFrame key={`${i}/${body}`} html={body} insert={insert} busy={busy} />
+    if (interactive)
+      return (
+        <MessageFrame
+          key={`${i}/${body}`}
+          identity={`${chat.cursor.worldId}/${chat.cursor.id}/${line.id}/${i}`}
+          html={body}
+          insert={insert}
+          busy={busy}
+        />
+      )
     if (!tag) return <Prose key={i} text={body} />
     const options = tag.kind === 'choices' ? choices(body) : null
     if (options)

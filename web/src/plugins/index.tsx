@@ -176,9 +176,14 @@ export function Plugins(props: PanelProps) {
   return (
     <div className="plugin-panel">
       {failure(issues, t('无法读取插件目录问题。'))}
-      {issues.data?.map(({ directory, reason }) => (
+      {issues.data?.map(({ directory, reason, missing }) => (
         <small role="alert" key={directory}>
-          {directory} · {reason === 'duplicate' ? t('插件 ID 重复') : t('插件目录无效')}
+          {directory} ·{' '}
+          {reason === 'unsupported'
+            ? `${t('宿主缺少能力')} · ${missing?.join(', ')}`
+            : reason === 'duplicate'
+              ? t('插件 ID 重复')
+              : t('插件目录无效')}
         </small>
       ))}
       {failure(plugins, t('无法加载插件。'))}

@@ -160,6 +160,13 @@ test('Each preview and send receives its own ordered, scoped context and compile
   const preview = await (await response).json()
   assert.equal(preview.messages.at(-1).content, 'Projected')
   assert.equal(preview.requestParams.temperature, 0.35)
+  assert.ok(
+    preview.pluginChanges.some(
+      (change) => change.plugin === 'tavern-bridge' && change.action === 'parameter' && change.block === 'temperature',
+    ),
+  )
+  assert.ok(preview.pluginChanges.some((change) => change.action === 'change' && change.after === 'Projected'.length))
+  assert.doesNotMatch(JSON.stringify(preview.pluginChanges), /private-field|Projected/)
   assert.equal(bodies.length, 0)
   await button('关闭').click()
   await button('发送').click()

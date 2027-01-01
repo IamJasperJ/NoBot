@@ -37,6 +37,7 @@ export type PanelSession = {
   permissions: DataPermission[]
   key: number | string
   preset?: string
+  sidebar?: string
 }
 export interface PanelProps {
   app: Bootstrap
@@ -46,7 +47,13 @@ export interface PanelProps {
   busy: boolean
   runningPanels?: readonly PanelSession[]
   stopPanel?: (id: string) => void
-  launchPanel?: (id: string, revision: number, permissions: DataPermission[], presentation: PanelPresentation) => void
+  launchPanel?: (
+    id: string,
+    revision: number,
+    permissions: DataPermission[],
+    presentation: PanelPresentation,
+    sidebar?: string,
+  ) => void
   open: (panel: Panel | null) => void
   select: (worldId: number, chatId?: number | null, hit?: { messageId: number; revision: number }) => Promise<void>
   changes: { books: number; regex: number; presets: number; variables: number }

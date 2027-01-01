@@ -7,10 +7,12 @@ import type { HistorySource } from '../chats/transcript.ts'
 import { DomainError } from '../i18n/index.ts'
 import { publicTemplate } from '../macros/engine.ts'
 import type { OutgoingMessage, PromptPiece, prepareRequest } from '../providers/prompt.ts'
+import type { PromptChange } from './customize.ts'
 import type { PromptState } from './dialogue-view.ts'
 import { compute } from './work.ts'
 
 interface FilterInput {
+  changes?: PromptChange[]
   state?: PromptState
   allowVariables?: boolean
   filter: PromptFilter
@@ -118,9 +120,22 @@ export function promptProjection(input: FilterInput) {
             (piece.historyIndex !== undefined && piece.historyIndex >= input.indices.length - Number(input.continuing)))
         )
           return invalid()
+        if (input.changes && input.state && target.content !== text)
+          input.changes.push({
+            plugin: input.state.plugin,
+            action: text === null ? 'remove' : 'change',
+            block: piece.block?.id ?? `message/${index}`,
+            before: target.content?.length,
+            after: text?.length ?? 0,
+          })
         edits.set(piece.origin ?? piece.message, { original: piece, text })
       }
-      if (response.controls) input.request.update(response.controls)
+      if (response.controls) {
+        input.request.update(response.controls)
+        if (input.changes && input.state)
+          for (const key of Object.keys(response.controls))
+            input.changes.push({ plugin: input.state.plugin, action: 'parameter', block: key })
+      }
       if (input.state && response.dialogue) input.state.dialogue = response.dialogue
       ready = true
     }

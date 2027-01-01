@@ -47,6 +47,10 @@
     device(args) {
       return call({ type: 'device', args })
     },
+    async snapshot(keys, revision = currentRevision) {
+      if (requests.size >= 12) throw new Error('Too many pending requests')
+      return call({ type: 'snapshot', keys, revision })
+    },
     async data(op, args = {}, revision = currentRevision) {
       if (!state?.permissions?.includes(op)) throw new Error(`Permission denied: ${op}`)
       if (!Number.isSafeInteger(revision) || revision < 0) throw new Error('Invalid chat revision')

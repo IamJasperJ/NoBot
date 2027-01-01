@@ -2,9 +2,10 @@ import { faAngleRight, faChartSimple } from '@fortawesome/free-solid-svg-icons'
 import { useQuery } from '@tanstack/react-query'
 import { Fragment, type ReactNode, useState } from 'react'
 import { z } from 'zod'
+import type { Activity } from '../../../shared/activity.ts'
 import { variableName } from '../../../shared/variables.ts'
 import type { VariableView } from '../../../src/variables/schema.ts'
-import { type Chat, chatPath, contentRevision, type PanelProps, request } from '../api.ts'
+import { type Chat, chatPath, contentRevision, type PanelProps, request, useData } from '../api.ts'
 import { useStorySummary } from '../chat/summary.ts'
 import { replyUsage, usageRows } from '../chat/usage.ts'
 import { type Glyph, Icon, IconButton } from '../IconButton.tsx'
@@ -160,7 +161,47 @@ function StoryNote({ chat }: { chat: Chat }) {
   )
 }
 
-export function Tracker({ chat, world, app, open, refresh }: PanelProps) {
+const activityNames = { image: '图片任务', reply: '生成对话', draft: '插件草稿', action: '插件动作' } as const
+function ActivityList({ world, onError, select, chat }: PanelProps) {
+  const t = useT()
+  const tasks = useData<Activity[]>('/activity', 30000)
+  const entries = tasks.data?.filter((a) => a.worldId === world.world.id) ?? []
+  if (!entries.length && !tasks.error) return null
+  async function cancel(id: string) {
+    try {
+      await request(`/activity/${id}`, 'DELETE')
+      await tasks.refetch()
+    } catch (e) {
+      onError(e)
+    }
+  }
+  return (
+    <TrackerGroup title={t('运行中任务')} icon={line.clock} count={entries.length}>
+      {tasks.error && <small role="alert">{tasks.error.message}</small>}
+      {entries.map((item) => (
+        <div key={item.id} className="spread">
+          <div>
+            <strong>{t(activityNames[item.kind])}</strong>
+            <small>
+              {' '}
+              {item.plugin} · {t(item.phase === 'review' ? '待确认' : item.phase === 'failed' ? '已失败' : '运行中')}
+            </small>
+            {item.chatId !== chat?.cursor.id && (
+              <button type="button" onClick={() => void select(item.worldId, item.chatId).catch(onError)}>
+                {t('打开会话')} #{item.chatId}
+              </button>
+            )}
+          </div>
+          <button className="track-edit" type="button" onClick={() => void cancel(item.id)}>
+            {t(item.phase === 'running' ? '停止任务' : '撤销任务')}
+          </button>
+        </div>
+      ))}
+    </TrackerGroup>
+  )
+}
+export function Tracker(props: PanelProps) {
+  const { chat, world, app, open, refresh } = props
   const t = useT()
   const members = chat?.members.filter((m) => m.controller) ?? []
   const time = world.world.worldTime
@@ -170,6 +211,7 @@ export function Tracker({ chat, world, app, open, refresh }: PanelProps) {
   const usage = info && usageRows(replyUsage(info))
   return (
     <section className="tracker" aria-label={t('信息追踪')}>
+      <ActivityList {...props} />
       {!chat && (
         <section className="world-context">
           <h3>{world.world.name}</h3>

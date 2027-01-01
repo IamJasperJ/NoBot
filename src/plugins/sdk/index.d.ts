@@ -1,4 +1,5 @@
 import type { DraftInput, DraftResult } from '../../../shared/drafts.ts'
+import type { DataPermission, snapshotKeys } from '../../../shared/plugins.ts'
 import type { InjectionApi } from './injections.js'
 import type { MessageApi } from './messages.js'
 import type { VariableApi } from './variables.js'
@@ -177,6 +178,7 @@ export interface PanelState {
   readonly automatic: boolean
   readonly pluginId: string
   readonly permissions: readonly string[]
+  readonly subscriptions?: readonly string[]
   readonly language: string
   readonly theme: string
   readonly hasChat: boolean
@@ -208,6 +210,15 @@ export interface NoBotSdk extends NativeApi {
   getContext(): ChatContext
   on(name: string, listener: Listener): () => void
   ready(error?: string): void
+  snapshot(
+    keys: readonly (typeof snapshotKeys)[number][],
+    revision?: number,
+  ): Promise<{ revision: number; values: unknown[] }>
+  data(
+    op: DataPermission,
+    args?: unknown,
+    revision?: number,
+  ): Promise<{ revision: number; result: unknown; truncated?: boolean }>
 }
 interface ChatContext {
   chatId: string

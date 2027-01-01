@@ -174,7 +174,7 @@ test('Escape stops an in-flight reply without clearing the player draft', async 
   await page.getByRole('button', { name: '写作工具' }).click()
   await page.keyboard.press('Escape')
   assert.equal(await page.locator('.composer').getByRole('list').count(), 0)
-  assert.ok(await page.getByRole('button', { name: '停止' }).isEnabled())
+  assert.ok(await page.locator('.composer').getByRole('button', { name: '停止', exact: true }).isEnabled())
   const cancelled = page.waitForResponse((res) => res.request().method() === 'DELETE' && res.url().includes('/runs/'))
   await page.keyboard.press('Escape')
   assert.ok((await cancelled).ok())

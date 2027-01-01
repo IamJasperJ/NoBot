@@ -1,4 +1,5 @@
 export const workspaceEn = {
+  '信息追踪加载失败。': 'Unable to load the inspector.',
   显示顶部工具栏: 'Show top toolbar',
   世界列表: 'Worlds',
   世界: 'Worlds',

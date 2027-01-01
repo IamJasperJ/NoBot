@@ -13,7 +13,7 @@ import { DomainError } from '../i18n/index.ts'
 import { isDraft, planTurn } from '../play/plan.ts'
 import { compilePrompt } from '../prompt/compile.ts'
 import { prepareRound } from '../prompt/context.ts'
-import { historyPrefix, selectHistory } from '../prompt/customize.ts'
+import { type Customization, historyPrefix, selectHistory } from '../prompt/customize.ts'
 import { generationSteps } from '../prompt/generation.ts'
 import { isDialogue, prepareDialogue } from '../prompt/history.ts'
 import { generationType } from '../prompt/preset.ts'
@@ -138,7 +138,8 @@ export function* prepareTurn(
       generation.unsupported.push('n')
       delete generation.completion.n
     }
-    const hooks = {
+    const hooks: Customization = {
+      changes: preview ? [] : undefined,
       flow,
       chat,
       context,

@@ -2,6 +2,7 @@
 @import "./panels.css";
 @import "./toolbar.css";
 @import "./rails.css";
+@import "./inspector.css";
 .workspace {
   --bar-h: 46px;
   --tab-h: 38px;

@@ -2,7 +2,7 @@ import type { Operation } from '../../../shared/generation.ts'
 import { type Chat, chatPath, type PanelProps, request } from '../api.ts'
 import { useT } from '../i18n.ts'
 import { Checkpoints, SearchPassage } from './Checkpoints.tsx'
-import { Commands } from './Commands.tsx'
+import { type CommandAction, Commands } from './Commands.tsx'
 import type { Draft, DraftBuffer } from './drafts.ts'
 import { Greetings, Preview, Search, Versions } from './Inspect.tsx'
 import { type ReportSource, Reports } from './Reports.tsx'
@@ -21,6 +21,7 @@ export type ChatDialogState =
 
 type Props = Pick<PanelProps, 'onError' | 'notify' | 'busy'> & {
   view: ChatDialogState
+  pluginActions: CommandAction[]
   chat: Chat
   buffer: DraftBuffer
   allowBranches: boolean
@@ -167,6 +168,7 @@ export default function ChatDialog(props: Props) {
       return sheet(
         t('命令与快捷回复'),
         <Commands
+          pluginActions={props.pluginActions}
           {...actions}
           allowBranches={allowBranches}
           source={view.source}

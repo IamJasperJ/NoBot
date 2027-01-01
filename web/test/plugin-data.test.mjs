@@ -61,3 +61,57 @@ test('A live plugin needs read grants, separate write confirmation and loses acc
   await button('结束运行').click()
   assert.equal((await revoked).status(), 200)
 })
+
+test('An opt-in native inspector keeps its frame across tabs and batches only subscribed resources', async (t) => {
+  const panel = {
+    title: 'Journey',
+    sidebar: true,
+    api: 'native',
+    permissions: ['variables.read', 'books.read', 'messages.read'],
+    subscriptions: ['variables', 'books'],
+    html: `<button>start</button><script>
+ NoBot.initialize().then(()=>{const btn=document.querySelector('button');btn.textContent=typeof window.TavernHelper;btn.onclick=()=>{btn.textContent='kept'}})
+ </script>`,
+  }
+  const { page, base, post } = await fixture(t, undefined, async (root) => {
+    const dir = join(root, 'travel')
+    await mkdir(dir)
+    await writeFile(
+      join(dir, 'manifest.json'),
+      JSON.stringify({
+        id: 'travel',
+        version: '1',
+        name: 'Travel',
+        apiVersion: 1,
+        requires: ['panel.snapshot', 'panel.sidebar'],
+      }),
+    )
+    await writeFile(join(dir, 'index.mjs'), `export function activate({panel}){panel(${JSON.stringify(panel)})}`)
+  })
+  await post('/plugins/travel', { revision: 0, enabled: true, values: {} }, 'PUT')
+  await post('/worlds/1/chats', { roster: { actors: [], muted: [] }, options: {} })
+  const calls = []
+  page.on('request', (r) => {
+    if (/\/travel\/(snapshot|data)$/.test(r.url())) calls.push(r.postDataJSON().keys ?? r.postDataJSON().op)
+  })
+  const button = (name, scope = page) => scope.getByRole('button', { name, exact: true })
+  await page.goto(base)
+  await button('插件', page.locator('nav')).click()
+  await page.getByText('运行诊断', { exact: true }).click()
+  await page.getByText('activate', { exact: true }).waitFor()
+  await button('在聊天中运行').click()
+  const dialog = page.getByRole('dialog')
+  for (const box of await dialog.getByRole('checkbox').all()) await box.check()
+  await button('运行', dialog).click()
+  const slot = page.frameLocator('.plugin-slot iframe')
+  await button('undefined', slot).click()
+  await button('概览').click()
+  await button('Journey').click()
+  await button('kept', slot).waitFor()
+  await button('变量', page.locator('nav')).click()
+  await button('信息追踪', page.locator('nav')).click()
+  await button('kept', slot).waitFor()
+  assert.deepEqual(calls, [['variables', 'books']])
+  await button('结束运行').click()
+  await page.locator('.plugin-slot iframe').waitFor({ state: 'detached' })
+})

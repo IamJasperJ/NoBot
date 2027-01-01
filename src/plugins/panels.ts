@@ -11,6 +11,7 @@ import {
   type DataPermission,
   type PluginPanel,
   promptPermissions,
+  type snapshotKeys,
 } from '../../shared/plugins.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
 import { currentView } from '../chats/views.ts'
@@ -165,6 +166,31 @@ export class PanelSessions {
     return AbortSignal.any([grant.signal, grant.lifetime.signal])
   }
 
+  snapshot(
+    chat: ChatCursor,
+    id: string,
+    token: string,
+    revision: number,
+    keys: readonly (typeof snapshotKeys)[number][],
+  ) {
+    if (!keys.length) denied()
+    const { grant } = this.authorize(chat, token, `${keys[0]!}.read`, id)
+    if (keys.some((key) => !grant.permissions.has(`${key}.read`))) denied()
+    if (chat.revision !== revision) throw new Conflict('CHAT_REVISION_CONFLICT')
+    const values = keys.map((key) =>
+      pluginData(
+        this.store,
+        chat,
+        id,
+        grant.signal,
+        `${key}.read`,
+        key === 'variables' || key === 'storage' ? { sdk: true } : {},
+        grant.preset,
+        grant.permissions,
+      ),
+    )
+    return { revision, values }
+  }
   execute(
     chat: ChatCursor,
     id: string,

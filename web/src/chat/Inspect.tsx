@@ -42,7 +42,13 @@ export function Versions({
         {v.hasContinuation && <small>{t('已有后续')}</small>}
       </button>
     )
-    if (id === undefined) return preview
+    if (id === undefined)
+      return (
+        <div key={v.id} className="variant-row">
+          {preview}
+          {v.id !== chat.cursor.leaf && <BranchComparison chat={chat} target={v.id} />}
+        </div>
+      )
     const open = v.id === expanded
     const action = t(open ? '收起全文' : '展开全文')
     return (
@@ -62,6 +68,46 @@ export function Versions({
   })
 }
 
+function BranchComparison({ chat, target }: { chat: Chat; target: number }) {
+  const t = useT()
+  const [open, setOpen] = useState(false)
+  const { data, error } = useData<ReturnType<ChatStore['compareBranch']>>(
+    open ? `${chatPath(chat)}/branches/${target}?revision=${chat.cursor.revision}` : null,
+  )
+  return (
+    <>
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {t(open ? '收起' : '对比状态')}
+      </button>
+      {open && (
+        <div className="variant-body stack">
+          {error ? (
+            <small role="alert">{error.message}</small>
+          ) : !data ? (
+            <small>{t('加载中…')}</small>
+          ) : (
+            <>
+              {!data.variables.length && <small>{t('会话共享变量没有变化')}</small>}
+              {data.variables.map((v) => (
+                <div key={v.key}>
+                  <b>{v.key}</b>{' '}
+                  <code>
+                    {v.from ?? '∅'} → {v.to ?? '∅'}
+                  </code>
+                </div>
+              ))}
+              <small>
+                {t('目标分支的剧情摘要')}
+                {data.summary ? ` · #${data.summary.through}` : ''}
+              </small>
+              {data.summary?.pending ? t('待复核的摘要') : (data.summary?.text ?? t('暂无摘要'))}
+            </>
+          )}
+        </div>
+      )}
+    </>
+  )
+}
 function AlternativeText({
   chat,
   anchor,
@@ -420,6 +466,37 @@ function RequestPreview({ chat, operation }: { chat: Chat; operation: Operation 
     <>
       <strong>{data.modelLabel}</strong>
       <Diagnostics report={data} />
+      {data.pluginChanges?.length ? (
+        <details>
+          <summary>
+            {t('插件提示词变更')} · {data.pluginChanges.length}
+          </summary>
+          {data.pluginChanges.map(({ plugin, action, block, before, after }, index) => (
+            <div key={index} className="spread">
+              <span>
+                {plugin} ·{' '}
+                {t(
+                  {
+                    add: '添加',
+                    change: '修改',
+                    remove: '移除',
+                    history: '筛选历史',
+                    lore: '筛选世界书',
+                    prefix: '替换历史',
+                    parameter: '生成参数',
+                  }[action],
+                )}{' '}
+                {block}
+              </span>
+              {after !== undefined && (
+                <small>
+                  {before ?? 0} → {after} {t(action === 'history' || action === 'lore' ? '条' : '字符')}
+                </small>
+              )}
+            </div>
+          ))}
+        </details>
+      ) : null}
       {data.requestParams && (
         <details className="request-body" onToggle={(e) => show(e.currentTarget.open ? requestJSON(data) : undefined)}>
           <summary>{t('请求 JSON')}</summary>

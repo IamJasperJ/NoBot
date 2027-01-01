@@ -117,7 +117,22 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
     task && (typeof task === 'string' || task.mode === 'raw')
       ? draftPrompt(round, task, info, input.player, input.hint)
       : buildBlocks(round, index, history, operation, info, input.policy.structured, plan, injections)
-  if (input.prefix) result.blocks.push(input.prefix.render(history, omitted))
+  if (input.prefix) {
+    const replacement = input.prefix.render(history, omitted)
+    hooks?.changes?.push({
+      plugin: input.prefix.plugin,
+      action: 'prefix',
+      block: replacement.id,
+      after: replacement.text.length,
+    })
+    result.blocks.push(replacement)
+  }
+  if (hooks?.changes)
+    for (const item of input.injections ?? []) {
+      const [, plugin] = item.id.split('/')
+      if (plugin && item.position !== 'none')
+        hooks.changes.push({ plugin, action: 'add', block: item.id, after: item.content.length })
+    }
   if (input.draft?.mode === 'context') {
     result.blocks.push({
       id: 'quiet',
@@ -178,6 +193,7 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
   const projection =
     input.promptFilter &&
     promptProjection({
+      changes: hooks?.changes,
       state: input.promptState,
       allowVariables: input.promptVariables,
       filter: input.promptFilter,
@@ -298,6 +314,7 @@ export function* compilePrompt(round: Round, index: number, input: PromptInput) 
       const { messages, report } = yield* render([])
       return {
         ...report,
+        ...(hooks?.changes?.length && { pluginChanges: hooks.changes }),
         requestParams: request.params,
         messages: (toolHeader(messages[0]) ? messages.slice(1) : messages).map((m) => ({
           role: m.role,

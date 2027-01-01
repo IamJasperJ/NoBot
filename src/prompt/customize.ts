@@ -9,7 +9,15 @@ import type { Candidate } from '../lore/activation.ts'
 import type { Block } from './blocks.ts'
 import { isDialogue } from './history.ts'
 
+export type PromptChange = {
+  plugin: string
+  action: 'add' | 'change' | 'remove' | 'history' | 'lore' | 'prefix' | 'parameter'
+  block?: string
+  before?: number
+  after?: number
+}
 export interface Customization {
+  changes?: PromptChange[]
   chat?: ChatCursor
   replies?: ReturnType<Timeline['replies']>
   flow: HookFlow
@@ -39,6 +47,7 @@ export function historyPrefix(store: ChatStore, chat: ChatCursor, flow: HookFlow
     if (!record?.remaining) continue
     const { through, data, remaining } = record
     return {
+      plugin,
       remaining,
       render(history: Message[], omitted: ReadonlySet<number>): Block {
         const recent: Message[] = []
@@ -75,32 +84,50 @@ function subset<T, Id>(items: T[], selection: readonly Id[], id: (value: T, i: n
 
 export function selectHistory(hooks: Customization, previous: Message[]) {
   const { flow, context, preview } = hooks
-  for (const { callback } of flow.matching('history', context)) {
+  for (const { callback, scope } of flow.matching('history', context)) {
     const visible = previous.filter(isDialogue)
     const messages = lines(visible)
     const result = sync('history', () => callback(Object.freeze({ ...context, preview, messages })))
-    if (result !== undefined) previous = subset(visible, result, (_, i) => i)
+    if (result !== undefined) {
+      previous = subset(visible, result, (_, i) => i)
+      if (previous.length !== visible.length)
+        hooks.changes?.push({
+          plugin: scope.pluginId ?? 'host',
+          action: 'history',
+          before: visible.length,
+          after: previous.length,
+        })
+    }
   }
   return previous
 }
 
 export function selectLore(hooks: Customization, books: Candidate[]) {
   const { flow, context, preview } = hooks
-  for (const { callback } of flow.matching('lore', context)) {
+  for (const { callback, scope } of flow.matching('lore', context)) {
     const entries = Object.freeze(
       books.map(({ key, source, entry }) =>
         Object.freeze({ key, source, title: entry.title, position: entry.position, content: entry.content }),
       ),
     )
     const result = sync('lore', () => callback(Object.freeze({ ...context, preview, entries })))
-    if (result !== undefined) books = subset(books, result, (e) => e.key)
+    if (result !== undefined) {
+      books = subset(books, result, (e) => e.key)
+      if (books.length !== entries.length)
+        hooks.changes?.push({
+          plugin: scope.pluginId ?? 'host',
+          action: 'lore',
+          before: entries.length,
+          after: books.length,
+        })
+    }
   }
   return books
 }
 
 function patchBlocks(hooks: Customization, blocks: Block[], excluded: { id: string; reason: string }[]) {
   const { flow, context, preview } = hooks
-  for (const { callback } of flow.matching('blocks', context)) {
+  for (const { callback, scope } of flow.matching('blocks', context)) {
     const visible = Object.freeze(
       blocks.map(({ id, role, text, placement, order, required, locked }, index) =>
         Object.freeze({ id, index, role, text, placement, order, required, locked: !!locked }),
@@ -120,6 +147,13 @@ function patchBlocks(hooks: Customization, blocks: Block[], excluded: { id: stri
       const block = blocks[index]
       if (!block || seen.has(index) || block.locked) invalid()
       seen.add(index)
+      hooks.changes?.push({
+        plugin: scope.pluginId ?? 'host',
+        action: omit ? 'remove' : 'change',
+        block: block.id,
+        before: block.text.length,
+        after: omit ? 0 : (fields.text ?? block.text).length,
+      })
       if (omit) {
         if (block.required) invalid()
         omitted.add(index)
@@ -147,11 +181,12 @@ export function customize(hooks: Customization, history: Message[], result: Comp
   const immediate = flow.matching('prompt', context)
   const deferred = flow.matching('asyncPrompt', context)
   const contributions: Block[] = []
-  function append(name: string, value: unknown) {
+  function append(name: string, value: unknown, plugin = 'host') {
     if (value === undefined) return
     const parsed = contribution.safeParse(value)
     if (!parsed.success) invalid()
     const id = `hook/${name}`
+    hooks.changes?.push({ plugin, action: 'add', block: id, after: parsed.data.text.length })
     contributions.push({ ...parsed.data, id, source: id, priority: 70, required: false })
   }
   function finish() {
@@ -178,6 +213,7 @@ export function customize(hooks: Customization, history: Message[], result: Comp
       append(
         provider.id!,
         sync('prompt', () => provider.callback(info)),
+        provider.scope.pluginId,
       )
     finish()
     return
@@ -192,7 +228,7 @@ export function customize(hooks: Customization, history: Message[], result: Comp
       const value = p.async
         ? await bounded('asyncPrompt', signal, p.scope.timeoutMs, (s) => p.callback(info, s))
         : sync('prompt', () => p.callback(info))
-      append(p.id!, value)
+      append(p.id!, value, p.scope.pluginId)
     }
     finish()
   }

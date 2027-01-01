@@ -4,6 +4,7 @@ import { fieldError, invalidFields, mutatesDocument, referencesDocument } from '
 import {
   type ActionOptions,
   type InputSource,
+  missingCapabilities,
   type PluginChange,
   type PluginManifest,
   type PluginUpdate,
@@ -59,6 +60,7 @@ export class PluginHost {
     const parsed = pluginManifest.safeParse(source)
     if (!parsed.success) throw new DomainError('PLUGIN_INVALID')
     const manifest = parsed.data
+    if (missingCapabilities(manifest).length) throw new DomainError('PLUGIN_INVALID')
     const { id, settings } = manifest
     if (this.entries.has(id)) throw new Conflict('PLUGIN_DUPLICATE')
     const state = this.store.pluginSettings.read(id)
@@ -93,6 +95,9 @@ export class PluginHost {
       ...(panel && {
         panel: {
           title: panel.title,
+          ...(panel.subscriptions && { subscriptions: panel.subscriptions }),
+          ...(panel.sidebar && { sidebar: true }),
+          ...(panel.api && { api: panel.api }),
           fields: panel.fields,
           presentation: panel.presentation,
           ...(panel.entry && { entry: panel.entry }),

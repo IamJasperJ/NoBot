@@ -1,7 +1,7 @@
 import type { Hono } from 'hono'
 import { z } from 'zod'
 import { draftRequest, draftResult } from '../../shared/drafts.ts'
-import { panelAccess, panelCall, pluginId } from '../../shared/plugins.ts'
+import { panelAccess, panelCall, pluginId, snapshotRequest } from '../../shared/plugins.ts'
 import { scriptSelection } from '../prompt/script-sources.ts'
 import { chatId, cursor, input, rev, type Services, uuid, worldId } from './input.ts'
 
@@ -104,6 +104,13 @@ export function pluginDataRoutes(app: Hono, services: Services) {
         c.req.raw.signal,
       ),
     )
+  })
+  app.post(`${base}/snapshot`, async (c) => {
+    const { token, revision, keys } = await input(c, snapshotRequest.extend(access.shape))
+    const chat = cursor(c, services)
+    const plugin = pluginId.parse(c.req.param('pluginId'))
+    // Resolve all reads synchronously at one revision. Return nothing if a grant or any read fails.
+    return c.json(panels.snapshot(chat, plugin, token, revision, keys))
   })
   app.post(`${base}/data`, async (c) => {
     const data = await input(c, call)

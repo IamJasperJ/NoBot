@@ -298,3 +298,18 @@ test('Image pages follow the history window and only the editor fetches full rou
   assert.equal(await field.inputValue(), 'private prompt')
   assert.equal(loaded.filter((u) => u.pathname.endsWith(ticket.id)).length, 1)
 })
+
+test('An account task can be cancelled from the inspector without losing a new draft', async (t) => {
+  const { page, button, prompt, draft, submit } = await openStudio(t)
+  await button('添加图片').click()
+  await button('自定义提示词').click()
+  await prompt.fill('停止测试')
+  await submit(() => button('开始生成').click())
+  await button('停止等待').waitFor()
+  await draft.fill('keep writing')
+  const done = page.waitForResponse((r) => r.request().method() === 'DELETE' && r.url().includes('/api/activity/'))
+  await button('停止任务', page.locator('.tracker')).click()
+  assert.ok((await done).ok())
+  await button('停止等待').waitFor({ state: 'detached' })
+  assert.equal(await draft.inputValue(), 'keep writing')
+})

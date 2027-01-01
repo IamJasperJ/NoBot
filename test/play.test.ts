@@ -561,3 +561,26 @@ test('Program operands see prior writes. Failed plans publish no events and roll
   unregister()
   await command('/script 0', 400)
 })
+
+test('A read-only branch comparison resolves only shared variables and rejects stale or foreign leaves', async (t) => {
+  const { store, current, call, command } = setup(t)
+  await command('/send Start')
+  const root = current()
+  await command('/send Left')
+  const first = store.variables.replace(current(), null, { path: 'left', score: 4 })
+  store.switchTo(first, root.leaf!, false)
+  await command('/send Right')
+  const second = store.variables.replace(current(), null, { path: 'right' })
+  const compare = (id: number, revision = second.revision) => call(`/branches/${id}?revision=${revision}`)
+  const response = await compare(first.leaf!)
+  assert.equal(response.status, 200)
+  assert.deepEqual(((await response.json()) as { variables: object[] }).variables, [
+    { key: 'path', from: '"right"', to: '"left"' },
+    { key: 'score', to: '4' },
+  ])
+  assert.equal((await compare(first.leaf!, first.revision)).status, 409)
+  const another = store.start(1, { actors: [], muted: [] })
+  const foreign = store.play.append(another, { kind: 'player', text: 'Other' }).cursor
+  assert.equal((await compare(foreign.leaf!)).status, 400)
+  assert.deepEqual(current(), second)
+})

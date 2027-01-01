@@ -6,7 +6,7 @@ import type { FileChange } from '../../shared/text-files.ts'
 import { ImageStore } from '../characters/cards.ts'
 import { type NewRoster, PersonaStore } from '../characters/persona.ts'
 import { CharacterStore } from '../characters/store.ts'
-import { type ChatChange, HookBus, isNavigation, type Navigation } from '../hooks/bus.ts'
+import { type ChatChange, changesMediaPath, HookBus, isNavigation, type Navigation } from '../hooks/bus.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { initializeBookIds } from '../lore/book-identity.ts'
 import { BookLibrary } from '../lore/books.ts'
@@ -40,7 +40,7 @@ import { AtlasStore } from '../worlds/atlas.ts'
 import { WorldCharacterStore } from '../worlds/cast.ts'
 import { WorldStore } from '../worlds/store.ts'
 import { worldRules } from '../worlds/world.ts'
-import { listAlternatives, requireAlternative } from './alternatives.ts'
+import { listAlternatives, requireAlternative, sameSpeaker } from './alternatives.ts'
 import { ancestors } from './branch-path.ts'
 import { ClipStore } from './clips.ts'
 import { ContextRecords } from './context-records.ts'
@@ -136,8 +136,7 @@ export class ChatStore {
         this.mediaVersions.delete(chatId)
         this.selections.delete(chatId)
       } else if (isNavigation(change)) this.selections.set(chatId, { revision, kind: change })
-      if (isNavigation(change) || ['messagesRemoved', 'truncated', 'visibility', 'regenerated'].includes(change))
-        this.mediaVersions.set(chatId, revision)
+      if (changesMediaPath(change)) this.mediaVersions.set(chatId, revision)
     })
     this.files = new ChatFiles(this, db)
     this.lore = new LoreStore(db, this.hooks)
@@ -574,6 +573,30 @@ export class ChatStore {
       .map(({ image_ids, ...row }) => Object.assign(row, attachments(image_ids)))
   }
 
+  compareBranch(chat: ChatCursor, leaf: number) {
+    this.requireBranches(chat)
+    if (!this.db.prepare('SELECT 1 FROM messages WHERE chat_id=? AND id=?').get(chat.id, leaf))
+      throw new DomainError('INVALID_CHAT_REPLY')
+    const target = { ...chat, leaf }
+    const current = this.variables.values(chat, null)
+    const next = this.variables.values(target, null)
+    const variables = []
+    for (const key of new Set([...Object.keys(current), ...Object.keys(next)])) {
+      const from = JSON.stringify(current[key])
+      const to = JSON.stringify(next[key])
+      if (from !== to) variables.push({ key, from: from?.slice(0, 240), to: to?.slice(0, 240) })
+    }
+    const summary = this.play.summary(target)
+    return {
+      variables,
+      summary: summary && {
+        through: summary.messageId,
+        text: summary.text.slice(0, 600),
+        pending: !!summary.needsReview,
+      },
+    }
+  }
+
   branches(chat: ChatCursor) {
     this.requireBranches(chat)
     // Only segment ends can be leaves. Also show the current selection when paused at an earlier reply.
@@ -736,9 +759,9 @@ export class ChatStore {
     return this.transaction(() => {
       this.requireBranches(chat)
       const target = this.db
-        .prepare(`SELECT EXISTS(SELECT 1 FROM messages m WHERE m.id=? AND m.chat_id=n.chat_id
-      AND m.parent_id IS n.parent_id AND m.role='assistant' AND n.role='assistant' AND n.id<>m.id) AS alternative
-      FROM messages n WHERE n.chat_id=? AND n.id=?`)
+        .prepare(`SELECT EXISTS(SELECT 1 FROM messages s WHERE s.id=? AND ${sameSpeaker}
+          AND m.role='assistant' AND m.kind IN ('dialogue','character') AND m.id<>s.id) AS alternative
+          FROM messages m WHERE m.chat_id=? AND m.id=?`)
         .get(chat.leaf, chat.id, id)
       if (!target) throw new DomainError('INVALID_CHAT_REPLY')
       const messages = load ? this.transcript(chat, id, limit) : []

@@ -1,10 +1,32 @@
 import { useEffect, useRef, useState } from 'react'
+import { currentSession } from '../accounts/session.ts'
 import { useT } from '../i18n.ts'
 
-export function MessageFrame({ html, insert, busy }: { html: string; insert: (text: string) => void; busy: boolean }) {
+type ViewState = { data?: string; suggestion?: string }
+// Keep a bounded tab-local working set across virtualized unmounts. The frame never chooses its own identity.
+const views = new Map<string, ViewState>()
+function remember(key: string, patch: ViewState) {
+  const value = { ...views.get(key), ...patch }
+  views.delete(key)
+  if (value.data !== undefined || value.suggestion) views.set(key, value)
+  if (views.size > 64) views.delete(views.keys().next().value!)
+}
+export function MessageFrame({
+  html,
+  identity,
+  insert,
+  busy,
+}: {
+  html: string
+  identity: string
+  insert: (text: string) => unknown
+  busy: boolean
+}) {
+  const session = currentSession()
+  const key = `${session?.account.id}/${session?.id}/${identity}/${html}`
   const t = useT()
   const frame = useRef<HTMLIFrameElement>(null)
-  const [suggestion, suggest] = useState('')
+  const [suggestion, suggest] = useState(() => views.get(key)?.suggestion ?? '')
   const [failed, fail] = useState(false)
   useEffect(() => {
     const node = frame.current!
@@ -30,10 +52,20 @@ export function MessageFrame({ html, insert, busy }: { html: string; insert: (te
         if (data?.type === 'error') fail(true)
         if (data?.type === 'height' && Number.isSafeInteger(data.height))
           node.height = String(Math.max(48, Math.min(1200, data.height)))
-        if (data?.type === 'suggest' && typeof data.text === 'string' && data.text.trim() && data.text.length <= 2000)
+        if (data?.type === 'suggest' && typeof data.text === 'string' && data.text.trim() && data.text.length <= 2000) {
+          remember(key, { suggestion: data.text })
           suggest(data.text)
+        }
+        if (data?.type === 'state' && typeof data.value === 'string' && data.value.length <= 16384) {
+          try {
+            JSON.parse(data.value)
+            remember(key, { data: data.value })
+          } catch {
+            fail(true)
+          }
+        }
       }
-      port.postMessage(html)
+      port.postMessage({ html, state: views.get(key)?.data })
     }
     function loaded() {
       if (!ready) timer = window.setTimeout(() => fail(true), 8000)
@@ -47,7 +79,7 @@ export function MessageFrame({ html, insert, busy }: { html: string; insert: (te
       node.removeEventListener('load', loaded)
       port?.close()
     }
-  }, [html])
+  }, [html, key])
   return (
     <div className="message-frame">
       <iframe ref={frame} title={t('交互消息')} sandbox="allow-scripts" referrerPolicy="no-referrer" loading="lazy" />
@@ -57,7 +89,8 @@ export function MessageFrame({ html, insert, busy }: { html: string; insert: (te
           type="button"
           disabled={busy}
           onClick={() => {
-            insert(suggestion)
+            if (insert(suggestion) === false) return
+            remember(key, { suggestion: undefined })
             suggest('')
           }}
         >

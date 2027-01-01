@@ -26,7 +26,7 @@ export function pluginPanelRoute(app: Hono, host: PluginHost) {
     const { panel } = host.surface(pluginId.parse(c.req.param('id')), rev.parse(Number(c.req.param('revision'))))
     return isolatedFrame(
       c,
-      `<!doctype html><html data-presentation="${panel.presentation}">${shell}${sdkSource()}</script><body>${panel.html}`,
+      `<!doctype html><html data-api="${panel.api ?? 'compatibility'}" data-presentation="${panel.presentation}">${shell}${sdkSource()}</script><body>${panel.html}`,
     )
   })
 }

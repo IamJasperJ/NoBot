@@ -124,6 +124,9 @@ test('Image hooks see the request branch on retry, not future or unselected roun
   const session = new ChatSession(store, chat)
   const current = session.preview('compatible/test', { type: 'ask', text: 'Continue' })
   assert.match(JSON.stringify(current.messages), /Original\/Future/)
+  assert.deepEqual(current.pluginChanges, [
+    { plugin: 'art', action: 'add', block: 'hook/image-history', after: 'Original/Future'.length },
+  ])
   const retry = session.preview('compatible/test', { type: 'retry', id: answer!.id })
   assert.match(JSON.stringify(retry.messages), /Original/)
   assert.doesNotMatch(JSON.stringify(retry.messages), /Future/)

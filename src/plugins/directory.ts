@@ -1,13 +1,13 @@
 import { lstatSync, readdirSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
-import { type PluginManifest, pluginManifest, presetRunnerId } from '../../shared/plugins.ts'
+import { missingCapabilities, type PluginManifest, pluginManifest, presetRunnerId } from '../../shared/plugins.ts'
 import { DomainError } from '../i18n/index.ts'
 import { logFailure } from '../runtime/log.ts'
 import type { PluginHost } from './host.ts'
 import { packageText } from './sandbox/files.ts'
 import { activateGuest, type SandboxScope } from './sandbox/runtime.ts'
 
-export type DiscoveryIssue = { directory: string; reason: 'invalid' | 'duplicate' }
+export type DiscoveryIssue = { directory: string; reason: 'invalid' | 'duplicate' | 'unsupported'; missing?: string[] }
 type DiscoveryOptions = SandboxScope & {
   directory?: string
   directPanels?: ReadonlySet<string>
@@ -64,6 +64,11 @@ export async function loadPlugins(
     try {
       if (manifest.id === presetRunnerId || groups.get(manifest.id)!.length > 1)
         throw new DomainError('PLUGIN_DUPLICATE')
+      const missing = missingCapabilities(manifest)
+      if (missing.length) {
+        issues.push({ directory: name, reason: 'unsupported', missing })
+        continue
+      }
       packageDirectory(root, name)
       // Recheck the directory and entry point before import to catch symlinks substituted after discovery.
       // Only host policy can authorize an installation, never a manifest or guest script.

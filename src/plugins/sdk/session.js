@@ -1,5 +1,5 @@
 import { windowStart } from './context.js'
-// 同一面板只有一份当前会话。读取按资源版本合并，写入按调用顺序串行提交。
+// One revision-aware snapshot per panel. Serialize writes in submission order.
 export function createSession(host) {
   const snapshots = new Map()
   const observers = new Set()
@@ -14,11 +14,13 @@ export function createSession(host) {
   let revision = 0
   let draft
   let macroContext
-  const can = (op) => !!state?.permissions.includes(op)
+  const can = (op) =>
+    !!state?.permissions.includes(op) &&
+    (!op.endsWith('.read') || !state.subscriptions || state.subscriptions.includes(op.slice(0, -5)))
   const failed = (error) => {
     host.ready(error?.message ?? String(error))
   }
-  // 异步写入保留失败回执。旧批次的后续写入失败，新操作可重新提交。
+  // A failed batch must not invalidate independently scheduled future writes.
   function schedule(task) {
     const promise = tail.then(task)
     tail = promise.then(
@@ -62,7 +64,18 @@ export function createSession(host) {
   }
   async function update(keys, at, first = false) {
     const pending = keys.filter((key) => can(`${key}.read`))
-    const values = await Promise.all(pending.map((key) => host.data(`${key}.read`, argsFor(key, first), at)))
+    const bundled = pending.filter((key) => key !== 'messages' && key !== 'preset')
+    // V1 embedders expose individual reads. Select the transport up front, never retry a rejected batch.
+    const batch = bundled.length > 1 && typeof host.snapshot === 'function' ? host.snapshot(bundled, at) : undefined
+    const values = await Promise.all(
+      pending.map(async (key) => {
+        const index = bundled.indexOf(key)
+        if (!batch || index < 0) return host.data(`${key}.read`, argsFor(key, first), at)
+        const result = await batch
+        if (result.values.length !== bundled.length) throw Error('Incomplete snapshot')
+        return { revision: result.revision, result: result.values[index] }
+      }),
+    )
     if (at < revision || values.some((v) => v.revision !== at)) throw Error('Stale chat snapshot')
     syncError = undefined
     revision = at
@@ -86,7 +99,7 @@ export function createSession(host) {
       }
     }
   }
-  // 由第一个 SDK 使用者激活。只调用底层 data 的面板不预读任何资源。
+  // Low-level clients do not start a snapshot subscription until they initialize the SDK.
   function initialize() {
     if (!started) {
       started = true

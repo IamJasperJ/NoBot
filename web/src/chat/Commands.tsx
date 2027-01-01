@@ -32,7 +32,9 @@ const examples = [
 ] as const
 const branchCommands = new Set(['/checkpoint', '/regenerate'])
 type Choice = 'injections' | 'command' | 'quick' | 'edit'
+export type CommandAction = { key: string; label: string; run: () => void; disabled: boolean }
 type Props = {
+  pluginActions: CommandAction[]
   notify: (message: string) => void
   task: DialogTask
   invalidateHistory: () => void
@@ -46,6 +48,7 @@ type Props = {
   literal: () => void
 }
 export function Commands({
+  pluginActions,
   notify,
   task,
   invalidateHistory,
@@ -63,10 +66,12 @@ export function Commands({
   const [revision] = useState(chat.cursor.revision)
   const [tab, view] = useState<Choice>(source || !saved.length ? 'command' : 'quick')
   const [query, type] = useState(source?.text ?? '')
+  const [filter, search] = useState('')
+  const term = filter.trim().toLowerCase()
   const [picked, select] = useState(saved[0]?.label ?? '')
   const [input, fill] = useState('')
   const path = chatPath(chat)
-  const programs = useData<{ name: string; example?: string }[]>(tab === 'command' ? `${path}/commands` : null)
+  const programs = useData<{ name: string; example?: string }[]>(tab === 'command' || term ? `${path}/commands` : null)
   const resolving = useRef<AbortController | null>(null)
   useEffect(() => () => resolving.current?.abort(), [path])
   const { pending, submit, problem } = task
@@ -107,8 +112,68 @@ export function Commands({
   function insert(command: string) {
     type(command === '/sendas' && actor ? `/sendas name="${actor.data.name}" ` : `${command} `)
   }
+  function results() {
+    const matches = (...parts: (string | undefined)[]) => parts.some((p) => p?.toLowerCase().includes(term))
+    const commands = [
+      ...examples
+        .filter(([cmd]) => allowBranches || !branchCommands.has(cmd))
+        .map(([command, hint]) => ({ command, hint: t(hint) })),
+      ...(programs.data ?? []).map((p) => ({ command: `/${p.name}`, hint: p.example })),
+    ]
+    const items = [
+      ...commands
+        .filter((c) => matches(c.command, c.hint))
+        .map((c) => ({
+          key: `command/${c.command}`,
+          label: [c.command, c.hint].join(' · '),
+          run: () => {
+            view('command')
+            insert(c.command)
+          },
+        })),
+      ...saved
+        .filter((r) => matches(r.label, r.text))
+        .map((r) => ({
+          key: `quick/${r.label}`,
+          label: r.label,
+          run: () => {
+            view('quick')
+            select(r.label)
+          },
+        })),
+      ...pluginActions
+        .filter((a) => !a.disabled && matches(a.label))
+        .map((a) => ({ ...a, label: `${t('插件动作')} · ${a.label}` })),
+    ]
+    return (
+      <div className="command-catalog">
+        {!items.length && <small>{t('没有匹配的操作')}</small>}
+        {items.map((item) => (
+          <button
+            type="button"
+            key={item.key}
+            disabled={stale}
+            onClick={() => {
+              search('')
+              item.run()
+            }}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+    )
+  }
   return (
     <fieldset className="stack command-tools" disabled={pending}>
+      <input
+        type="search"
+        aria-label={t('搜索命令、快捷回复和插件动作')}
+        placeholder={t('搜索命令、快捷回复和插件动作')}
+        value={filter}
+        onChange={(e) => search(e.target.value)}
+      />
+      {term && results()}
       <div className="row">
         {(
           [

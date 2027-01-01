@@ -1,0 +1,32 @@
+.tracker-views {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  padding: 6px;
+  border-block-end: 1px solid var(--rule);
+}
+.tracker-views button {
+  white-space: nowrap;
+  padding: 5px 8px;
+  font-size: 0.85rem;
+}
+.tracker-views button[aria-pressed="true"] {
+  background: var(--active);
+  color: var(--accent);
+}
+.plugin-slot {
+  flex: 1;
+  min-height: 0;
+}
+.plugin-slot section,
+.plugin-slot iframe {
+  height: 100%;
+  width: 100%;
+  border: 0;
+}
+.rail[hidden],
+.plugin-slot [hidden],
+.plugin-slot[hidden] {
+  display: none;
+}

@@ -17,10 +17,10 @@ import { useBackground } from './device.ts'
 import { useLayout, type View } from './layout.ts'
 import { PanelView } from './Panels.tsx'
 import { Toolbar } from './Toolbar.tsx'
-import { Tracker } from './Tracker.tsx'
 import { Welcome } from './Welcome.tsx'
 import { useWorldTree, Worlds } from './Worlds.tsx'
 
+const Tracker = lazy(async () => ({ default: (await import('./Tracker.tsx')).Tracker }))
 const LivePanels = lazy(() => import('../plugins/LivePanels.tsx'))
 const ChatView = lazy(() => import('../chat/index.tsx'))
 
@@ -37,12 +37,16 @@ export function Workspace({ world, app, chat, look }: Pick<PanelProps, 'world' |
   const [landing, locate] = useState<{ chat: number; messageId: number; revision: number }>()
   const [busy, setBusy] = useState(false)
   const [readingArea, setReadingArea] = useState<HTMLDivElement | null>(null)
+  const [slot, setSlot] = useState<HTMLDivElement | null>(null)
+  const [inspector, inspect] = useState<string>()
   const [manual, schedule] = useState<PanelSession[]>([])
   const automatic = usePresetPanels(safeMode ? null : chat)
   const sessions = [...manual, ...automatic]
+  const docked = manual.filter((s) => s.sidebar && s.chat === chat?.cursor.id && s.world === world.world.id)
+  const selected = docked.find((s) => s.id === inspector)
   usePageEvents(world.world.id, chat, layout.active, prefs.pin ? [prefs.pin] : [])
   const stopPanel = (id: string) => schedule((old) => old.filter((p) => p.id !== id))
-  const launchPanel: PanelProps['launchPanel'] = (id, revision, permissions, presentation) => {
+  const launchPanel: PanelProps['launchPanel'] = (id, revision, permissions, presentation, sidebar) => {
     const key = performance.now()
     schedule((old) => [
       ...old.filter((p) => p.id !== id),
@@ -50,12 +54,16 @@ export function Workspace({ world, app, chat, look }: Pick<PanelProps, 'world' |
         id,
         revision,
         world: world.world.id,
-        chat: permissions.length || presentation !== 'panel' ? chat?.cursor.id : undefined,
+        chat: sidebar || permissions.length || presentation !== 'panel' ? chat?.cursor.id : undefined,
+        sidebar,
         permissions,
         key,
       },
     ])
-    layout.open(null)
+    if (sidebar) {
+      inspect(id)
+      layout.open('track')
+    } else layout.open(null)
   }
   const [toast, setToast] = useState<Notice>()
   const dismissToast = useCallback(() => setToast(undefined), [])
@@ -135,13 +143,38 @@ export function Workspace({ world, app, chat, look }: Pick<PanelProps, 'world' |
     '--right-width': `${prefs.right}px`,
   } as CSSProperties
   function rail(side: 'left' | 'right', view: View | null) {
-    if (!view) return null
+    const hasSlot = side === 'right' && docked.length > 0
+    if (!view && !hasSlot) return null
     return (
-      <div className={`rail rail-${side}`}>
-        {view === 'worlds' ? (
+      <div className={`rail rail-${side}`} hidden={!view}>
+        {hasSlot && (
+          <>
+            {view === 'track' && (
+              <div className="tracker-views">
+                <button type="button" aria-pressed={!selected} onClick={() => inspect(undefined)}>
+                  {t('概览')}
+                </button>
+                {docked.map((s) => (
+                  <button key={s.key} type="button" aria-pressed={s === selected} onClick={() => inspect(s.id)}>
+                    {s.sidebar}
+                  </button>
+                ))}
+                {selected && (
+                  <button type="button" onClick={() => stopPanel(selected.id)}>
+                    {t('结束运行')}
+                  </button>
+                )}
+              </div>
+            )}
+            <div className="plugin-slot" ref={setSlot} hidden={!selected || view !== 'track'} />
+          </>
+        )}
+        {!view || (view === 'track' && selected) ? null : view === 'worlds' ? (
           <Worlds key={world.world.id} {...props} tree={tree} />
         ) : view === 'track' ? (
-          <Tracker {...props} />
+          <AsyncSection message={t('信息追踪加载失败。')} loading={null}>
+            <Tracker {...props} />
+          </AsyncSection>
         ) : (
           <PanelView key={view} id={view} side={side} layout={layout} look={look} props={props} />
         )}
@@ -235,7 +268,14 @@ export function Workspace({ world, app, chat, look }: Pick<PanelProps, 'world' |
             for (const session of automatic) panelReady(session.key, message)
           }}
         >
-          <LivePanels readingArea={readingArea} sessions={sessions} props={props} close={stopPanel} />
+          <LivePanels
+            slot={slot}
+            selected={selected?.id}
+            readingArea={readingArea}
+            sessions={sessions}
+            props={props}
+            close={stopPanel}
+          />
         </AsyncSection>
       )}
       {toast && <Toast key={toast.message} notice={toast} dismiss={dismissToast} />}

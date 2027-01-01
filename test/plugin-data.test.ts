@@ -292,3 +292,24 @@ test('Worldbook read access exposes scan settings without returning preset promp
   assert.ok(!('prompts' in result || 'scripts' in result || 'generation' in result))
   assert.equal((await data(await grant(['messages.read']), 'books.read', { settings: true })).status, 400)
 })
+
+test('Plugin snapshots require every read permission and one current revision; writes are never batchable', async (t) => {
+  const { call, grant, store, chat } = await setup(t)
+  const token = await grant(['variables.read', 'books.read'])
+  const body = { token, revision: chat.revision, keys: ['variables', 'books'] }
+  const result = await call('/snapshot', body)
+  assert.equal(result.status, 200)
+  assert.deepEqual(await result.json(), { revision: chat.revision, values: [{ anchor: chat.leaf, values: {} }, []] })
+  for (const keys of [
+    ['books', 'books'],
+    ['variables', 'commands.write'],
+    ['variables', 'global'],
+    ['variables', 'messages'],
+  ]) {
+    const rejected = await call('/snapshot', { ...body, keys })
+    assert.equal(rejected.status, 400)
+    assert.ok(!('values' in ((await rejected.json()) as object)))
+  }
+  store.play.append(chat, { kind: 'player', text: 'change' })
+  assert.equal((await call('/snapshot', body)).status, 409)
+})

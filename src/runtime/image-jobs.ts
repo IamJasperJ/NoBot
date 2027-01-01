@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { executing, type ImageTask } from '../../shared/image-tasks.ts'
 import { actionInput, actionOptions, pluginValues, visibleSetting } from '../../shared/plugins.ts'
 import type { ChatCursor, ChatStore } from '../chats/store.ts'
-import { isNavigation } from '../hooks/bus.ts'
+import { changesMediaPath } from '../hooks/bus.ts'
 import { Conflict, DomainError, type Translator } from '../i18n/index.ts'
 import { checkOverrides } from '../plugins/configuration.ts'
 import type { PluginHost } from '../plugins/host.ts'
@@ -50,11 +50,7 @@ export function imageJobs(store: ChatStore, host: PluginHost, runs: Generations,
     job.finish()
   }
   const off = store.hooks.on('chat.changed', ({ chatId, change }) => {
-    if (
-      !isNavigation(change) &&
-      !['deleted', 'messagesRemoved', 'truncated', 'visibility', 'regenerated'].includes(change)
-    )
-      return
+    if (change !== 'deleted' && !changesMediaPath(change)) return
     for (const job of jobs.values())
       if (job.chat.id === chatId && (change === 'deleted' || !visible(job.chat, job))) remove(job)
   })

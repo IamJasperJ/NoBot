@@ -49,13 +49,17 @@ interface StoredChat extends ChatTarget {
   chatId: number
 }
 
+export type Navigation = { revision: number; kind: 'branch' | 'alternative' | 'checkpointOpened' | 'greeting' }
+export function isNavigation(change: ChatChange): change is Navigation['kind'] {
+  return change === 'branch' || change === 'alternative' || change === 'checkpointOpened' || change === 'greeting'
+}
 export type ChatChange =
+  | Navigation['kind']
   | 'created'
   | 'imported'
   | 'forked'
   | 'configured'
   | 'participants'
-  | 'greeting'
   | 'turn'
   | 'appended'
   | 'extended'
@@ -63,7 +67,6 @@ export type ChatChange =
   | 'visibility'
   | 'truncated'
   | 'messagesRemoved'
-  | 'branch'
   | 'summary'
   | 'checkpoint'
   | 'deleted'

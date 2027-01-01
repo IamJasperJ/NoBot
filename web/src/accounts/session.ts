@@ -1,4 +1,5 @@
 import type { Session } from '../../../shared/accounts.ts'
+import type { WorkspaceChange } from '../../../shared/activity.ts'
 
 // The secret is an HttpOnly cookie. This non-secret binding only detects stale tabs.
 let active: Session | undefined
@@ -30,7 +31,7 @@ export function replaceSession() {
   channel.postMessage('changed')
   location.reload()
 }
-export function bindSession(session: Session | undefined, modelsChanged: () => void) {
+export function bindSession(session: Session | undefined, changed: (resource: WorkspaceChange | 'models') => void) {
   active = session
   channel.onmessage = () => location.reload()
   window.addEventListener('pageshow', (event) => {
@@ -42,8 +43,9 @@ export function bindSession(session: Session | undefined, modelsChanged: () => v
       const response = await fetch('/api/access', { cache: 'no-store' }).catch(() => undefined)
       if (response?.ok && (await response.json()).session?.id !== session.id) location.reload()
     }
+    events.onopen = () => changed('tasks')
     events.onmessage = (event) => {
-      if (event.data === 'models') modelsChanged()
+      if (['tasks', 'plugins', 'media', 'models'].includes(event.data)) changed(event.data)
       if (event.data === 'signed-out') {
         events.close()
         void check()

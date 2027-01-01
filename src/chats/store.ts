@@ -6,7 +6,7 @@ import type { FileChange } from '../../shared/text-files.ts'
 import { ImageStore } from '../characters/cards.ts'
 import { type NewRoster, PersonaStore } from '../characters/persona.ts'
 import { CharacterStore } from '../characters/store.ts'
-import { type ChatChange, HookBus } from '../hooks/bus.ts'
+import { type ChatChange, HookBus, isNavigation, type Navigation } from '../hooks/bus.ts'
 import { Conflict, DomainError } from '../i18n/index.ts'
 import { initializeBookIds } from '../lore/book-identity.ts'
 import { BookLibrary } from '../lore/books.ts'
@@ -82,6 +82,10 @@ export class ChatStore {
   private db: DatabaseSync
   readonly hooks: HookBus
   readonly files: ChatFiles
+  private readonly selections = new Map<number, Navigation>()
+  navigation(chat: ChatCursor) {
+    return this.selections.get(chat.id)
+  }
   private readonly writer: MessageWriter
   readonly characters: CharacterStore
   readonly worlds: WorldStore
@@ -122,6 +126,11 @@ export class ChatStore {
     initializeBookIds(db)
     this.modelLibrary = new ModelLibrary(db)
     this.hooks = new HookBus(db)
+    // Preserve the navigation cause across plugin grant renewals. Only committed moves advance this marker.
+    this.hooks.on('chat.changed', ({ chatId, revision, change }) => {
+      if (change === 'deleted') this.selections.delete(chatId)
+      else if (isNavigation(change)) this.selections.set(chatId, { revision, kind: change })
+    })
     this.files = new ChatFiles(this, db)
     this.lore = new LoreStore(db, this.hooks)
     this.books = new BookLibrary(db, this.lore)
@@ -718,10 +727,14 @@ export class ChatStore {
   switchTo(chat: ChatCursor, id: number, load = true, limit = -1) {
     return this.transaction(() => {
       this.requireBranches(chat)
-      if (!this.db.prepare('SELECT 1 FROM messages WHERE chat_id=? AND id=?').get(chat.id, id))
-        throw new DomainError('INVALID_CHAT_REPLY')
+      const target = this.db
+        .prepare(`SELECT EXISTS(SELECT 1 FROM messages m WHERE m.id=? AND m.chat_id=n.chat_id
+      AND m.parent_id IS n.parent_id AND m.role='assistant' AND n.role='assistant' AND n.id<>m.id) AS alternative
+      FROM messages n WHERE n.chat_id=? AND n.id=?`)
+        .get(chat.leaf, chat.id, id)
+      if (!target) throw new DomainError('INVALID_CHAT_REPLY')
       const messages = load ? this.transcript(chat, id, limit) : []
-      return { cursor: this.advance(chat, id, 'branch'), messages }
+      return { cursor: this.advance(chat, id, target.alternative ? 'alternative' : 'branch'), messages }
     })
   }
 

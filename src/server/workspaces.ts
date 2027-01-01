@@ -1,4 +1,5 @@
 import type { Account, Session } from '../../shared/accounts.ts'
+import type { WorkspaceChange } from '../../shared/activity.ts'
 import { ChatStore } from '../chats/store.ts'
 import { DomainError } from '../i18n/index.ts'
 import type { Downloader } from '../imports/remote.ts'
@@ -19,6 +20,7 @@ const idleMs = 35 * 60_000
 // Each account owns one set of routes, caches, model instances, running tasks and plugin grants.
 // Only the administrator uses the original root databases. No file is copied or moved on adoption.
 export class Workspaces {
+  notify?: (account: string, resource: WorkspaceChange) => void
   private readonly root: string
   private readonly pluginDir?: string
   private readonly downloader: Downloader
@@ -49,6 +51,7 @@ export class Workspaces {
     const catalog = createCatalog(vault, { shared: this.shared, userId: user.id, restricted: !user.admin })
     const workspace = createWorkspace(new ChatStore(openLocalDatabase('nobot', home), catalog), this.downloader)
     try {
+      workspace.jobs.activity.notify = (resource) => this.notify?.(user.id, resource)
       workspace.plugins.issues = await loadPlugins(workspace.plugins, {
         directory: this.pluginDir,
         directPanels: new Set(['tavern-bridge']),

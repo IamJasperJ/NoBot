@@ -16,6 +16,7 @@ import { Conflict, type Translator } from '../i18n/index.ts'
 import { isDraft } from '../play/plan.ts'
 import type { PromptReport } from '../prompt/compile.ts'
 import { defaultModel } from '../providers/models.ts'
+import { Activities } from './activity.ts'
 import { diagnosticModel, failureMessage } from './diagnostics.ts'
 import { logFailure } from './log.ts'
 import { GenerationQuality } from './quality.ts'
@@ -207,6 +208,7 @@ export class Generation {
 }
 
 export class Generations {
+  readonly activity = new Activities()
   readonly quality = new GenerationQuality()
   private store: ChatStore
   private jobs = new Map<string, Generation>()
@@ -235,18 +237,28 @@ export class Generations {
     if (this.store.files.removing(chat)) throw new Conflict('HISTORY_WRITE_BUSY')
   }
 
-  private acquire(chat: ChatCursor, operation: Operation, browser?: GenerationContext, expectedModel?: string) {
+  private acquire(
+    chat: ChatCursor,
+    operation: Operation,
+    browser?: GenerationContext,
+    expectedModel?: string,
+    draft?: { plugin?: string },
+  ) {
     this.assertIdle(chat)
     const run = new Generation(this.store, chat, operation, this.t, this.quality, browser, expectedModel)
     this.active.set(chat.id, run)
-    void run.finished.then(() => this.active.delete(chat.id))
+    const finish = this.activity.start(chat, run.state.id, draft ? 'draft' : 'reply', () => run.stop(), draft?.plugin)
+    void run.finished.then(() => {
+      this.active.delete(chat.id)
+      finish()
+    })
     return run
   }
 
   // Request-bound drafts share the chat lock but never enter the resumable job registry.
-  async requestDraft(chat: ChatCursor, request: DraftRequest, signal: AbortSignal) {
+  async requestDraft(chat: ChatCursor, request: DraftRequest, signal: AbortSignal, plugin?: string) {
     signal.throwIfAborted()
-    const run = this.acquire(chat, { type: 'quiet', request })
+    const run = this.acquire(chat, { type: 'quiet', request }, undefined, undefined, { plugin })
     const stop = () => run.stop()
     signal.addEventListener('abort', stop, { once: true })
     try {
@@ -273,6 +285,7 @@ export class Generations {
   }
 
   forgetChat(chat: ChatCursor) {
+    this.activity.cancelChat(chat.id)
     for (const [id, job] of this.jobs) if (job.state.chatId === chat.id) this.forget(id)
   }
 

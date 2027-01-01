@@ -57,9 +57,11 @@ export interface PanelProps {
 
 export class ApiError extends Error {
   readonly status: number
-  constructor(status: number, message: string) {
+  readonly field?: string
+  constructor(status: number, message: string, field?: string) {
     super(message)
     this.status = status
+    this.field = field
   }
 }
 export function chatPath({ cursor }: Chat) {
@@ -103,10 +105,12 @@ export async function sendRequest(
   })
   if (session && response.status === 401 && !path.startsWith('/access')) location.reload()
   if (!response.ok && !(response.status === 304 && options?.cached)) {
-    const error = response.headers.get('content-type')?.includes('application/json')
-      ? (await response.json()).error
-      : undefined
-    throw new ApiError(response.status, typeof error === 'string' ? error : '')
+    const error = response.headers.get('content-type')?.includes('application/json') ? await response.json() : undefined
+    throw new ApiError(
+      response.status,
+      typeof error?.error === 'string' ? error.error : '',
+      typeof error?.field === 'string' ? error.field : undefined,
+    )
   }
   return response
 }

@@ -38,11 +38,23 @@ function Localized({ language = initial, children }: { language?: 'zh' | 'en'; c
   )
 }
 
+function SyncWarning() {
+  const t = useT()
+  return (
+    <div className="theme-recovery" role="alert">
+      {t('同步失败，已保留当前页面。')}{' '}
+      <button type="button" onClick={() => void invalidate(cache, ['app', 'world', 'chat'])}>
+        {t('重新同步')}
+      </button>
+    </div>
+  )
+}
+
 function App() {
   const app = useData<Bootstrap>('/bootstrap')
   const resume = useResume()
   const world = useData<World>(resume.data ? `/worlds/${resume.data.worldId}` : null, 30_000)
-  const look = useAppearance(!!app.data && !app.error)
+  const look = useAppearance(!!app.data)
   const language = app.data?.settings.language
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = look.value.colorScheme
@@ -51,10 +63,11 @@ function App() {
   const error = app.error || resume.error || world.error
   return (
     <Localized language={language}>
-      {error ? (
+      {error && (!app.data || !resume.data || !world.data) ? (
         <LoadError error={error} />
       ) : app.data && world.data && resume.data ? (
         <ConfirmProvider>
+          {error && <SyncWarning />}
           <Workspace look={look} app={app.data} world={world.data} chat={resume.data.chat} />
         </ConfirmProvider>
       ) : (
@@ -70,8 +83,8 @@ root.render(loading)
 request<AccessState>('/access').then(
   (access) => {
     bindDrafts(access.session)
-    bindSession(access.session, () => {
-      void invalidate(cache, ['connections'])
+    bindSession(access.session, (resource) => {
+      void invalidate(cache, [resource === 'models' ? 'connections' : resource])
     })
     root.render(
       access.session ? (

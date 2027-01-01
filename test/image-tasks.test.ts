@@ -7,7 +7,7 @@ import { ChatStore } from '../src/chats/store.ts'
 import type { ActionHandler } from '../src/plugins/actions.ts'
 import { createWorkspace } from '../src/server/workspace.ts'
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, review = false) {
   const store = new ChatStore(new DatabaseSync(':memory:'))
   const backend = createWorkspace(store)
   t.after(() => backend.close())
@@ -29,7 +29,8 @@ async function fixture(t: TestContext) {
       ],
     },
     () => ({
-      activate({ action }) {
+      activate({ action, imageInput }) {
+        if (review) imageInput('draw', ({ value }) => ({ value, review: true }))
         const render: ActionHandler = async ({ input, signal }) => {
           entered.resolve(signal)
           // Even if a plugin does not respond to cancellation, a late result must not be written back.
@@ -179,4 +180,79 @@ test('Media cleanup cannot overlap a running image task', async (t) => {
     gate.resolve()
     await setImmediate()
   }
+})
+
+test('Reviews consume no execution slots and deletion retires outstanding tickets', async (t) => {
+  const { backend, chat, start, feed, store, actor } = await fixture(t, true)
+  for (let i = 0; i < 9; i++) await start({ input: 'draft' })
+  await setImmediate()
+  assert.equal((await feed()).tasks.filter((t) => t.phase === 'review').length, 9)
+  assert.equal(backend.jobs.activity.running('image'), false)
+  const next = store.start(1, { actors: [actor.id], muted: [] })
+  const res = await backend.app.request(`http://localhost/api/worlds/1/chats/${chat.id}`, {
+    method: 'DELETE',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ revision: chat.revision }),
+  })
+  assert.equal(res.status, 200)
+  assert.deepEqual(backend.jobs.activity.list(), [])
+  const response = await backend.app.request(
+    `http://localhost/api/worlds/1/chats/${next.id}/plugin-actions/studio/draw/images`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ revision: next.revision, input: 'new' }),
+    },
+  )
+  assert.equal(response.status, 202)
+})
+test('Approving an old ticket cannot execute an updated plugin', async (t) => {
+  const { start, call, backend, chat, feed } = await fixture(t, true)
+  const job = await start({ input: 'draft' })
+  await setImmediate()
+  await backend.plugins.update('studio', { enabled: true, revision: 1, values: {} })
+  assert.equal((await feed()).tasks.length, 0)
+  const res = await call('plugin-actions/studio/draw/images', 'POST', {
+    revision: chat.revision,
+    retryTicket: job.ticket,
+    input: 'draft',
+    edited: true,
+  })
+  assert.equal(res.status, 409)
+})
+
+test('An interrupted action cannot keep a chat busy after its owner disappears', async (t) => {
+  const { backend, chat, call, entered, gate } = await fixture(t)
+  const response = call('plugin-actions/studio/draw', 'POST', {
+    revision: chat.revision,
+    input: 'not part of activity',
+  })
+  const signal = await entered.promise
+  const [current] = backend.jobs.activity.list()
+  assert.equal(current?.kind, 'action')
+  assert.doesNotMatch(JSON.stringify(current), /not part/)
+  backend.jobs.forgetChat(chat)
+  assert.ok(signal.aborted)
+  gate.resolve()
+  assert.equal((await response).status, 400)
+  assert.deepEqual(backend.jobs.activity.list(), [])
+})
+test('A rolled back navigation leaves no marker, a committed checkpoint is distinct from a new message', async (t) => {
+  const { store, chat } = await fixture(t)
+  const next = store.play.append(chat, { kind: 'player', text: 'Later' }).cursor
+  assert.throws(
+    () =>
+      store.transaction(() => {
+        store.switchTo(next, chat.leaf!, false)
+        throw Error('abort')
+      }),
+    /abort/,
+  )
+  assert.equal(store.navigation(next), undefined)
+  const selected = store.switchTo(next, chat.leaf!, false).cursor
+  assert.deepEqual(store.navigation(selected), { kind: 'branch', revision: selected.revision })
+  const mark = store.play.mark(selected, 'return')
+  const later = store.switchTo(mark.cursor, next.leaf!, false).cursor
+  const restored = store.play.open(later, mark.id)
+  assert.deepEqual(store.navigation(restored), { kind: 'checkpointOpened', revision: restored.revision })
 })

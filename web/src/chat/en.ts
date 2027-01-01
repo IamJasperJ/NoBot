@@ -1,4 +1,9 @@
 export const chatEn = {
+  '同步失败，已保留当前页面。': 'Sync failed. Your current view has been kept.',
+  '正在等待插件…': 'Waiting for plugins…',
+  '插件正在生成草稿…': 'Plugin is generating a draft…',
+  '插件还在处理输入，请稍后再发送。': 'A plugin is processing the previous input. Please wait.',
+  '插件已更改，请重新发送。': 'Plugins changed. Please submit again.',
   '消息已变化，请刷新后再编辑。': 'The message changed. Refresh before editing.',
   '会话有更新，已保留编辑草稿。': 'The chat changed. Your message draft is still available.',
   核对草稿: 'Review draft',

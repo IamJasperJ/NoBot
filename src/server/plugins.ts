@@ -59,14 +59,10 @@ export function pluginRoutes(app: Hono, host: PluginHost, services: Services) {
       }),
     )
     const chat = cursor(c, services, data.revision)
-    const text = await host.prepare(
-      pluginId.parse(c.req.param('pluginId')),
-      pluginId.parse(c.req.param('actionId')),
-      chat,
-      data.messageId,
-      c.req.raw.signal,
-      data.actor,
-      data.task,
+    const plugin = pluginId.parse(c.req.param('pluginId'))
+    const action = pluginId.parse(c.req.param('actionId'))
+    const text = await services.jobs.activity.action(chat, plugin, c.req.raw.signal, (signal) =>
+      host.prepare(plugin, action, chat, data.messageId, signal, data.actor, data.task),
     )
     return c.json({ text })
   })
@@ -78,20 +74,18 @@ export function pluginRoutes(app: Hono, host: PluginHost, services: Services) {
       ...options
     } = await input(c, base.extend({ input: actionInput.optional(), ...actionOptions.shape }))
     const chat = cursor(c, services, revision)
+    const plugin = pluginId.parse(c.req.param('pluginId'))
+    const action = pluginId.parse(c.req.param('actionId'))
     return c.json(
-      await host.execute(
-        pluginId.parse(c.req.param('pluginId')),
-        pluginId.parse(c.req.param('actionId')),
-        chat,
-        messageId,
-        c.req.raw.signal,
-        value,
-        options,
+      await services.jobs.activity.action(chat, plugin, c.req.raw.signal, (signal) =>
+        host.execute(plugin, action, chat, messageId, signal, value, options),
       ),
     )
   })
   app.get('/api/plugins', (c) => c.json(host.list()))
-  app.put('/api/plugins/:id', async (c) =>
-    c.json(await host.update(pluginId.parse(c.req.param('id')), await input(c, pluginUpdate))),
-  )
+  app.put('/api/plugins/:id', async (c) => {
+    const saved = await host.update(pluginId.parse(c.req.param('id')), await input(c, pluginUpdate))
+    services.jobs.activity.notify('plugins')
+    return c.json(saved)
+  })
 }

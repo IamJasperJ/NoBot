@@ -1,8 +1,9 @@
 import { Fragment, lazy, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
+import type { Activity } from '../../../shared/activity.ts'
 import type { Operation } from '../../../shared/generation.ts'
 import { removalLimit } from '../../../shared/removal.ts'
 import { AsyncSection } from '../AsyncSection.tsx'
-import { type Chat, chatPath, type PanelProps } from '../api.ts'
+import { type Chat, chatPath, type PanelProps, request, useData } from '../api.ts'
 import type { Appearance } from '../appearance.ts'
 import { type Catalog, describe, useBindingPending } from '../connections/catalog.ts'
 import { generationBusy } from '../frontend-events.ts'
@@ -115,7 +116,11 @@ export default function ChatView({
   })
   useEffect(() => generationBusy(run.busy), [run.busy])
   const switching = useBindingPending()
-  const busy = saving || run.busy || upload.uploading || documents.reading || switching
+  const activity = useData<Activity[]>('/activity')
+  const privateTask = activity.data?.find((item) => item.kind === 'draft' && item.chatId === id)
+  // A panel must be able to save its own draft immediately after the server releases the chat.
+  const foreground = saving || run.busy || upload.uploading || documents.reading || switching
+  const busy = !!privateTask || foreground
   const disabled = busy || inactive || upload.failed || editing !== undefined || !!picked
   const plugins = useChatPlugins({
     chat,
@@ -129,11 +134,19 @@ export default function ChatView({
     background,
     refreshChat,
   })
-  const { pictures, close } = plugins
+  const { pictures, close, recognizing } = plugins
+  const stop = () => {
+    if (recognizing) close()
+    else if (privateTask)
+      void request(`/activity/${privateTask.id}`, 'DELETE')
+        .then(() => activity.refetch())
+        .catch(onError)
+    else run.stop()
+  }
   useLayoutEffect(() => {
-    setBusy(busy)
+    setBusy(foreground || recognizing)
     return () => setBusy(false)
-  }, [busy, setBusy])
+  }, [foreground, recognizing, setBusy])
   async function save(work: TimelineWrite) {
     if (busy) return
     setSaving(true)
@@ -169,9 +182,13 @@ export default function ChatView({
     if (event.repeat || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
     if (!input?.getClientRects().length) return
     const inDraft = event.target === input || event.target === document.body
-    if (event.key === 'Escape' && run.busy && (inDraft || input.closest('.composer')?.contains(event.target as Node))) {
+    if (
+      event.key === 'Escape' &&
+      (run.busy || recognizing) &&
+      (inDraft || input.closest('.composer')?.contains(event.target as Node))
+    ) {
       event.preventDefault()
-      run.stop()
+      stop()
       return
     }
     if (
@@ -441,21 +458,20 @@ export default function ChatView({
           disconnected={disconnected}
           busy={busy}
           disabled={disabled}
-          running={run.busy && !run.unsynced}
+          running={recognizing || !!privateTask || (run.busy && !run.unsynced)}
           stopping={run.stopping || run.syncing}
-          status={status}
+          status={recognizing ? t('正在等待插件…') : privateTask ? t('插件正在生成草稿…') : status}
           generate={generate}
-          stop={run.stop}
+          stop={stop}
           focus={focus}
           open={(kind) => setModal({ kind })}
           writeLine={timeline.writeLine}
-          onPicture={plugins.intercept}
-          onCommand={(name, input) => {
-            if (plugins.onCommand(name, input)) return true
-            if (!/^[a-z][\w.-]*$/i.test(name)) return false
-            setModal({ kind: 'commands', source: buffer.current() })
-            return true
-          }}
+          route={(text, submit) =>
+            void plugins.route(text, (name) => {
+              if (name && /^[a-z][\w.-]*$/i.test(name)) setModal({ kind: 'commands', source: buffer.current() })
+              else submit()
+            })
+          }
           menu={menu}
           tray={
             <>

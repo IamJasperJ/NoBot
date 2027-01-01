@@ -20,7 +20,7 @@ import { groupRoutes } from './groups.ts'
 import { limitBody, reportErrors } from './http.ts'
 import { imageRoutes } from './image-tasks.ts'
 import { mediaRoutes } from './images.ts'
-import { id, rev } from './input.ts'
+import { id, rev, uuid } from './input.ts'
 import { loreRoutes } from './lore.ts'
 import { macroRoutes } from './macros.ts'
 import { playRoutes } from './play.ts'
@@ -102,6 +102,11 @@ export function createWorkspace(store: ChatStore, downloader = createDownloader(
     })
     if (!run && !jobs.pendingRuns().length) warmup.schedule(view.chat?.cursor)
     return c.json({ ...view, stamp })
+  })
+  app.get('/api/activity', (c) => c.json(jobs.activity.list()))
+  app.delete('/api/activity/:id', (c) => {
+    jobs.activity.cancel(uuid(c))
+    return c.json({ ok: true })
   })
   settingsRoutes(app, services)
   themeRoutes(app, services)

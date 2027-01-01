@@ -74,6 +74,9 @@ export function chatContext(ctx, host, events, getVariables) {
     baseline = new Map()
     loadRows(chat, current)
     const changes = []
+    const navigation =
+      prior && current.navigation?.revision !== prior.navigation?.revision ? current.navigation : undefined
+    if (navigation) changes.push(['nobot.navigation', navigation])
     const persona = (h) => h.members.find((m) => m.role === 'user')
     const nextPlayer = persona(current),
       priorPlayer = prior && persona(prior)
@@ -86,7 +89,7 @@ export function chatContext(ctx, host, events, getVariables) {
     for (const m of current.messages) {
       const old = before.get(m.index)
       baseline.set(m.index, { ...m, entry: chat[m.index] })
-      if (!prior) continue
+      if (!prior || (navigation && navigation.kind !== 'alternative')) continue
       if (m.index >= prior.total) {
         // An automatic panel receives the submitted player message during prompt preparation.
         if (m.role !== 'user') changes.push([types.MESSAGE_RECEIVED, m.index, lifecycle.type ?? 'normal'])
@@ -99,13 +102,13 @@ export function chatContext(ctx, host, events, getVariables) {
       } else if (old && old.text !== m.text)
         changes.push([types.MESSAGE_EDITED, m.index], [types.MESSAGE_UPDATED, m.index])
     }
-    if (prior && prior.total === current.total) {
+    if (prior && !navigation && prior.total === current.total) {
       for (const index of before.keys()) {
         if (index >= windowStart(current) && !baseline.has(index)) changes.push([types.MESSAGE_UPDATED, index])
       }
     }
     if (!prior && !ctx.automatic) changes.push([types.CHAT_CHANGED, String(current.chatId)])
-    else if (prior && prior.total > current.total) changes.push([types.MESSAGE_DELETED, current.total])
+    else if (prior && !navigation && prior.total > current.total) changes.push([types.MESSAGE_DELETED, current.total])
     async function notify() {
       for (const change of changes) await emit(...change)
       notifyRendered()

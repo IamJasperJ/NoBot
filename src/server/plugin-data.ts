@@ -60,10 +60,11 @@ export function pluginDataRoutes(app: Hono, services: Services) {
   app.post(`${base}/draft`, async (c) => {
     const { token, revision, args } = await input(c, turn.extend({ args: draftRequest }))
     const chat = cursor(c, services, revision)
-    const grant = panels.draftSignal(chat, pluginId.parse(c.req.param('pluginId')), token, args.mode === 'context')
+    const plugin = pluginId.parse(c.req.param('pluginId'))
+    const grant = panels.draftSignal(chat, plugin, token, args.mode === 'context')
     const signal = AbortSignal.any([c.req.raw.signal, grant])
     c.header('Cache-Control', 'no-store')
-    const state = await services.jobs.requestDraft(chat, args, signal)
+    const state = await services.jobs.requestDraft(chat, args, signal, plugin)
     if (signal.aborted || state.phase === 'cancelled') return c.json({ error: services.t('已取消') }, 409)
     if (state.phase !== 'completed') return c.json({ error: state.error }, 502)
     return c.json({ revision, result: state.drafts.at(-1)!.text, truncated: state.truncated || undefined })

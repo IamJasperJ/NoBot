@@ -84,6 +84,7 @@ export function messageData(
     }
     return {
       chatId: chat.id,
+      ...(!before && !through && { navigation: store.navigation(chat) }),
       ...window,
       ...(earlier && { earlier }),
       ...(swipes && { swipes: true }),

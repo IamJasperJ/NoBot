@@ -128,7 +128,12 @@ export class GeneratedImages {
       }))
   }
 
-  private find(chat: ChatCursor, id: string) {
+  forMessage(chat: ChatCursor, message: number) {
+    const row = this.db.prepare('SELECT * FROM generated_images WHERE chat_id=? AND message_id=?').get(chat.id, message)
+    return row && this.visible(chat, message, message) ? read(row) : undefined
+  }
+
+  find(chat: ChatCursor, id: string) {
     const row = this.db.prepare('SELECT * FROM generated_images WHERE chat_id=? AND id=?').get(chat.id, id)
     if (!row) throw new DomainError('CHAT_IMAGE_NOT_FOUND')
     const record = read(row)

@@ -198,7 +198,11 @@ test('Private drafts hold the chat lock without publishing a reconnectable job o
   assert.throws(() => jobs.assertIdle(chat), { code: 'CHAT_BUSY' })
   assert.equal(jobs.current(chat), undefined)
   assert.equal(jobs.pendingRuns().length, 1)
+  const visible = jobs.activity.list()
+  assert.equal(visible[0]?.kind, 'draft')
+  assert.doesNotMatch(JSON.stringify(visible), /private|Write ideas/)
   const state = await draft
+  assert.equal(jobs.activity.list().length, 0)
   assert.equal(state.drafts[0]?.text, 'private')
   assert.equal(jobs.find(chat, state.id), undefined)
   assert.equal(jobs.pendingRuns().length, 0)

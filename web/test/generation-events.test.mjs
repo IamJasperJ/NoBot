@@ -8,6 +8,7 @@ async function setup(t, model, history) {
  window.observed=[]
  const loaded=document.body.appendChild(document.createElement('output'))
  loaded.id='loaded'
+ eventOn('nobot.navigation',({kind})=>{if(kind!=='branch')return;observed.push(kind);loaded.dataset.event='navigation-'+observed.length})
  for (const name of ['GENERATION_STARTED','GENERATION_FAILED','GENERATION_STOPPED','STREAM_TOKEN_RECEIVED','GENERATION_ENDED','MESSAGE_SENT','MESSAGE_RECEIVED','MESSAGE_SWIPED','MESSAGE_DELETED','MORE_MESSAGES_LOADED']){
   eventOn(tavern_events[name],(...args)=>{
     observed.push([name,...args])
@@ -40,7 +41,7 @@ async function setup(t, model, history) {
     return frame.locator('#loaded').evaluate(() => window.observed)
   }
   const waitFor = (event) => frame.locator(`#loaded[data-event="${event}"]`).waitFor({ state: 'attached' })
-  return { page, button, read, waitFor }
+  return { page, button, read, waitFor, post }
 }
 test('Draft previews never announce a live turn; stream events are coalesced and end at the committed floor', async (t) => {
   const { page, button, read } = await setup(t, (_, res) => {
@@ -122,4 +123,36 @@ test('Loading history, selecting a swipe and deleting a row emit their own event
   await button('确认删除').click()
   await waitFor('MESSAGE_DELETED')
   assert.deepEqual(await read(), [['MORE_MESSAGES_LOADED'], ['MESSAGE_SWIPED', 67], ['MESSAGE_DELETED', 67]])
+})
+
+test('Navigating back and forward never fabricates deletion, received or sent events', {
+  timeout: 25000,
+}, async (t) => {
+  const history = ['The start', 'Our choice', 'The ending']
+    .map((mes, i) => JSON.stringify({ name: i === 1 ? 'Player' : 'Guide', is_user: i === 1, mes }))
+    .join('\n')
+  const { page, read, post, waitFor } = await setup(t, undefined, history)
+  const initial = (await post('/resume', undefined, 'GET')).chat
+  const path = `/worlds/1/chats/${initial.cursor.id}`
+  async function switchTo(id, revision) {
+    const c = await post(`${path}/branches`, { revision, id })
+    const refresh = page.waitForResponse(
+      (r) => r.url().endsWith('/api/resume') && r.request().headers()['if-none-match'],
+    )
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await refresh
+    return c
+  }
+  const earlier = await switchTo(initial.messages[0].id, initial.cursor.revision)
+  await page.locator('#chat .prose').filter({ hasText: 'The ending' }).waitFor({ state: 'detached' })
+  await waitFor('navigation-1')
+  await switchTo(initial.cursor.leaf, earlier.revision)
+  await page.locator('#chat .prose').filter({ hasText: 'The ending' }).waitFor()
+  await waitFor('navigation-2')
+  const current = (await post('/resume', undefined, 'GET')).chat
+  assert.deepEqual(
+    initial.messages.map((m) => m.id),
+    current.messages.map((m) => m.id),
+  )
+  assert.deepEqual(await read(), ['branch', 'branch'])
 })

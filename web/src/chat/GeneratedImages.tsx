@@ -11,7 +11,7 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
 import type { GeneratedImage } from '../../../shared/generated-images.ts'
-import type { ImageFeed, ImageTask } from '../../../shared/image-tasks.ts'
+import { executing as active, type ImageFeed, type ImageTask } from '../../../shared/image-tasks.ts'
 import type { ActionOptions, PluginValues, PluginView } from '../../../shared/plugins.ts'
 import { type Chat, chatPath, contentRevision, type PanelProps, request } from '../api.ts'
 import { useConfirm } from '../Confirm.tsx'
@@ -22,8 +22,6 @@ import { MessageImages } from './Images.tsx'
 import { MessageRow } from './Message.tsx'
 
 const phases = { prepare: '正在读取素材…', rewrite: '正在整理提示词…', generate: '正在生成图片…' } as const
-
-const active = (task: ImageTask) => task.phase !== 'failed' && task.phase !== 'review'
 
 type Item = { image?: GeneratedImage; task?: ImageTask }
 
@@ -106,6 +104,7 @@ export function useGeneratedImages(
           id: action.image?.id,
           retryTicket: action.task?.ticket,
           revision: action.revision,
+          pluginRevision: action.plugin.revision,
           messageId: action.messageId,
           input,
           ...options,

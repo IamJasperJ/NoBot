@@ -262,7 +262,7 @@ export class PlayStore {
       this.requireTavern(chat)
       const row = this.db.prepare('SELECT message_id FROM checkpoints WHERE id=? AND chat_id=?').get(id, chat.id)
       if (!row) throw new DomainError('CHECKPOINT_NOT_FOUND')
-      return this.advance(chat, Number(row.message_id), 'branch')
+      return this.advance(chat, Number(row.message_id), 'checkpointOpened')
     })
   }
 

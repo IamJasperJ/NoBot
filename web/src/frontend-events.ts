@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import { isDraftType, type Progress } from '../../shared/generation.ts'
 import type { FrontendEvent } from '../../shared/plugins.ts'
 import type { Chat, Panel, PanelSession } from './api.ts'
@@ -9,7 +9,7 @@ type Details = {
   'page.changed': { worldId: number; chatId: number | null }
   'page.visibility': { visible: boolean }
   'panel.changed': { active: Panel | null; pinned: Panel[] }
-  'branch.changed': { chatId: number; leaf: number | null }
+  'branch.changed': { chatId: number; leaf: number | null } & NonNullable<Chat['navigation']>
   'generation.busy': { busy: boolean }
   'generation.started': RunScope & { operation: string; automatic: boolean; actor?: number; resumed: boolean }
   'generation.stream': RunScope & { speaker: number; offset: number; text: string }
@@ -125,9 +125,13 @@ export function usePageEvents(worldId: number, chat: Chat | null, active: Panel 
   const chatId = chat?.cursor.id ?? null
   const leaf = chat?.cursor.leaf ?? null
   useLayoutEffect(() => emit('page.changed', { worldId, chatId }), [worldId, chatId])
+  const prior = useRef<{ chatId: number | null; revision?: number }>({ chatId: null })
+  const navigation = chat?.navigation
   useLayoutEffect(() => {
-    if (chatId) emit('branch.changed', { chatId, leaf })
-  }, [chatId, leaf])
+    if (chatId && navigation && prior.current.chatId === chatId && prior.current.revision !== navigation.revision)
+      emit('branch.changed', { chatId, leaf, ...navigation })
+    prior.current = { chatId, revision: navigation?.revision }
+  }, [chatId, leaf, navigation])
   useEffect(() => emit('panel.changed', { active, pinned: pins }), [active, pins])
 
   useEffect(() => {

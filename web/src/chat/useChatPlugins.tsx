@@ -13,7 +13,7 @@ import {
   faUser,
 } from '@fortawesome/free-solid-svg-icons'
 import { useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { TriggerResult } from '../../../shared/image-input.ts'
 import type { ActionOptions, InputSource, PluginActionResult, PluginView } from '../../../shared/plugins.ts'
 import { visibleSetting } from '../../../shared/plugins.ts'
@@ -71,10 +71,12 @@ export function useChatPlugins({
     (m) => !m.excluded && m.kind !== 'comment' && actors.some((a) => a.id === m.speakerId),
   )
   const plugins = useData<PluginView[]>('/plugins', 30_000)
+  const [recognizing, recognize] = useState(false)
   const pluginRequest = useRef<AbortController | null>(null)
   const pictures = useGeneratedImages(chat, plugins.data, setModal, disabled, onError, background)
   useEffect(() => () => pluginRequest.current?.abort(), [])
   function close() {
+    recognize(false)
     pluginRequest.current?.abort()
     pluginRequest.current = null
     setModal(null)
@@ -112,11 +114,11 @@ export function useChatPlugins({
     }
   }
 
-  function pluginActions(message?: VisibleMessage) {
-    if (plugins.error || !plugins.data) return []
+  function pluginActions(message?: VisibleMessage, catalog = plugins.error ? undefined : plugins.data) {
+    if (!catalog) return []
     const placement = message ? 'message' : 'chat'
     const items = []
-    for (const plugin of plugins.data) {
+    for (const plugin of catalog) {
       if (!plugin.active) continue
       for (const action of plugin.actions) {
         if (action.placement !== placement) continue
@@ -210,12 +212,50 @@ export function useChatPlugins({
     }
     return items
   }
-  async function dispatch(candidates: typeof drawings, text: string, command?: string, unmatched?: () => void) {
-    if (disabled || pluginRequest.current) return
+  async function route(input: string, unmatched: (name?: string) => void) {
+    if (disabled) return
+    if (pluginRequest.current) return notify(t('插件还在处理输入，请稍后再发送。'), 'warning')
     const draft = buffer.current()
     const controller = new AbortController()
     pluginRequest.current = controller
+    const release = () => {
+      if (pluginRequest.current === controller) {
+        pluginRequest.current = null
+        recognize(false)
+      }
+    }
+    const off = buffer.subscribe(() => {
+      if (draft !== buffer.current()) {
+        controller.abort()
+        release()
+      }
+    })
     try {
+      const catalog = cache.getQueryState(['/plugins'])
+      let available = tools
+      if (!plugins.data || plugins.error || catalog?.isInvalidated || catalog?.fetchStatus === 'fetching') {
+        recognize(true)
+        const refresh = await plugins.refetch({ cancelRefetch: false, throwOnError: true })
+        if (controller.signal.aborted || draft !== buffer.current()) return
+        if (!refresh.data) throw new Error(t('无法加载插件。'))
+        available = pluginActions(undefined, refresh.data)
+      }
+      const parsed = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(input.trim())
+      const name = parsed?.[1]
+      const command = name?.toLowerCase()
+      const text = parsed ? (parsed[2] ?? '') : input
+      const candidates = available.filter(({ command: shortcut, image, plugin }) =>
+        command
+          ? shortcut === name || image?.commands?.includes(command)
+          : image?.intercept && visibleSetting({ when: image.intercept }, plugin.values, plugin.settings),
+      )
+      if (command && candidates.length > 1) return notify(t('多个插件注册了同名命令，请从会话菜单选择。'), 'warning')
+      const first = candidates[0]
+      if (command && first && !first.image?.commands?.includes(command)) {
+        release()
+        return first.run(text)
+      }
+      if (candidates.length) recognize(true)
       for (const tool of candidates) {
         const { plugin, action } = tool
         const result = await request<TriggerResult>(
@@ -225,12 +265,17 @@ export function useChatPlugins({
           controller.signal,
         )
         if (controller.signal.aborted || draft !== buffer.current()) return
+        if (
+          cache.getQueryData<PluginView[]>(['/plugins'])?.find((p) => p.id === plugin.id)?.revision !== plugin.revision
+        )
+          throw new Error(t('插件已更改，请重新发送。'))
         switch (result.kind) {
           case 'skip':
             continue
           case 'message':
             return notify(t(result.text), result.error ? 'warning' : 'success')
           case 'edit':
+            release()
             buffer.clear(draft)
             return tool.run()
           case 'settings': {
@@ -266,29 +311,14 @@ export function useChatPlugins({
           }
         }
       }
-      unmatched?.()
+      release()
+      unmatched(name)
     } catch (error) {
       if (!controller.signal.aborted) onError(error)
     } finally {
-      if (pluginRequest.current === controller) pluginRequest.current = null
+      off()
+      release()
     }
-  }
-  function intercept(text: string, unmatched: () => void) {
-    if (!text.trim()) return false
-    const matches = drawings.filter(
-      ({ image, plugin }) =>
-        image?.intercept && visibleSetting({ when: image.intercept }, plugin.values, plugin.settings),
-    )
-    if (matches.length) void dispatch(matches, text, undefined, unmatched)
-    return matches.length > 0
-  }
-  function onCommand(name: string, argument: string) {
-    const alias = name.toLowerCase()
-    const matches = tools.filter((a) => a.command === name || a.image?.commands?.includes(alias))
-    if (matches.length > 1) notify(t('多个插件注册了同名命令，请从会话菜单选择。'), 'warning')
-    else if (matches[0]?.image?.commands?.includes(alias)) void dispatch(matches, argument, alias)
-    else matches[0]?.run(argument)
-    return matches.length > 0
   }
 
   const attachments = (
@@ -318,5 +348,5 @@ export function useChatPlugins({
 
     ...tools.filter((item) => !item.image),
   ]
-  return { pictures, intercept, close, cancel, invoke, actions: pluginActions, onCommand, menu, attachments }
+  return { pictures, route, recognizing, close, cancel, invoke, actions: pluginActions, menu, attachments }
 }

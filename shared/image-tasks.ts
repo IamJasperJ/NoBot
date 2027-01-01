@@ -10,4 +10,8 @@ export type ImageTask = Omit<GeneratedImage, 'rounds' | 'index'> & {
   error?: string
 }
 
+export function executing(task: ImageTask) {
+  return task.phase !== 'review' && task.phase !== 'failed'
+}
+
 export type ImageFeed = { images: GeneratedImage[]; tasks: ImageTask[] }

@@ -124,7 +124,12 @@ test('Script drafts need confirmation per request, raw mode excludes chat, and c
   await answer(page, label, '允许本次生成')
   await started
   assert.equal((await read()).run, null)
+  await page.getByText('插件正在生成草稿…').waitFor()
+  await page.getByLabel('消息草稿').fill('Next line')
+  assert.equal(await page.getByRole('button', { name: '发送', exact: true }).count(), 0)
   assert.equal(await marker.evaluate(() => NoBot.cancelDraft()), true)
+  await page.getByRole('button', { name: '发送', exact: true }).waitFor()
+  assert.equal(await page.getByLabel('消息草稿').inputValue(), 'Next line')
   assert.match(await waiting, /取消/)
   await stopped
   const latest = await read()

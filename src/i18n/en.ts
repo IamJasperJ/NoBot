@@ -118,6 +118,10 @@ export const errors = {
     '已保存的插件配置正在使用此文件。请先切换文件并保存配置。',
     'The saved plugin configuration references this file. Select a different file and save the settings first.',
   ],
+  IMAGE_TASK_EXPIRED: [
+    '绘图确认已过期或插件配置已变更，请使用当前设置重新提交。',
+    'The image ticket expired or plugin settings changed. Submit again with current settings.',
+  ],
   IMAGE_TASK_BUSY: ['绘图任务正在进行，请稍后重试。', 'Image generation is in progress. Try again shortly.'],
   PLUGIN_BUSY: ['插件状态正在变更，请稍后重试。', 'The plugin is changing state. Try again shortly.'],
   PLUGIN_FAILED: [

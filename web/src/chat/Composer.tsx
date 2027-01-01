@@ -49,8 +49,7 @@ type Props = {
   focus: () => void
   open: (id: 'preview' | 'auto' | 'commands' | 'as' | 'hint') => void
   writeLine: (draft: Draft) => void
-  onPicture: (text: string, unmatched: () => void) => boolean
-  onCommand: (name: string, argument: string) => boolean
+  route: (text: string, submit: () => void) => void
 }
 
 function fitDraft(input: HTMLTextAreaElement) {
@@ -80,8 +79,7 @@ export function Composer({
   focus,
   open,
   writeLine,
-  onPicture,
-  onCommand,
+  route,
 }: Props) {
   const formId = useId()
   const t = useT()
@@ -111,10 +109,8 @@ export function Composer({
   function send(target?: string) {
     if (disabled) return
     if (hasInput) editorSubmit('composer')
-    const command = mode === 'ask' && !target && !attached && /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text.trim())
-    if (command && onCommand(command[1]!, command[2] ?? '')) return
-    if (mode === 'ask' && !command && !target && !attached && onPicture(text, submit)) return
-    submit()
+    if (mode === 'ask' && text.trim() && !target && !attached) route(text, submit)
+    else submit()
     function submit() {
       if (mode === 'ask' && (target || !writeOnly)) {
         if (hasInput) generate({ type: 'ask', text, target, images, files })

@@ -27,6 +27,7 @@ export function createApp({
   reportErrors(app)
   app.get('/api/health', (c) => c.json({ status: 'ok' }))
   const events = installAccess(app, accounts, spaces.shared, (account, session) => spaces.revoke(account, session))
+  spaces.notify = (account, resource) => events.changed(account, resource)
   app.all('/api/*', (c) => spaces.dispatch(c.get('session'), c.req.raw))
   return {
     app,

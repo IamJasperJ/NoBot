@@ -43,6 +43,7 @@ export async function chatView(
     location: chat.worldId === 1 ? null : store.atlas.get(chat.worldId, chat.id),
     objects: store.atlas.points(chat).map(({ detail: _, ...item }) => item),
     cursor: chat,
+    navigation: store.navigation(chat),
     options: store.options(chat),
     scriptPreset: store.prompts.scriptBinding(chat),
     bookRevision: store.lore.bookRevision(chat.worldId),

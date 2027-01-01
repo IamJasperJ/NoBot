@@ -116,6 +116,16 @@ export class PluginHost {
   panel(id: string, revision: number) {
     return this.surface(id, revision).panel.html
   }
+  active(id: string) {
+    const entry = this.entries.get(id)
+    if (!entry?.instance) throw new DomainError('PLUGIN_ACTION_INVALID')
+    return {
+      ...entry.manifest,
+      ...entry.state,
+      imageTool: entry.instance.imageTool,
+      signal: entry.instance.interaction.signal,
+    }
+  }
   list() {
     return Array.from(this.entries.values(), (e) => this.view(e))
   }

@@ -4,6 +4,8 @@ import { request } from '../api.ts'
 
 // A mutation names the resources it changes. Inactive versioned bodies remain reusable until their header changes.
 const resources = {
+  tasks: (p: string) => p === '/activity',
+  media: (p: string) => p.endsWith('/generated-images'),
   app: (p: string) => p === '/bootstrap',
   chat: (p: string) => p === '/resume',
   world: (p: string) => /^\/worlds(?:\/\d+)?$/.test(p),

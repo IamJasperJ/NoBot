@@ -1,8 +1,9 @@
 import type { Session } from '../../shared/accounts.ts'
+import type { WorkspaceChange } from '../../shared/activity.ts'
 
 type Feed = {
   session: Session
-  send: (event: 'models' | 'signed-out') => void
+  send: (event: 'models' | 'signed-out' | WorkspaceChange) => void
   close: () => void
 }
 
@@ -47,6 +48,9 @@ export class AccountEvents {
     })
   }
 
+  changed(account: string, resource: WorkspaceChange) {
+    for (const feed of this.feeds) if (feed.session.account.id === account) feed.send(resource)
+  }
   modelsChanged() {
     for (const feed of this.feeds) feed.send('models')
   }
